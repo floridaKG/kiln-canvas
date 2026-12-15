@@ -47,7 +47,12 @@ export interface RigOptions {
 }
 
 export async function createRig(options: RigOptions = {}): Promise<Rig> {
-  let nowMs = Date.parse("2026-12-15T10:00:00.000Z");
+  // Anchored to the real clock, not a fixed date: the rig's token is minted with a
+  // relative TTL, and any verification path that runs on the real clock (a child
+  // process, the standalone bin, a test that forgets the injection) sees a fixed
+  // past date as an expired token once real time passes it. `advance()` still makes
+  // expiry deterministic inside a run.
+  let nowMs = Date.now();
   const now = (): number => nowMs;
 
   const roomServer = await startFixtureRoomServer({ secret: TEST_SECRET, now });

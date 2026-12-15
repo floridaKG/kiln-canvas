@@ -18,6 +18,7 @@ import type { MergeSynthesizer } from '../merge/synthesize.ts';
 import {
   AcceptMergeBody,
   AddMemberBody,
+  CompareQuery,
   CreateBranchBody,
   CreateCardBody,
   CreateEdgeBody,
@@ -36,6 +37,7 @@ import {
   RaceBody,
   RecordTrialBody,
   RequestReviewBody,
+  RestoreRevisionBody,
   ReverseRippleBody,
   SynthesizeBody,
   TokenIntrospectionResponse,
@@ -52,6 +54,7 @@ export type HandlerResult = {
 
 export type AuthedRequest = {
   readonly params: Readonly<Record<string, string>>;
+  readonly query: Readonly<Record<string, string>>;
   readonly body: unknown;
   readonly session: Session;
   readonly bearer: string | null;
@@ -59,6 +62,7 @@ export type AuthedRequest = {
 
 export type PublicRequest = {
   readonly params: Readonly<Record<string, string>>;
+  readonly query: Readonly<Record<string, string>>;
   readonly body: unknown;
   readonly bearer: string | null;
 };
@@ -191,6 +195,22 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
         ok(authority.history(session, RoomId.parse(param(params, 'roomId')))),
     },
     {
+      // Two revisions of one card, or one proposal against the revision it was drafted
+      // on. The typed diff is computed server-side, so every client renders the same
+      // entries rather than re-deriving them from two payloads.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'compare'],
+      auth: 'required',
+      handler: ({ params, query, session }) =>
+        ok(
+          authority.compare(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            CompareQuery.parse(query),
+          ),
+        ),
+    },
+    {
       method: 'GET',
       segments: ['rooms', ':roomId', 'export'],
       auth: 'required',
@@ -263,6 +283,35 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
             RoomId.parse(param(params, 'roomId')),
             ObjectId.parse(param(params, 'objectId')),
             LandRevisionBody.parse(body),
+          ),
+        ),
+    },
+    {
+      // One card's own chain, in seq order: the list of points a human can restore to.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'history'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          authority.cardHistory(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+          ),
+        ),
+    },
+    {
+      // Restore by appending: the old payload comes back as a new head revision.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'restore'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.restoreRevision(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            RestoreRevisionBody.parse(body),
           ),
         ),
     },

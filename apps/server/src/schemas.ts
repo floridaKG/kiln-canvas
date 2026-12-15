@@ -6,6 +6,7 @@ import {
   BranchId,
   CheckRun,
   CheckSuite,
+  Card,
   CardContent,
   CommentAnchor,
   CommentId,
@@ -18,6 +19,7 @@ import {
   MetricDirection,
   ObjectId,
   ProposalDraft,
+  ProposalId,
   PrototypeSource,
   ProposalOrigin,
   ReviewFinding,
@@ -176,6 +178,9 @@ export const RecordDecisionBody = z.strictObject({
   baseRevisionId: RevisionId,
   kind: DecisionKind,
   rationale: boundedString(2000),
+  // The proposal this decision answers, when it answers one: naming it is what closes
+  // it (`rejected` for a decline, `accepted` for an approve) without touching the head.
+  proposalId: ProposalId.optional(),
 });
 export type RecordDecisionBody = z.infer<typeof RecordDecisionBody>;
 
@@ -405,3 +410,47 @@ export const RoomHistoryResponse = z.strictObject({
   checkRuns: z.array(CheckRun),
 });
 export type RoomHistoryResponse = z.infer<typeof RoomHistoryResponse>;
+
+/**
+ * One card's own chain, in `seq` order, with the head named so a UI can list the
+ * restorable points without scanning the room-wide history.
+ */
+export const CardHistoryResponse = z.strictObject({
+  objectId: ObjectId,
+  headRevisionId: RevisionId.nullable(),
+  revisions: z.array(Revision),
+});
+export type CardHistoryResponse = z.infer<typeof CardHistoryResponse>;
+
+/**
+ * The compare query. Either two revisions of one card, or one proposal compared
+ * against the revision it was drafted on; nothing else is a comparison.
+ */
+export const CompareQuery = z.union([
+  z.strictObject({
+    objectId: ObjectId,
+    leftRevisionId: RevisionId,
+    rightRevisionId: RevisionId,
+  }),
+  z.strictObject({ proposalId: ProposalId }),
+]);
+export type CompareQuery = z.infer<typeof CompareQuery>;
+
+/**
+ * Restore names the old revision to bring back and the head it must still be
+ * appended to. It carries no payload: the restored content is the named revision's
+ * own, read server-side, so a client cannot smuggle a different payload in.
+ */
+export const RestoreRevisionBody = z.strictObject({
+  revisionId: RevisionId,
+  baseRevisionId: RevisionId,
+});
+export type RestoreRevisionBody = z.infer<typeof RestoreRevisionBody>;
+
+/** The appended head, the decision that authorized it, and the card as it now reads. */
+export const RestoreResponse = z.strictObject({
+  decision: Decision,
+  revision: Revision,
+  card: Card,
+});
+export type RestoreResponse = z.infer<typeof RestoreResponse>;

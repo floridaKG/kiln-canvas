@@ -21,6 +21,8 @@ import {
   type MergeRequestId,
   type PinComment,
   type Proposal,
+  type ProposalId,
+  type ProposalStatus,
   type PrototypeSource,
   type ReviewFinding,
   type ReviewId,
@@ -481,6 +483,31 @@ export class Repository {
       'SELECT * FROM proposals WHERE room_id = ? ORDER BY created_at, id',
       roomId,
     ).map(proposalFrom);
+  }
+
+  proposal(proposalId: ProposalId): Proposal | null {
+    const row = this.selectOne('SELECT * FROM proposals WHERE id = ?', proposalId);
+    return row === null ? null : proposalFrom(row);
+  }
+
+  /**
+   * A decision closes the proposal it answered. The payload is never rewritten: the
+   * row keeps the draft that was reviewed, and only its lifecycle moves.
+   */
+  updateProposalStatus(
+    proposalId: ProposalId,
+    status: ProposalStatus,
+    updatedAt: IsoDateTime,
+  ): Proposal {
+    this.run(
+      'UPDATE proposals SET status = ?, updated_at = ? WHERE id = ?',
+      status,
+      updatedAt,
+      proposalId,
+    );
+    const proposal = this.proposal(proposalId);
+    if (proposal === null) throw new Error(`proposal ${proposalId} vanished during an update`);
+    return proposal;
   }
 
   // --- pin comments ---------------------------------------------------------

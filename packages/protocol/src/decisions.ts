@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { RevisionDiff } from './diff.js';
 import { HumanActor } from './identity.js';
 import { DecisionId, ObjectId, RevisionId } from './ids.js';
 import { IsoDateTime, boundedString } from './primitives.js';
+import { Proposal } from './proposals.js';
 import { Revision } from './revisions.js';
 
 /**
@@ -32,12 +34,17 @@ export type Decision = z.infer<typeof Decision>;
 /**
  * Compare view model: two revisions of the same object side by side, used for the
  * human Compare/Accept flow over a cherry-pick candidate.
+ *
+ * `diff` is optional and additive: a comparison built before typed diffs existed
+ * still parses, and a client that receives it renders the change without deriving
+ * anything from the two payloads itself.
  */
 export const RevisionComparison = z
   .strictObject({
     objectId: ObjectId,
     left: Revision,
     right: Revision,
+    diff: RevisionDiff.optional(),
   })
   .refine(
     (comparison) =>
@@ -46,3 +53,27 @@ export const RevisionComparison = z
     { message: 'compared revisions must belong to the comparison object' },
   );
 export type RevisionComparison = z.infer<typeof RevisionComparison>;
+
+/**
+ * The other half of Compare: an open proposal against the revision it was drafted
+ * on. Its right-hand side is a `Proposal`, not a `Revision`, because nothing has
+ * landed yet, so it cannot be the same shape as `RevisionComparison`.
+ */
+export const ProposalComparison = z
+  .strictObject({
+    objectId: ObjectId,
+    baseRevision: Revision,
+    proposal: Proposal,
+    diff: RevisionDiff,
+  })
+  .refine(
+    (comparison) =>
+      comparison.baseRevision.objectId === comparison.objectId &&
+      comparison.proposal.objectId === comparison.objectId,
+    { message: 'compared proposal and base revision must belong to the comparison object' },
+  );
+export type ProposalComparison = z.infer<typeof ProposalComparison>;
+
+/** What `GET /rooms/:roomId/compare` answers, whichever side the caller named. */
+export const CompareResult = z.union([RevisionComparison, ProposalComparison]);
+export type CompareResult = z.infer<typeof CompareResult>;

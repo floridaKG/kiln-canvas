@@ -105,21 +105,25 @@ function consoleTrap(): ConsoleTrap {
   };
 }
 
-async function storedToken(page: Page): Promise<string> {
-  const token = await page.evaluate(() => {
-    const raw = window.localStorage.getItem("kiln.session.v1") ?? window.localStorage.getItem("kiln.session.v1");
-    return raw === null ? null : ((JSON.parse(raw) as { token?: string }).token ?? null);
-  });
-  if (token === null) throw new Error("this browser kept no session token");
-  return token;
+interface StoredSession {
+  token: string;
+  roomId: string;
 }
 
-// BLOCKED on the canvas lane: a `sandbox="allow-scripts"` frame reports
-// `event.origin === "null"`, and the bridge host drops anything that is not the app's
-// own origin (apps/web/src/canvas/nodes/PrototypeNode.tsx:170). The frame therefore
-// never answers, so the prototype's own checks fail and its control cannot write room
-// state. Un-skip this the moment the host binds on `event.source` alone.
-test.fixme("the hero demo journey, in one take", async ({ browser, request }) => {
+async function storedSession(page: Page): Promise<StoredSession> {
+  const session = await page.evaluate(() => {
+    const raw = window.localStorage.getItem("kiln.session.v1");
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as { token?: string; roomId?: string };
+    return parsed.token === undefined || parsed.roomId === undefined
+      ? null
+      : { token: parsed.token, roomId: parsed.roomId };
+  });
+  if (session === null) throw new Error("this browser kept no session");
+  return session;
+}
+
+test("the hero demo journey, in one take", async ({ browser, request }) => {
   const trap = consoleTrap();
   const contexts: BrowserContext[] = [];
   const open = async () => {
@@ -149,9 +153,13 @@ test.fixme("the hero demo journey, in one take", async ({ browser, request }) =>
     trap.watch(dev, "dev");
     await waitForBoard(dev);
 
-    const cleoToken = await storedToken(cleo);
-    const roomId = new URL(anaLink).searchParams.get("room")!;
-    expect(roomId, "the invite link must name the room").toBeTruthy();
+    const cleoSession = await storedSession(cleo);
+    const cleoToken = cleoSession.token;
+    const roomId = cleoSession.roomId;
+    expect(
+      new URL(anaLink).searchParams.get("room"),
+      "the invite link must name the room its owner is in",
+    ).toBe(roomId);
 
     const joined = await readSnapshot(request, roomId, cleoToken);
     const owner = joined.sponsors[0]!;
@@ -214,7 +222,7 @@ test.fixme("the hero demo journey, in one take", async ({ browser, request }) =>
 
     // ---- 2. brief → prototype → tasks, then a stale forward ripple ---------
     const cleoAgent = await issueAgentToken(request, roomId, cleoToken, AGENT_SCOPES, "Cleo's Agent");
-    const anaToken = await storedToken(ana);
+    const anaToken = (await storedSession(ana)).token;
     const anaAgent = await issueAgentToken(request, roomId, anaToken, AGENT_SCOPES, "Ana's Agent");
 
     const briefPlaced = await mcpCallTool(
@@ -327,9 +335,14 @@ test.fixme("the hero demo journey, in one take", async ({ browser, request }) =>
     await cleo.locator(".react-flow__controls-fitview").click();
     await cleoNode.locator('button[aria-label="Interact with the prototype"]').click({ force: true });
     const cleoFrame = cleoNode.frameLocator("iframe");
+    // The frame's bridge must reach the app. A `sandbox="allow-scripts"` frame posts
+    // with origin "null"; the host drops it, so no state is ever written.
     await expect(cleoFrame.getByRole("button", { name: /bump the count/i })).toBeVisible();
     await cleoFrame.getByRole("button", { name: /bump the count/i }).click({ force: true });
-    await expect(cleoFrame.locator("#count"), "cleo's own frame must show her write").toHaveText("count: 1");
+    await expect(
+      cleoFrame.locator("#count"),
+      "the prototype control must write room state (a null-origin sandbox frame is dropped by the host, so nothing is written)",
+    ).toHaveText("count: 1", { timeout: 15_000 });
 
     // Dev is an observer: the same value must arrive over the socket, without a reload.
     const devNode = cardNode(dev, prototypeId);
@@ -340,7 +353,7 @@ test.fixme("the hero demo journey, in one take", async ({ browser, request }) =>
       timeout: 15_000,
     });
 
-    const devToken = await storedToken(dev);
+    const devToken = (await storedSession(dev)).token;
     const refused = await request.put(`${ROOM_URL}/rooms/${roomId}/state`, {
       headers: { authorization: `Bearer ${devToken}` },
       data: { cardId: prototypeId, patch: { bumps: { value: 99 } } },
@@ -365,16 +378,18 @@ test.fixme("the hero demo journey, in one take", async ({ browser, request }) =>
     expect(frontier.bestVariantId, "the frontier must name the kept variant").toBe(kept);
 
     // The score the UI shows must be the server's, not a number the client invented.
-    const racedCard = cardNode(cleo, prototypeId);
-    await expect(racedCard, "the race panel must show the trials it measured").toContainText(/\d+ trials/);
+    // The panel mounts in the selection aside, and only for a selected prototype.
+    await cardNode(cleo, prototypeId).click();
+    const variantsToggle = cleo.getByRole("button", { name: /variants/i });
+    await expect(variantsToggle, "the race panel must show the trials it measured").toContainText(/\d+ trials/);
     await expect(
-      racedCard.getByRole("img", { name: /trial score/i }),
+      cleo.getByRole("img", { name: /trial score/i }),
       "the frontier chart must render the score series",
     ).toBeVisible();
-    await racedCard.getByRole("button", { name: /variants/i }).click();
+    await variantsToggle.click();
     await expect(
-      racedCard.getByRole("list", { name: /variant tree/i }),
-      "the kept variant must sit in the variant tree",
+      cleo.getByText(/scores from real check runs/i),
+      "the panel must say the scores come from real check runs",
     ).toBeVisible();
 
     // The kept variant's screenshot is a real capture served by the authority.

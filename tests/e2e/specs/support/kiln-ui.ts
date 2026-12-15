@@ -101,7 +101,16 @@ export async function openSecondBrowser(
 ): Promise<Page> {
   const opened = page ?? (await context.newPage());
   await opened.goto(link.inviteLink);
-  await opened.getByLabel("Your display name").fill(displayName);
+  const gate = opened.getByLabel("Your display name");
+  try {
+    // A cold dev server compiles the module graph on the first navigation, so the
+    // gate can take longer than the default action timeout to appear.
+    await gate.waitFor({ state: "visible", timeout: 30_000 });
+  } catch {
+    const body = await opened.evaluate(() => document.body.innerText.slice(0, 300));
+    throw new Error(`the invite link did not open the join gate at ${opened.url()}: ${JSON.stringify(body)}`);
+  }
+  await gate.fill(displayName);
   await opened.getByRole("button", { name: /join the board/i }).click();
   return opened;
 }

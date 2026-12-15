@@ -30,10 +30,16 @@ export interface RippleDraftModalProps {
 }
 
 /** A payload rendered as the lines that actually changed, read off the proposal. */
-function payloadLines(proposal: Proposal): string[] {
+export function payloadLines(proposal: Proposal): string[] {
   const payload = proposal.payload;
   if (payload.type === 'brief') {
     const lines = [`title: ${payload.title}`];
+    // The body is where a ripple's reasoning lands (a reverse ripple appends the
+    // pin comment it came from), so it is shown, not summarised away.
+    for (const paragraph of payload.bodyMarkdown.split(/\n{2,}/)) {
+      const text = paragraph.replace(/\s+/g, ' ').trim();
+      if (text.length > 0) lines.push(`body: ${text.length > 220 ? `${text.slice(0, 220)}…` : text}`);
+    }
     for (const goal of payload.goals) lines.push(`goal: ${goal.label}${goal.done ? ' ✓' : ''}`);
     for (const constraint of payload.constraints) lines.push(`constraint: ${constraint.label}`);
     for (const question of payload.openQuestions) lines.push(`open question: ${question.label}`);
@@ -138,6 +144,15 @@ export function RippleDraftModal({
                   against {active.baseSeq === null ? active.proposal.baseRevisionId : `rev ${active.baseSeq}`} ·{' '}
                   from {active.sourceLabel}
                 </p>
+                {active.proposal.origin.kind === 'reverse-ripple' &&
+                active.proposal.origin.commentId !== null ? (
+                  <p
+                    className="mt-1 rounded border border-accent/30 bg-accent-soft/60 px-1.5 py-1 text-[10px] leading-snug text-ink-soft"
+                    data-ripple-reason="true"
+                  >
+                    Reason: pin comment {active.proposal.origin.commentId}, quoted in the drafted body.
+                  </p>
+                ) : null}
 
                 <p className="mt-2.5 font-mono text-[9px] uppercase tracking-[0.14em] text-ink-faint">
                   Drafted change

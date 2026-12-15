@@ -26,6 +26,10 @@ export default defineConfig({
       // cannot set an Authorization header on a WebSocket.
       '/api': { target: ROOM_SERVER, changeOrigin: true },
       '/rooms': { target: ROOM_SERVER, changeOrigin: true, ws: true },
+      // Joining is public and room-independent, so the code lives at the top level.
+      // Without this the invite link's join call is a 404 in dev and works only in
+      // production, which is the worst place to discover it.
+      '/invites': { target: ROOM_SERVER, changeOrigin: true },
     },
   },
   test: {

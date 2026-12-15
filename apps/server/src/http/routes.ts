@@ -12,9 +12,9 @@ import {
   type McpToolName,
 } from '@kiln/protocol';
 import type { Authority } from '../authority.ts';
+import { manifestInvalid } from '../errors.ts';
 import { authenticate, identify, type Session } from '../auth.ts';
 import { forbidden, invalid, notFound } from '../errors.ts';
-import { buildProjectKit } from '../export/kit.ts';
 import type { LoopRunner } from '../loops.ts';
 import { toMcpFailure } from '../mcp/errors.ts';
 import type { RoomToolClient } from '../mcp/room-client.ts';
@@ -245,9 +245,23 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
       method: 'GET',
       segments: ['rooms', ':roomId', 'export'],
       auth: 'required',
-      handler: ({ params, session }) => {
-        const snapshot = authority.snapshot(session, RoomId.parse(param(params, 'roomId')));
-        return ok(buildProjectKit(snapshot));
+      handler: ({ params, session, query }) => {
+        // The same answer the MCP tool gives: the kit, the manifest to keep, and — when
+        // `since` names a manifest — only what moved, with the changelog that says so.
+        const since = query['since'];
+        let manifest: unknown;
+        if (since !== undefined) {
+          try {
+            manifest = JSON.parse(since);
+          } catch {
+            throw manifestInvalid('`since` is not JSON: pass the manifest a previous pull returned');
+          }
+        }
+        return ok(
+          authority.pullAccepted(session, RoomId.parse(param(params, 'roomId')), {
+            ...(since === undefined ? {} : { since: manifest }),
+          }),
+        );
       },
     },
     {

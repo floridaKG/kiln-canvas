@@ -5,9 +5,10 @@ import { PinComment } from './comments.js';
 import { CausalEdge, StalenessRecord } from './edges.js';
 import { StaleBaseConflict } from './errors.js';
 import { Sponsor } from './identity.js';
-import { LoopId, ObjectId, RevisionId, RoomId, SponsorId } from './ids.js';
+import { DecisionId, LoopId, ObjectId, RevisionId, RoomId, SponsorId } from './ids.js';
 import { AutoresearchLoop, Trial, Variant } from './loops.js';
-import { FiniteNumber, boundedString } from './primitives.js';
+import { FiniteNumber, IsoDateTime, boundedString } from './primitives.js';
+import { DecisionOrigin } from './decisions.js';
 import { Proposal, ProposalDraft } from './proposals.js';
 import { Revision } from './revisions.js';
 import { ReviewRequest } from './reviews.js';
@@ -161,13 +162,67 @@ export const ProjectKit = z.strictObject({
 });
 export type ProjectKit = z.infer<typeof ProjectKit>;
 
+/**
+ * One accepted revision per card: the token a client keeps and hands back as `since`.
+ * Entries are sorted by object id, so two manifests of one room state are identical
+ * byte for byte and a client can compare them without parsing the kit.
+ */
+export const KitManifestEntry = z.strictObject({
+  objectId: ObjectId,
+  revisionId: RevisionId,
+});
+export type KitManifestEntry = z.infer<typeof KitManifestEntry>;
+
+export const KitManifest = z.strictObject({
+  roomId: RoomId,
+  entries: z.array(KitManifestEntry).max(200),
+});
+export type KitManifest = z.infer<typeof KitManifest>;
+
+/**
+ * One card that moved since the caller's manifest. `fromRevisionId` is null for a card
+ * that did not exist when they pulled; `origin` is null when the card's head was never
+ * approved by a human, which the kit ships anyway and says so.
+ */
+export const KitChangelogEntry = z.strictObject({
+  objectId: ObjectId,
+  fromRevisionId: RevisionId.nullable(),
+  toRevisionId: RevisionId,
+  acceptedBy: SponsorId,
+  acceptedAt: IsoDateTime,
+  decisionId: DecisionId.nullable(),
+  origin: DecisionOrigin.nullable(),
+});
+export type KitChangelogEntry = z.infer<typeof KitChangelogEntry>;
+
 export const PullAcceptedInput = z.strictObject({
   roomId: RoomId,
   objectIds: z.array(ObjectId).min(1).max(100),
+  /**
+   * The manifest a previous pull returned. Passed as raw JSON on purpose: a manifest
+   * that no longer parses is refused by name rather than answered with a full pull,
+   * because a full pull where a delta was asked for would overwrite the caller's work.
+   */
+  since: z.unknown().optional(),
 });
 export type PullAcceptedInput = z.infer<typeof PullAcceptedInput>;
 
-export const PullAcceptedOutput = z.strictObject({ kit: ProjectKit });
+/**
+ * `kit` is the files: every accepted card on a first pull, only the cards that moved on
+ * a delta. `manifest` is always the whole room, so the next call has something to pass.
+ */
+export const PullAcceptedOutput = z.strictObject({
+  kit: ProjectKit,
+  /**
+   * Always sent by the room authority. Optional in the contract because a producer that
+   * predates the manifest (the mcp lane's fixture room server is one) answers the kit
+   * alone, and a client must read that absence as "no manifest, so do a full pull"
+   * rather than as "nothing is accepted".
+   */
+  manifest: KitManifest.optional(),
+  /** Empty for a producer that does not report one, and for a first pull. */
+  changelog: z.array(KitChangelogEntry).max(200).default([]),
+});
 export type PullAcceptedOutput = z.infer<typeof PullAcceptedOutput>;
 
 export const MCP_TOOL_NAMES = [

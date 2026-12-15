@@ -307,15 +307,23 @@ describe('GET /rooms/:roomId/export', () => {
       201,
     );
 
-    const kit = expectStatus(
-      await api<{ specMarkdown: string; prototypes: { revisionId: string; source: { html: string } }[]; tasks: unknown[] }>(
-        server,
-        'GET',
-        `/rooms/${fixture.roomId}/export`,
-        { token: fixture.memberToken },
-      ),
+    // The export route answers the pull contract: the kit plus the manifest to keep.
+    const pull = expectStatus(
+      await api<{
+        kit: {
+          specMarkdown: string;
+          prototypes: { revisionId: string; source: { html: string } }[];
+          tasks: unknown[];
+        };
+        manifest: { entries: unknown[] };
+        changelog: unknown[];
+      }>(server, 'GET', `/rooms/${fixture.roomId}/export`, { token: fixture.memberToken }),
       200,
     );
+    const kit = pull.kit;
+    // One manifest entry per accepted card: the brief, the prototype and the tasks.
+    expect(pull.manifest.entries).toHaveLength(3);
+    expect(pull.changelog).toEqual([]);
 
     expect(kit.prototypes).toHaveLength(1);
     expect(kit.prototypes[0]?.revisionId).toBe(prototypeRevision1.revisionId);

@@ -41,6 +41,10 @@ function codeFor(error: ApiError): McpErrorCode {
       return 'invalid';
     case 'already-imported':
       return 'stale';
+    case 'manifest-invalid':
+    case 'manifest-unknown-revision':
+    case 'manifest-foreign-room':
+      return 'invalid';
     case 'invalid':
       return 'invalid';
     case 'internal':

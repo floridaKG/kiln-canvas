@@ -9,10 +9,30 @@ export const RevisionSeq = z.number().int().min(1);
 export type RevisionSeq = z.infer<typeof RevisionSeq>;
 
 /**
+ * Where a revision's content came from, when it was not typed into the app.
+ *
+ * An imported brief names the URL it was fetched from (or the digest of the text
+ * that was pasted); a prototype the provider drafted names the brief it was drafted
+ * from. A reader can therefore tell generated content from authored content without
+ * guessing, and an import is idempotent per source because the source is on the
+ * revision rather than in a side table.
+ */
+export const RevisionSource = z.strictObject({
+  kind: z.enum(['import-url', 'import-markdown', 'import-note', 'generated']),
+  /** The URL, `sha256:<hex>` of the pasted text, or the id of the brief it came from. */
+  ref: boundedString(1000),
+  /** When the content was fetched; null for text that was pasted rather than fetched. */
+  fetchedAt: IsoDateTime.nullable(),
+});
+export type RevisionSource = z.infer<typeof RevisionSource>;
+
+/**
  * A landed revision. Identity, sequence and timestamp are assigned by the server,
  * every field is strict, and the parsed value is frozen, so nothing a client sends
  * can rewrite a revision that already exists: a change is only ever a new revision
  * whose `parentRevisionId` points at this one.
+ *
+ * `source` is absent for content authored in the app, which is the common case.
  */
 export const Revision = z
   .strictObject({
@@ -22,6 +42,7 @@ export const Revision = z
     seq: RevisionSeq,
     author: ActorIdentity,
     payload: SharedRevisionPayload,
+    source: RevisionSource.optional(),
     createdAt: IsoDateTime,
   })
   .readonly();

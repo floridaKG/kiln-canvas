@@ -21,7 +21,9 @@ import {
   ObjectId,
   ProposalDraft,
   ProposalId,
+  PrototypeCard,
   PrototypeSource,
+  RevisionSource,
   Proposal,
   ProposalOrigin,
   ReviewFinding,
@@ -39,6 +41,7 @@ import {
   SponsorBadge,
   SponsorColor,
   SponsorId,
+  BriefCard,
   CausalEdge,
   CherryPickRequest,
   Decision,
@@ -681,3 +684,56 @@ export const RestoreResponse = z.strictObject({
   card: Card,
 });
 export type RestoreResponse = z.infer<typeof RestoreResponse>;
+
+/**
+ * What a client may paste in. A screenshot note travels as text, and the response
+ * says so, because the server does not read images: a client that promises an OCR
+ * import would be promising something this route does not do.
+ */
+export const ImportSourceBody = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('markdown'),
+    // Generous transport bound: the import's own character cap is enforced in the
+    // authority so an over-long paste is refused with `import-limit`, not a field error.
+    text: z.string().min(1).max(200_000),
+    x: FiniteNumber.optional(),
+    y: FiniteNumber.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('note'),
+    text: z.string().min(1).max(200_000),
+    x: FiniteNumber.optional(),
+    y: FiniteNumber.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('url'),
+    url: boundedString(2_000),
+    x: FiniteNumber.optional(),
+    y: FiniteNumber.optional(),
+  }),
+]);
+export type ImportSourceBody = z.infer<typeof ImportSourceBody>;
+
+/**
+ * An import either lands both cards or lands the brief alone with a named reason.
+ * `generation.status` is how a client tells the two apart without inspecting
+ * `prototype === null`, and `note` is the plain-language caveat for the kind that was
+ * imported.
+ */
+export const ImportResponse = z.strictObject({
+  status: z.literal('imported'),
+  source: RevisionSource,
+  brief: BriefCard,
+  prototype: PrototypeCard.nullable(),
+  edge: CausalEdge.nullable(),
+  generation: z.discriminatedUnion('status', [
+    z.strictObject({
+      status: z.literal('generated'),
+      label: boundedString(200),
+      rationale: boundedString(2_000),
+    }),
+    z.strictObject({ status: z.literal('unavailable'), reason: boundedString(500) }),
+  ]),
+  note: boundedString(500),
+});
+export type ImportResponse = z.infer<typeof ImportResponse>;

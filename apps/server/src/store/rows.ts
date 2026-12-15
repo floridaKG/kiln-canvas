@@ -89,7 +89,7 @@ export function optionalNumeric(row: Row, name: string): number | null {
   return value;
 }
 
-function optionalJson(row: Row, name: string): unknown {
+export function optionalJson(row: Row, name: string): unknown {
   const value = column(row, name);
   if (value === null) return null;
   if (typeof value !== 'string') throw new Error(`column "${name}" is not JSON text or null`);
@@ -178,6 +178,10 @@ export function revisionFrom(row: Row): Revision {
     seq: numeric(row, 'seq'),
     author: json(row, 'author_json'),
     payload: json(row, 'payload_json'),
+    // Absent for content authored in the app; present for an import or a draft.
+    ...(optionalJson(row, 'source_json') === null
+      ? {}
+      : { source: optionalJson(row, 'source_json') }),
     createdAt: text(row, 'created_at'),
   });
 }

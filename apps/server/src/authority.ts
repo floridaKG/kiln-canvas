@@ -1,6 +1,9 @@
 import {
   AgentSession,
   AgentSessionId,
+  BriefContent,
+  PrototypeContent,
+  RevisionSource,
   AttentionEntry,
   CheckResult,
   CheckRun,
@@ -43,7 +46,9 @@ import {
   type MergeRequestId,
   type ObjectId,
   type ProposalId,
+  type BriefCard,
   type ProposalOrigin,
+  type PrototypeCard,
   type ReviewId,
   type RevisionId,
   type RoomId,
@@ -61,6 +66,7 @@ import {
   type Session,
 } from './auth.ts';
 import { staticCheckEvaluator } from './checks/evaluator.ts';
+import { createHash } from 'node:crypto';
 import { afterSeconds, now } from './clock.ts';
 import {
   conflict,
@@ -70,6 +76,8 @@ import {
   staleBaseConflict,
   stateLimit,
   unauthorized,
+  alreadyImported,
+  importLimit,
 } from './errors.ts';
 import { inviteSponsorIdentity, newInviteCode } from './invites.ts';
 import { compileTsx } from './runtime/compile.ts';
@@ -128,6 +136,8 @@ import {
   type ForwardRippleBody,
   type JoinInviteBody,
   type CreatedRoomResponse,
+  ImportResponse,
+  type ImportSourceBody,
   type IssuedTokenResponse,
   type IssueTokenBody,
   type LandRevisionBody,
@@ -142,10 +152,15 @@ import {
   type UpdateCardBody,
 } from './schemas.ts';
 import type { CardPlacement, Repository } from './store/repository.ts';
+import { MAX_TEXT_CHARS, fetchImportSource } from './import/source.ts';
+import { briefContentFrom, importedCheckBar, seedSourceFrom } from './import/draft.ts';
+import { VariantGenerationError, type ProposedVariant } from './generation/seam.ts';
+import type { VariantGeneratorFor } from './generation/room-provider.ts';
 import {
   assembleCard,
   type StoredProposalRebase,
   type StoredScreenshot,
+  type CardPlacementInput,
   type StoredToken,
 } from './store/rows.ts';
 
@@ -181,11 +196,19 @@ export class Authority {
   private readonly repository: Repository;
   private readonly hub: RoomHub;
   private readonly drafter: RippleDrafter;
+  /** The same per-room seam the race uses, so an import drafts like a race does. */
+  private readonly generatorFor: VariantGeneratorFor;
 
-  constructor(repository: Repository, hub: RoomHub, drafter: RippleDrafter) {
+  constructor(
+    repository: Repository,
+    hub: RoomHub,
+    drafter: RippleDrafter,
+    generatorFor: VariantGeneratorFor,
+  ) {
     this.repository = repository;
     this.hub = hub;
     this.drafter = drafter;
+    this.generatorFor = generatorFor;
   }
 
   // --- bootstrap ------------------------------------------------------------
@@ -1303,6 +1326,269 @@ export class Authority {
     }));
     this.publishStaleness(roomId, objectId);
     return revision;
+  }
+
+  // --- import ---------------------------------------------------------------
+
+  /**
+   * Drop something a team already has (a PRD, a page, a note) into a room and get the
+   * two cards the product is about: a brief holding the source, and a prototype
+   * drafted from it with a `drives` edge between them.
+   *
+   * The order is deliberate. Everything that can fail happens before the first write:
+   * the URL is fetched and screened, the source is de-duplicated, and the draft is
+   * generated. Then one transaction writes the pair, so a room never shows a brief
+   * whose prototype was half written, and a generator failure still lands the brief
+   * with a named reason instead of nothing.
+   */
+  async importSource(
+    session: Session,
+    roomId: RoomId,
+    input: ImportSourceBody,
+  ): Promise<ImportResponse> {
+    // `revision.propose` is what a contributor carries and an observer does not, so
+    // the role gate refuses an observer here without a second rule.
+    this.permit(session, 'revision.propose', roomId, session.actor.sponsorId);
+
+    const { text, source } = await this.resolveImport(input);
+    const existing = this.repository
+      .revisions(roomId)
+      .find((revision) => revision.source?.ref === source.ref);
+    if (existing !== undefined) {
+      throw alreadyImported(
+        `${source.ref} was already imported into this room as card ${existing.objectId} (revision ${existing.revisionId})`,
+      );
+    }
+
+    const createdAt = now();
+    const brief = briefContentFrom(text, source);
+    const x = input.x ?? 80;
+    const y = input.y ?? 80;
+    const briefCard = assembleCard(
+      brief,
+      {
+        id: newObjectId(),
+        roomId,
+        ownerSponsorId: session.actor.sponsorId,
+        x,
+        y,
+        width: 420,
+        height: 320,
+        zIndex: 0,
+        createdAt,
+        updatedAt: createdAt,
+      },
+      null,
+    ) as BriefCard;
+    const briefRevision = Revision.parse({
+      revisionId: newRevisionId(),
+      objectId: briefCard.id,
+      parentRevisionId: null,
+      seq: 1,
+      author: session.actor,
+      payload: brief,
+      source,
+      createdAt,
+    });
+
+    const draft = await this.draftPrototype(session, roomId, brief, briefCard.id, source, {
+      x: x + 500,
+      y,
+      createdAt,
+    });
+
+    this.repository.transaction(() => {
+      this.repository.insertCard(briefCard);
+      this.repository.insertRevision(briefRevision, roomId);
+      if (draft.ok) {
+        this.repository.insertCard(draft.card);
+        this.repository.insertRevision(draft.revision, roomId);
+        this.repository.insertEdge(draft.edge);
+      }
+    });
+
+    this.hub.publish(roomId, (seq) => ({
+      type: 'server.cardDelta',
+      seq,
+      delta: { op: 'upsert', card: briefCard },
+    }));
+    this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision: briefRevision }));
+    if (draft.ok) {
+      const card = draft.card;
+      const revision = draft.revision;
+      this.hub.publish(roomId, (seq) => ({
+        type: 'server.cardDelta',
+        seq,
+        delta: { op: 'upsert', card },
+      }));
+      this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision }));
+    }
+
+    return ImportResponse.parse({
+      status: 'imported',
+      source,
+      brief: briefCard,
+      prototype: draft.ok ? draft.card : null,
+      edge: draft.ok ? draft.edge : null,
+      generation: draft.ok
+        ? { status: 'generated', label: draft.label, rationale: draft.rationale }
+        : { status: 'unavailable', reason: draft.reason },
+      note: this.importNote(input, source, text),
+    });
+  }
+
+  /** The text and its provenance, or a named refusal. Never a partial result. */
+  private async resolveImport(
+    input: ImportSourceBody,
+  ): Promise<{ readonly text: string; readonly source: RevisionSource }> {
+    if (input.kind === 'url') {
+      const fetched = await fetchImportSource(input.url);
+      return {
+        text: fetched.text,
+        source: RevisionSource.parse({
+          kind: 'import-url',
+          ref: fetched.url,
+          fetchedAt: fetched.fetchedAt,
+        }),
+      };
+    }
+    const text = input.text.trim();
+    if (text.length === 0) throw importLimit('that import is empty: paste some text');
+    if (text.length > MAX_TEXT_CHARS) {
+      throw importLimit(
+        `that import is ${text.length} characters, over the ${MAX_TEXT_CHARS} character import limit`,
+      );
+    }
+    return {
+      text,
+      source: RevisionSource.parse({
+        // A screenshot note is text: the server reads no images, and the response says so.
+        kind: input.kind === 'note' ? 'import-note' : 'import-markdown',
+        ref: `sha256:${createHash('sha256').update(text).digest('hex')}`,
+        fetchedAt: null,
+      }),
+    };
+  }
+
+  /**
+   * The provider's draft, through the room's own generator. A failure is not an
+   * exception here: it is a named reason the response carries, because the brief is
+   * still worth keeping and the user can retry the prototype on its own.
+   */
+  private async draftPrototype(
+    session: Session,
+    roomId: RoomId,
+    brief: BriefContent,
+    briefObjectId: ObjectId,
+    source: RevisionSource,
+    placement: { readonly x: number; readonly y: number; readonly createdAt: IsoDateTime },
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly card: PrototypeCard;
+        readonly revision: Revision;
+        readonly edge: CausalEdge;
+        readonly label: string;
+        readonly rationale: string;
+      }
+    | { readonly ok: false; readonly reason: string }
+  > {
+    const seed = seedSourceFrom(brief, source);
+    const content = PrototypeContent.parse({
+      type: 'prototype',
+      title: brief.title,
+      source: seed,
+      viewport: 'desktop',
+      checkBar: importedCheckBar(),
+    });
+    const cardId = newObjectId();
+    const placementFor = (updatedAt: IsoDateTime): CardPlacementInput => ({
+      id: cardId,
+      roomId,
+      ownerSponsorId: session.actor.sponsorId,
+      x: placement.x,
+      y: placement.y,
+      width: 560,
+      height: 420,
+      zIndex: 0,
+      createdAt: placement.createdAt,
+      updatedAt,
+    });
+    const card = assembleCard(content, placementFor(placement.createdAt), null) as PrototypeCard;
+    const suite = CheckSuite.parse({
+      id: newSuiteId(),
+      roomId,
+      objectId: cardId,
+      name: 'import',
+      checks: content.checkBar,
+      createdAt: placement.createdAt,
+    });
+    let proposed: ProposedVariant | null = null;
+    try {
+      const variants = await this.generatorFor(roomId).generate({
+        card,
+        baseRevision: { revisionId: newRevisionId(), source: seed },
+        suite,
+        count: 1,
+        direction: {
+          label: 'draft from the imported brief',
+          rationale: `${brief.title}\n\n${brief.bodyMarkdown.slice(0, 1_200)}`,
+        },
+      });
+      proposed = variants[0] ?? null;
+    } catch (error) {
+      // The reason is the seam's own message, which never carries a key, a header or
+      // the prompt; anything else is named by its error type.
+      const reason =
+        error instanceof VariantGenerationError
+          ? error.message
+          : `the generator failed (${error instanceof Error ? error.name : 'unknown error'})`;
+      return { ok: false, reason };
+    }
+    if (proposed === null) {
+      return { ok: false, reason: 'the generator proposed no candidate for this brief' };
+    }
+    const updatedAt = now();
+    const drafted = PrototypeContent.parse({ ...content, source: proposed.source });
+    return {
+      ok: true,
+      card: assembleCard(drafted, placementFor(updatedAt), null) as PrototypeCard,
+      revision: Revision.parse({
+        revisionId: newRevisionId(),
+        objectId: cardId,
+        parentRevisionId: null,
+        seq: 1,
+        author: session.actor,
+        payload: drafted,
+        // The prototype names the brief it was drafted from, so a reader can follow
+        // an import back to its source without guessing.
+        source: { kind: 'generated', ref: briefObjectId, fetchedAt: null },
+        createdAt: updatedAt,
+      }),
+      edge: CausalEdge.parse({
+        id: newEdgeId(),
+        roomId,
+        relation: 'drives',
+        from: { kind: 'object', objectId: briefObjectId },
+        to: { kind: 'object', objectId: cardId },
+        rationale: 'the prototype was drafted from this brief when it was imported',
+        createdAt: updatedAt,
+      }),
+      label: proposed.direction.label,
+      rationale: proposed.direction.rationale,
+    };
+  }
+
+  /** What the client should tell the user about the kind it imported. */
+  private importNote(input: ImportSourceBody, source: RevisionSource, text: string): string {
+    if (input.kind === 'note') {
+      return 'a screenshot note is imported as text: no image is read, so the visual itself is not imported';
+    }
+    if (input.kind === 'url') {
+      const host = new URL(source.ref).host;
+      return `fetched ${text.length} characters of text from ${host}`;
+    }
+    return `imported ${text.length} characters of pasted text as the brief`;
   }
 
   // --- causal edges ---------------------------------------------------------

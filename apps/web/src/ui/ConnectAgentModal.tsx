@@ -268,10 +268,14 @@ export function ConnectAgentModal({
             </div>
             {agents === null ? (
               <p className="mt-1.5 text-[11.5px] text-ink-faint">Reading the room…</p>
-            ) : agents.length === 0 ? (
-              <p className="mt-1.5 text-[11.5px] text-ink-faint">
-                No agent is connected to this room. {agentsError === null ? '' : agentsError}
+            ) : agentsError !== null && agents.length === 0 ? (
+              // The route is the owner's. A refusal is reported as one, never as an
+              // empty panel that would read as "nobody is connected".
+              <p className="mt-1.5 rounded-md bg-danger-soft px-2.5 py-1.5 text-[11px] leading-relaxed text-danger">
+                {agentsError}
               </p>
+            ) : agents.length === 0 ? (
+              <p className="mt-1.5 text-[11.5px] text-ink-faint">No agent is connected to this room.</p>
             ) : (
               <ul className="mt-1.5 space-y-1.5">
                 {agents.map((agent) => (

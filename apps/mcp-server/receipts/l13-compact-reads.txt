@@ -1,0 +1,30 @@
+L13 / B12 — compact `read_room` receipt
+=======================================
+
+Run: `cd tests/e2e && pnpm exec playwright test specs/w3-compact-reads.spec.ts`
+Stack: real `apps/server` authority on :8890 (SQLite), mounted MCP handler at `/mcp`,
+real agent token minted by the authority. No fixture store, no stubbed client.
+
+Room: 8 brief cards, each with a 40-line `bodyMarkdown` (the realistic bulk of a
+card), one revision each.
+
+Byte counts of the tool result the agent receives (UTF-8, whole MCP envelope):
+
+  read_room (default, compact)   2 147 bytes
+  read_room { full: true }      39 916 bytes
+  ratio                             0.054   (18.6x smaller)
+
+The compact answer is one row per card — `{ id, type, title, headRevisionId,
+stale, myAttentionCount, seq }` — plus `roomId`, the room head `seq` and the
+sponsor list. It contains no card body, no revision payload and no comment: the
+spec asserts the seeded body text is absent from the response.
+
+Delta reads: `read_room { since: <seq> }` returned exactly the one card created
+after that sequence on the real authority (`room_events` written by
+`RoomHub.publish`), and `since: <head>` returned an empty card list.
+
+Also proven in the same run: a room id supplied in the arguments never widens the
+read (refused `unauthorized`, and the other room's id does not appear in the
+response text).
+
+Full suite at this commit: 46 Playwright specs passed, 411 unit tests passed.

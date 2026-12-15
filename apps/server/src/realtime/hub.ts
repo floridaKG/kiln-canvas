@@ -6,6 +6,7 @@ import {
 } from '@kiln/protocol';
 import { WebSocket } from 'ws';
 import type { Repository } from '../store/repository.ts';
+import { eventObjectId } from '../store/room-events.ts';
 
 export type RoomPeer = {
   readonly socket: WebSocket;
@@ -72,12 +73,19 @@ export class RoomHub {
   /**
    * Persist-then-broadcast: the room sequence is bumped in the store before the
    * event exists, so no client can see an event ahead of the state it describes.
+   *
+   * The event is also indexed in `room_events` (object it was about, sequence it
+   * carries) so a later read can ask what changed after a given sequence without
+   * replaying anything: the row is written in the same step as the broadcast,
+   * before any listener can observe the event.
    */
   publish(roomId: RoomId, build: (seq: RoomSeq) => WsServerEvent): RoomSeq {
     if (this.closed) return this.lastSeq.get(roomId) ?? 0;
     const seq = this.repository.bumpSeq(roomId);
     this.lastSeq.set(roomId, seq);
-    this.broadcast(roomId, build(seq));
+    const event = build(seq);
+    this.repository.recordRoomEvent(roomId, seq, eventObjectId(event), event.type);
+    this.broadcast(roomId, event);
     return seq;
   }
 }

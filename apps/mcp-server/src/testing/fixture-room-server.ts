@@ -19,12 +19,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import {
   Card,
-  MCP_TOOL_CONTRACTS,
   PinComment,
   Proposal,
   ReadObjectOutput,
   ReadOutcomeOutput,
-  ReadRoomOutput,
   ReadSelectionOutput,
   ReviewRequest,
   Revision,
@@ -35,6 +33,7 @@ import {
   SponsorId,
   type ActorIdentity,
 } from "@kiln/protocol";
+import { MCP_TOOL_CONTRACTS, ReadRoomOutput } from "../protocol/contract.js";
 import { HmacTokenVerifier } from "../auth/token.js";
 
 const NOW = "2026-12-15T10:00:00.000Z";
@@ -303,6 +302,28 @@ const trials = [
   },
 ];
 
+/**
+ * The fixture's room event index, written by hand as the real hub's `room_events`
+ * rows would look for these seeds: a card is created with a cardDelta and a
+ * revisionLanded (two sequences), the brief's second revision lands, and the
+ * clean pin comment is pinned onto it. Sequences are per room.
+ */
+const roomEvents: { roomId: string; seq: number; objectId: string }[] = [
+  { roomId: ROOM_A, seq: 1, objectId: CARD_BRIEF },
+  { roomId: ROOM_A, seq: 2, objectId: CARD_BRIEF },
+  { roomId: ROOM_A, seq: 3, objectId: CARD_PROTO },
+  { roomId: ROOM_A, seq: 4, objectId: CARD_PROTO },
+  { roomId: ROOM_A, seq: 5, objectId: CARD_TASKS },
+  { roomId: ROOM_A, seq: 6, objectId: CARD_TASKS },
+  { roomId: ROOM_A, seq: 7, objectId: CARD_BRIEF },
+  { roomId: ROOM_A, seq: 8, objectId: CARD_BRIEF },
+  { roomId: ROOM_B, seq: 1, objectId: CARD_SECRET_B },
+  { roomId: ROOM_B, seq: 2, objectId: CARD_SECRET_B },
+];
+
+/** Room A's head sequence: everything changed after this is nothing. */
+export const ROOM_A_HEAD_SEQ = 8;
+
 export interface RecordedRequest {
   readonly method: string;
   readonly path: string;
@@ -422,7 +443,64 @@ export async function startFixtureRoomServer(options: FixtureOptions): Promise<F
       try {
         switch (tool) {
           case "read_room": {
-            reply(200, ReadRoomOutput.parse({ room, cards: roomCards, sponsors: roomSponsors, stale: [] }));
+            const since = input["since"] as number | undefined;
+            const events = roomEvents.filter((event) => event.roomId === roomId);
+            const roomSeq = events.reduce((head, event) => Math.max(head, event.seq), 0);
+            const lastChange = new Map<string, number>();
+            for (const event of events) {
+              lastChange.set(event.objectId, Math.max(lastChange.get(event.objectId) ?? 0, event.seq));
+            }
+            const changed =
+              since === undefined
+                ? roomCards
+                : roomCards.filter((card) => (lastChange.get(card.id) ?? 0) > since);
+
+            if (input["full"] === true) {
+              reply(
+                200,
+                ReadRoomOutput.parse({
+                  mode: "full",
+                  room,
+                  seq: roomSeq,
+                  cards: changed,
+                  sponsors: roomSponsors,
+                  stale: [],
+                }),
+              );
+              return;
+            }
+
+            const headOf = (objectId: string): string | null => {
+              const own = revisions.filter((revision) => revision.objectId === objectId);
+              return own.at(-1)?.revisionId ?? null;
+            };
+            const attentionCount = (objectId: string): number =>
+              reviews.filter(
+                (review) =>
+                  review.roomId === roomId &&
+                  review.objectId === objectId &&
+                  review.reviewerSponsorId === token.sponsorId &&
+                  (review.verdict === "pending" || review.verdict === "changes_suggested"),
+              ).length;
+
+            reply(
+              200,
+              ReadRoomOutput.parse({
+                mode: "compact",
+                roomId,
+                seq: roomSeq,
+                cards: changed.map((card) => ({
+                  id: card.id,
+                  type: card.type,
+                  title: card.title,
+                  headRevisionId: headOf(card.id),
+                  stale: false,
+                  myAttentionCount: attentionCount(card.id),
+                  seq: lastChange.get(card.id) ?? 0,
+                })),
+                sponsors: roomSponsors,
+              }),
+            );
             return;
           }
           case "read_object": {

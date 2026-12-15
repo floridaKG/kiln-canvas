@@ -5,7 +5,6 @@ import {
   StaleBaseConflict,
   type McpToolName,
   type ReadObjectOutput,
-  type ReadRoomOutput,
   type Revision,
 } from '@kiln/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -74,9 +73,39 @@ describe('MCP tool route', () => {
       roomId: other.roomId,
     });
     expect(response.status).toBe(200);
-    const output = response.body as ReadRoomOutput;
-    expect(output.room.id).toBe(fixture.roomId);
+    const output = response.body as {
+      mode: string;
+      roomId: string;
+      seq: number;
+      cards: Array<{ id: string; seq: number; headRevisionId: string | null }>;
+    };
+    // The compact index: the token's room, the room's head sequence, and one row
+    // per card. The room id in the body never widens the answer.
+    expect(output.mode).toBe('compact');
+    expect(output.roomId).toBe(fixture.roomId);
+    expect(output.seq).toBeGreaterThan(0);
     expect(output.cards.map((entry) => entry.id)).toEqual([card.id]);
+    expect(output.cards[0]?.headRevisionId).not.toBeNull();
+    expect(output.cards[0]?.seq).toBe(output.seq);
+  });
+
+  it('filters the index to cards changed after a room sequence', async () => {
+    const first = await createCard(server, fixture, briefContent);
+    const seen = await callTool(fixture.agentToken, fixture.roomId, 'read_room', {
+      roomId: fixture.roomId,
+    });
+    const head = (seen.body as { seq: number }).seq;
+
+    const second = await createCard(server, fixture, briefContent);
+    const delta = await callTool(fixture.agentToken, fixture.roomId, 'read_room', {
+      roomId: fixture.roomId,
+      since: head,
+    });
+    expect(delta.status).toBe(200);
+    const output = delta.body as { cards: Array<{ id: string }>; seq: number };
+    expect(output.cards.map((entry) => entry.id)).toEqual([second.id]);
+    expect(output.seq).toBeGreaterThan(head);
+    expect(output.cards.some((entry) => entry.id === first.id)).toBe(false);
   });
 
   it('reads one object with its revisions, comments and edges', async () => {

@@ -59,3 +59,21 @@ export {
 } from "./errors.js";
 
 export { ConfigError, loadConfig, type Config } from "./config.js";
+
+/**
+ * The composed tool surface: the protocol's contracts plus the reads this lane
+ * owns (`read_room`'s compact index, `read_attention`). A host that dispatches a
+ * tool by name parses with these, never with the protocol's `read_room` alone.
+ */
+export {
+  COMMENT_BEARING_TOOLS,
+  MCP_TOOL_CONTRACTS,
+  MCP_TOOL_NAMES,
+  ReadRoomInput,
+  ReadRoomOutput,
+  RoomCardIndex,
+  TOOL_ACTIONS,
+  type McpToolName,
+  type ReadRoomInput as ReadRoomInputType,
+  type ReadRoomOutput as ReadRoomOutputType,
+} from "./protocol/contract.js";

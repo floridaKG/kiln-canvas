@@ -1,13 +1,11 @@
-import { ToolFailure } from '@kiln/mcp-server';
+import { MCP_TOOL_CONTRACTS, ReadRoomInput, ReadRoomOutput, ToolFailure } from '@kiln/mcp-server';
 import {
   CardType,
-  MCP_TOOL_CONTRACTS,
   PlaceCardBesideOutput,
   ProposeRevisionOutput,
   PullAcceptedOutput,
   ReadObjectOutput,
   ReadOutcomeOutput,
-  ReadRoomOutput,
   ReadSelectionOutput,
   RequestReviewOutput,
   type ActorIdentity,
@@ -104,13 +102,50 @@ export function createRoomToolClient(deps: RoomToolClientDeps): RoomToolClient {
 
     switch (name) {
       case 'read_room': {
-        MCP_TOOL_CONTRACTS.read_room.input.parse(input);
+        const parsed = ReadRoomInput.parse(input);
         const snapshot = authority.snapshot(session, roomId);
+        const lastChange = repository.lastEventSeqByObject(roomId);
+        const since = parsed.since;
+        const cards =
+          since === undefined
+            ? snapshot.cards
+            : snapshot.cards.filter((card) => (lastChange.get(card.id) ?? 0) > since);
+
+        if (parsed.full === true) {
+          return ReadRoomOutput.parse({
+            mode: 'full',
+            room: snapshot.room,
+            seq: snapshot.seq,
+            cards,
+            sponsors: snapshot.sponsors,
+            stale: snapshot.stale,
+          });
+        }
+
+        // The index: what an agent needs to choose its next read, without the
+        // content that made a full snapshot flood its context.
+        const heads = repository.headsForRoom(roomId);
+        const stale = new Set(snapshot.stale.map((record) => record.objectId));
+        const attention = authority.attention(session, roomId);
+        const attentionCounts = new Map<ObjectId, number>();
+        for (const entry of attention.entries) {
+          attentionCounts.set(entry.objectId, (attentionCounts.get(entry.objectId) ?? 0) + 1);
+        }
+
         return ReadRoomOutput.parse({
-          room: snapshot.room,
-          cards: snapshot.cards,
+          mode: 'compact',
+          roomId,
+          seq: snapshot.seq,
+          cards: cards.map((card) => ({
+            id: card.id,
+            type: card.type,
+            title: card.title,
+            headRevisionId: heads.get(card.id) ?? null,
+            stale: stale.has(card.id),
+            myAttentionCount: attentionCounts.get(card.id) ?? 0,
+            seq: lastChange.get(card.id) ?? 0,
+          })),
           sponsors: snapshot.sponsors,
-          stale: snapshot.stale,
         });
       }
       case 'read_object': {

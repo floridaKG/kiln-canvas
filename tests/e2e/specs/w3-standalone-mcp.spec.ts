@@ -156,7 +156,8 @@ test.describe("W3 — standalone MCP server (apps/mcp-server bin)", () => {
     const room = await callTool(request, "read_room", { roomId: seeded.roomId }, agent.token);
     expect(room.envelope.ok, room.text).toBe(true);
     const output = room.envelope.output ?? {};
-    expect((output["room"] as { id: string }).id).toBe(seeded.roomId);
+    expect(output["mode"]).toBe("compact");
+    expect(output["roomId"]).toBe(seeded.roomId);
     // Scoped to the sponsor: the agent's own identity, not the human who minted it.
     const sponsors = (output["sponsors"] as Array<{ id: string }>) ?? [];
     expect(sponsors.length).toBeGreaterThanOrEqual(1);
@@ -205,8 +206,6 @@ test.describe("W3 — standalone MCP server (apps/mcp-server bin)", () => {
     const ids = (value: Record<string, unknown> | undefined) =>
       ((value?.["cards"] as Array<{ id: string }>) ?? []).map((card) => card.id).sort();
     expect(ids(viaBin.envelope.output)).toEqual(ids(mountedEnvelope.output));
-    expect((viaBin.envelope.output?.["room"] as { id: string }).id).toBe(
-      (mountedEnvelope.output?.["room"] as { id: string }).id,
-    );
+    expect(viaBin.envelope.output?.["roomId"]).toBe(mountedEnvelope.output?.["roomId"]);
   });
 });

@@ -14,6 +14,7 @@ import { roomVariantGenerator } from '../generation/room-provider.ts';
 import { createRoomToolClient } from '../mcp/room-client.ts';
 import { createStoreTokenVerifier } from '../mcp/verifier.ts';
 import { MergeSynthesizer } from '../merge/synthesize.ts';
+import { visualEvaluatorFromEnv, type VisualEvaluator } from '../checks/visual.ts';
 import { RoomHub } from '../realtime/hub.ts';
 import { attachRoomSocket } from '../realtime/session.ts';
 import { Repository } from '../store/repository.ts';
@@ -34,6 +35,13 @@ export type KilnServerOptions = {
    * a test injects the deterministic one so no request leaves the process.
    */
   readonly rippleDrafter?: RippleDrafter;
+  /**
+   * The Tier-2 evaluator: when present, a trial's checks are answered by a real browser
+   * and its screenshots are stored. Left out, it is selected from the environment
+   * (`KILN_CHECK_EVALUATOR=visual`), so a deployment without Chromium measures the
+   * deterministic way.
+   */
+  readonly visualEvaluator?: VisualEvaluator;
 };
 
 export type BoundAddress = {
@@ -62,13 +70,23 @@ function writeJson(response: ServerResponse, status: number, body: unknown): voi
   response.end(payload);
 }
 
-/** The vendored runtime answers with module text, so it writes the body verbatim. */
-function writeText(response: ServerResponse, status: number, body: string, contentType: string): void {
+/**
+ * A route that answers with bytes rather than JSON: module text, or a screenshot. The
+ * body is written verbatim - a PNG coerced through a string would be corrupted into
+ * replacement characters - so the payload is measured and sent as the buffer it is.
+ */
+function writeBytes(
+  response: ServerResponse,
+  status: number,
+  body: string | Uint8Array,
+  contentType: string,
+): void {
+  const payload = typeof body === 'string' ? Buffer.from(body, 'utf8') : Buffer.from(body);
   response.writeHead(status, {
     'content-type': contentType,
-    'content-length': Buffer.byteLength(body),
+    'content-length': payload.byteLength,
   });
-  response.end(body);
+  response.end(payload);
 }
 
 function rejectUpgrade(socket: Duplex, status: number, envelope: ErrorEnvelope): void {
@@ -118,7 +136,8 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
     roomVariantGenerator(repository, roomId, generator);
   const drafter = options.rippleDrafter ?? rippleDrafterFromEnv();
   const authority = new Authority(repository, hub, drafter);
-  const loops = new LoopRunner(repository, hub, authority, generatorFor);
+  const visual = options.visualEvaluator ?? visualEvaluatorFromEnv();
+  const loops = new LoopRunner(repository, hub, authority, generatorFor, undefined, visual);
   const merges = new MergeSynthesizer(repository, hub, authority, generatorFor);
   const tools = createRoomToolClient({ authority, repository });
   const routes = createRoutes({ authority, loops, merges, tools, repository });
@@ -159,7 +178,12 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
             })
           : await match.route.handler({ params: match.params, query, body, bearer });
       if (result.contentType !== undefined) {
-        writeText(response, result.status, String(result.body), result.contentType);
+        writeBytes(
+          response,
+          result.status,
+          result.body as string | Uint8Array,
+          result.contentType,
+        );
         return;
       }
       writeJson(response, result.status, result.body);

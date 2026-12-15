@@ -1,5 +1,6 @@
 import {
   AgentSessionId,
+  RevisionId,
   LoopId,
   MCP_TOOL_NAMES,
   MergeRequestId,
@@ -40,6 +41,7 @@ import {
   RecordReviewVerdictBody,
   RaceBody,
   RecordTrialBody,
+  ScreenshotQuery,
   RequestReviewBody,
   ReplayQuery,
   RestoreRevisionBody,
@@ -691,9 +693,9 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
       method: 'POST',
       segments: ['rooms', ':roomId', 'loops', ':loopId', 'trials'],
       auth: 'required',
-      handler: ({ params, body, session }) =>
+      handler: async ({ params, body, session }) =>
         created(
-          loops.recordTrial(
+          await loops.recordTrial(
             session,
             RoomId.parse(param(params, 'roomId')),
             LoopId.parse(param(params, 'loopId')),
@@ -714,6 +716,42 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
             CreateVariantBody.parse(body),
           ),
         ),
+    },
+    {
+      // The score frontier: each measured variant with its parent and its trial order,
+      // and the running best at that point, so a client plots without recomputing.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'loops', ':loopId', 'frontier'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          loops.frontier(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            LoopId.parse(param(params, 'loopId')),
+          ),
+        ),
+    },
+    {
+      // What a revision looked like when the browser measured it. A shot is a room read;
+      // a missing one is a named 404, never an empty 200.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'revisions', ':revisionId', 'screenshot'],
+      auth: 'required',
+      handler: ({ params, query, session }) => {
+        const shot = authority.screenshot(
+          session,
+          RoomId.parse(param(params, 'roomId')),
+          ObjectId.parse(param(params, 'objectId')),
+          RevisionId.parse(param(params, 'revisionId')),
+          ScreenshotQuery.parse(query).viewport,
+        );
+        return {
+          status: 200,
+          body: shot.bytes,
+          contentType: shot.contentType,
+        };
+      },
     },
     {
       method: 'GET',

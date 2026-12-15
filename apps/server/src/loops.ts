@@ -12,7 +12,10 @@ import {
   type BranchId,
   type CheckStatus,
   type MetricDirection,
+  type LiveCheck,
   type ObjectId,
+  type PrototypeSource,
+  type RunId,
   type RevisionId,
   type RoomId,
   type RunStatus,
@@ -20,7 +23,8 @@ import {
 } from '@kiln/protocol';
 import type { Authority } from './authority.ts';
 import type { Session } from './auth.ts';
-import { staticCheckEvaluator, type CheckEvaluator } from './checks/evaluator.ts';
+import { staticCheckEvaluator, type CheckEvaluator, type CheckOutcome } from './checks/evaluator.ts';
+import type { VisualEvaluator, VisualScreenshot } from './checks/visual.ts';
 import { now } from './clock.ts';
 import { invalid, notFound, upstream } from './errors.ts';
 import { asApiError } from './generation/failure.ts';
@@ -43,6 +47,8 @@ import type {
   CreateVariantBody,
   CreatedVariantResponse,
   LoopTreeResponse,
+  FrontierPoint,
+  LoopFrontier,
   RaceBody,
   RaceCandidate,
   RaceResponse,
@@ -58,8 +64,11 @@ function exitCode(status: CheckStatus): number | null {
   return null;
 }
 
-/** A measured race candidate plus the one thing the wire shape does not carry. */
-type ScoredCandidate = RaceCandidate & { readonly passes: boolean };
+/** A measured race candidate plus the two things the wire shape does not carry. */
+type ScoredCandidate = RaceCandidate & {
+  readonly passes: boolean;
+  readonly screenshots: readonly VisualScreenshot[];
+};
 
 /** The best of a set of measurements, in the loop's own direction. */
 function bestOf(scores: readonly number[], direction: MetricDirection): number | null {
@@ -79,6 +88,7 @@ export class LoopRunner {
   private readonly authority: Authority;
   private readonly generatorFor: VariantGeneratorFor;
   private readonly evaluator: CheckEvaluator;
+  private readonly visual: VisualEvaluator | null;
 
   constructor(
     repository: Repository,
@@ -86,12 +96,14 @@ export class LoopRunner {
     authority: Authority,
     generatorFor: VariantGeneratorFor,
     evaluator: CheckEvaluator = staticCheckEvaluator,
+    visual: VisualEvaluator | null = null,
   ) {
     this.repository = repository;
     this.hub = hub;
     this.authority = authority;
     this.generatorFor = generatorFor;
     this.evaluator = evaluator;
+    this.visual = visual;
   }
 
   createLoop(session: Session, roomId: RoomId, input: CreateLoopBody): CreatedLoopResponse {
@@ -180,6 +192,68 @@ export class LoopRunner {
    * it is bound to, its trials with their deltas, its best score and whether it was
    * kept or discarded. One read rebuilds the whole race.
    */
+  /**
+   * The score frontier: every measured variant, in trial order, with its parent link and
+   * the best score so far. The running best is computed here so a client plotting a
+   * climbing line never has to re-derive it, and the order is the measurement order, not
+   * a re-sort of equal scores.
+   */
+  frontier(session: Session, roomId: RoomId, loopId: LoopId): LoopFrontier {
+    const loop = this.requireLoop(roomId, loopId);
+    const card = this.authority.requireCard(roomId, loop.objectId);
+    this.authority.permit(session, 'room.read', roomId, card.ownerSponsorId);
+    const variants = new Map(
+      this.repository.variantsForLoop(loop.id).map((variant) => [variant.id, variant]),
+    );
+    const trials = this.repository.trialsForLoop(loop.id);
+    const measuredAt = new Map(trials.map((trial, index) => [trial.variantId, index + 1]));
+    const points: FrontierPoint[] = [];
+    let running: number | null = null;
+    for (const [index, trial] of trials.entries()) {
+      const variant = variants.get(trial.variantId);
+      if (variant === undefined) {
+        throw new Error(`trial ${trial.id} names a missing variant ${trial.variantId}`);
+      }
+      running =
+        running === null
+          ? trial.score
+          : loop.direction === 'maximize'
+            ? Math.max(running, trial.score)
+            : Math.min(running, trial.score);
+      points.push({
+        variantId: variant.id,
+        parentVariantId: variant.parentVariantId,
+        label: variant.label,
+        trialSeq: measuredAt.get(variant.id) ?? index + 1,
+        trialId: trial.id,
+        score: trial.score,
+        scoreDelta: trial.scoreDelta,
+        frontierScore: running,
+        state: this.stateOfTrial(trial, variants),
+      });
+    }
+    points.sort((left, right) => left.trialSeq - right.trialSeq);
+    return {
+      loopId: loop.id,
+      objectId: loop.objectId,
+      direction: loop.direction,
+      metricName: loop.metricName,
+      bestScore: loop.bestScore,
+      bestVariantId: loop.bestVariantId,
+      points,
+    };
+  }
+
+  /** A trial's outcome decides its variant's state; an unmeasured variant is pending. */
+  private stateOfTrial(
+    trial: Trial,
+    variants: ReadonlyMap<string, Variant>,
+  ): 'kept' | 'discarded' | 'pending' {
+    if (trial.outcome.outcome === 'keep') return 'kept';
+    if (trial.outcome.outcome === 'discard') return 'discarded';
+    return variants.has(trial.variantId) ? 'pending' : 'pending';
+  }
+
   loopTree(session: Session, roomId: RoomId, loopId: LoopId): LoopTreeResponse {
     const loop = this.requireLoop(roomId, loopId);
     const card = this.authority.requireCard(roomId, loop.objectId);
@@ -286,9 +360,10 @@ export class LoopRunner {
     const candidates: ScoredCandidate[] = [];
     for (const candidate of proposed) {
       const startedAt = now();
-      const startedAtMs = performance.now();
-      const outcomes = this.evaluator.evaluate(candidate.source, suite.checks);
-      const durationMs = Math.max(0, Math.round(performance.now() - startedAtMs));
+      const runId = newRunId();
+      const measured = await this.measure(candidate.source, suite.checks);
+      const outcomes = measured.outcomes;
+      const durationMs = measured.durationMs;
       const finishedAt = now();
       const results: CheckResult[] = outcomes.map((outcome) => ({
         checkId: outcome.checkId,
@@ -303,7 +378,7 @@ export class LoopRunner {
       const total = outcomes.length;
       const score = total === 0 ? 0 : passed / total;
       const run = CheckRun.parse({
-        id: newRunId(),
+        id: runId,
         suiteId: suite.id,
         roomId,
         objectId: loop.objectId,
@@ -344,6 +419,7 @@ export class LoopRunner {
         run,
         trial,
         source: candidate.source,
+        screenshots: measured.screenshots,
         // A skipped check is not evidence, so only a clean candidate can be kept.
         passes: total > 0 && failed === 0 && skipped === 0,
       });
@@ -389,10 +465,30 @@ export class LoopRunner {
         this.repository.insertCheckRun(candidate.run);
         this.repository.insertTrial(trial, roomId);
       }
+      for (const { candidate } of decided) {
+        this.storeScreenshots(
+          roomId,
+          loop.objectId,
+          candidate.run.revisionId,
+          candidate.run.id,
+          candidate.screenshots,
+        );
+      }
       if (produced !== null) {
         this.repository.insertRevision(produced, roomId);
         this.repository.updateCardContent(loop.objectId, produced.payload, produced.createdAt);
         this.repository.updateBranchHead(branch.id, produced.revisionId);
+        // The kept candidate's shots belong to the revision it produced: that is the
+        // revision a canvas shows when it opens the winner.
+        if (winner !== null) {
+          this.storeScreenshots(
+            roomId,
+            loop.objectId,
+            produced.revisionId,
+            winner.run.id,
+            winner.screenshots,
+          );
+        }
       }
       this.repository.updateLoopBest(loop.id, bestScore, bestVariantId);
       const progressed = this.repository.updateLoopProgress(loop.id, iterationsUsed, nextStatus);
@@ -437,12 +533,12 @@ export class LoopRunner {
     };
   }
 
-  recordTrial(
+  async recordTrial(
     session: Session,
     roomId: RoomId,
     loopId: LoopId,
     input: RecordTrialBody,
-  ): TrialResponse {
+  ): Promise<TrialResponse> {
     const loop = this.requireLoop(roomId, loopId);
     const card = this.authority.requireCard(roomId, loop.objectId);
     this.authority.permit(session, 'revision.propose', roomId, card.ownerSponsorId);
@@ -471,9 +567,10 @@ export class LoopRunner {
     const raced = this.resolveRacedVariant(loop, input, branch, baseRevision);
     const startedAt = now();
     const rendered = renderSource(baseRevision.payload.source, raced.params);
-    const startedAtMs = performance.now();
-    const outcomes = this.evaluator.evaluate(rendered, suite.checks);
-    const durationMs = Math.max(0, Math.round(performance.now() - startedAtMs));
+    const runId = newRunId();
+    const evaluated = await this.measure(rendered, suite.checks);
+    const outcomes = evaluated.outcomes;
+    const durationMs = evaluated.durationMs;
     const finishedAt = now();
 
     const results: CheckResult[] = outcomes.map((outcome) => ({
@@ -506,7 +603,7 @@ export class LoopRunner {
         createdAt: startedAt,
       });
     const run = CheckRun.parse({
-      id: newRunId(),
+      id: runId,
       suiteId: suite.id,
       roomId,
       objectId: loop.objectId,
@@ -564,6 +661,13 @@ export class LoopRunner {
       }
       this.repository.insertCheckRun(run);
       this.repository.insertTrial(trial, roomId);
+      this.storeScreenshots(
+        roomId,
+        loop.objectId,
+        run.revisionId,
+        run.id,
+        evaluated.screenshots,
+      );
       if (produced !== null) {
         this.repository.insertRevision(produced, roomId);
         this.repository.updateCardContent(loop.objectId, produced.payload, finishedAt);
@@ -587,6 +691,64 @@ export class LoopRunner {
       this.authority.publishStaleness(roomId, loop.objectId);
     }
     return { variant, run, trial, loop: updatedLoop };
+  }
+
+  /**
+   * One measurement, behind the seam. With a browser evaluator the candidate really runs:
+   * the checks are answered by the page, and the shots come back to be stored once the
+   * run row exists. Without one the deterministic evaluator answers, and the run is
+   * exactly what it always was.
+   */
+  private async measure(
+    source: PrototypeSource,
+    checks: readonly LiveCheck[],
+  ): Promise<{
+    readonly outcomes: readonly CheckOutcome[];
+    readonly durationMs: number;
+    readonly screenshots: readonly VisualScreenshot[];
+  }> {
+    const startedAtMs = performance.now();
+    if (this.visual === null) {
+      const outcomes = this.evaluator.evaluate(source, checks);
+      return {
+        outcomes,
+        durationMs: Math.max(0, Math.round(performance.now() - startedAtMs)),
+        screenshots: [],
+      };
+    }
+    const result = await this.visual.evaluate({ source, checks });
+    return {
+      outcomes: result.outcomes,
+      durationMs: Math.max(0, Math.round(performance.now() - startedAtMs)),
+      screenshots: result.screenshots,
+    };
+  }
+
+  /**
+   * Stores a measured candidate's shots. Called after the `CheckRun` row exists, because
+   * a shot belongs to a run and the foreign key says so.
+   */
+  private storeScreenshots(
+    roomId: RoomId,
+    objectId: ObjectId,
+    revisionId: RevisionId,
+    runId: RunId,
+    screenshots: readonly VisualScreenshot[],
+  ): void {
+    const at = now();
+    for (const shot of screenshots) {
+      this.repository.insertScreenshot({
+        runId,
+        roomId,
+        objectId,
+        revisionId,
+        viewport: shot.viewport,
+        contentType: shot.contentType,
+        byteSize: shot.bytes.byteLength,
+        bytes: shot.bytes,
+        createdAt: at,
+      });
+    }
   }
 
   /** One generator call, with its failures mapped onto the room's error surface. */

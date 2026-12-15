@@ -142,7 +142,12 @@ import {
   type UpdateCardBody,
 } from './schemas.ts';
 import type { CardPlacement, Repository } from './store/repository.ts';
-import { assembleCard, type StoredProposalRebase, type StoredToken } from './store/rows.ts';
+import {
+  assembleCard,
+  type StoredProposalRebase,
+  type StoredScreenshot,
+  type StoredToken,
+} from './store/rows.ts';
 
 const TOKEN_TTL_SECONDS = 12 * 60 * 60;
 
@@ -753,6 +758,33 @@ export class Authority {
     this.repository.insertCheckRun(run);
     this.hub.publish(roomId, (seq) => ({ type: 'server.checkRunRecorded', seq, run }));
     return run;
+  }
+
+  /**
+   * One stored shot of a revision. Reading a shot is reading the room, so it is gated on
+   * the same capability; a revision that was never measured in a browser has no shot,
+   * and that is a named 404 rather than an empty image.
+   */
+  screenshot(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    revisionId: RevisionId,
+    viewport: string,
+  ): StoredScreenshot {
+    const card = this.requireCard(roomId, objectId);
+    this.permit(session, 'room.read', roomId, card.ownerSponsorId);
+    const revision = this.repository.revision(revisionId);
+    if (revision === null || revision.objectId !== objectId) {
+      throw notFound(`revision ${revisionId} is not a revision of card ${objectId}`);
+    }
+    const shot = this.repository.screenshot(roomId, objectId, revisionId, viewport);
+    if (shot === null) {
+      throw notFound(
+        `no ${viewport} screenshot was recorded for revision ${revisionId}; the browser evaluator records one per measured revision`,
+      );
+    }
+    return shot;
   }
 
   // --- compile --------------------------------------------------------------

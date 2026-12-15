@@ -228,6 +228,21 @@ CREATE TABLE IF NOT EXISTS check_runs (
   finished_at   TEXT
 ) STRICT;
 
+-- The shots a browser evaluation took, keyed by the run that took them and indexed by
+-- the revision a client asks about, so the canvas can show what a revision looked like.
+CREATE TABLE IF NOT EXISTS check_screenshots (
+  run_id        TEXT NOT NULL REFERENCES check_runs(id),
+  room_id       TEXT NOT NULL REFERENCES rooms(id),
+  object_id     TEXT NOT NULL REFERENCES cards(id),
+  revision_id   TEXT NOT NULL,
+  viewport      TEXT NOT NULL,
+  content_type  TEXT NOT NULL,
+  byte_size     INTEGER NOT NULL,
+  bytes         BLOB NOT NULL,
+  created_at    TEXT NOT NULL,
+  PRIMARY KEY (run_id, viewport)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS loops (
   id                TEXT PRIMARY KEY,
   room_id           TEXT NOT NULL REFERENCES rooms(id),
@@ -313,6 +328,7 @@ CREATE TABLE IF NOT EXISTS room_providers (
 CREATE INDEX IF NOT EXISTS branches_by_room ON branches(room_id);
 CREATE INDEX IF NOT EXISTS check_suites_by_room ON check_suites(room_id);
 CREATE INDEX IF NOT EXISTS check_runs_by_room ON check_runs(room_id);
+CREATE INDEX IF NOT EXISTS check_screenshots_by_revision ON check_screenshots(room_id, object_id, revision_id, viewport, created_at);
 CREATE INDEX IF NOT EXISTS loops_by_room ON loops(room_id);
 CREATE INDEX IF NOT EXISTS variants_by_loop ON variants(loop_id);
 CREATE INDEX IF NOT EXISTS trials_by_room ON trials(room_id);

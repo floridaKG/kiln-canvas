@@ -5,6 +5,7 @@ import { WsServerEvent, type Card, type Room } from '@kiln/protocol';
 import { WebSocket, type RawData } from 'ws';
 import type { RippleDrafter } from '../src/generation/ripple.ts';
 import type { VariantGenerator } from '../src/generation/seam.ts';
+import type { VisualEvaluator } from '../src/checks/visual.ts';
 import { createKilnServer } from '../src/index.ts';
 import type { AddedMemberResponse, CreatedRoomResponse, IssuedTokenResponse } from '../src/schemas.ts';
 
@@ -30,6 +31,8 @@ export type ServerOptions = {
   readonly variantGenerator?: VariantGenerator;
   /** Injected for the same reason: a ripple draft must never call out in a test. */
   readonly rippleDrafter?: RippleDrafter;
+  /** The Tier-2 browser evaluator, when a test wants the real browser behind the seam. */
+  readonly visualEvaluator?: VisualEvaluator;
 };
 
 export function tempDatabasePath(): { readonly databasePath: string; readonly cleanup: () => void } {
@@ -48,6 +51,7 @@ export async function startServer(options: ServerOptions = {}): Promise<TestServ
     databasePath,
     ...(options.variantGenerator === undefined ? {} : { variantGenerator: options.variantGenerator }),
     ...(options.rippleDrafter === undefined ? {} : { rippleDrafter: options.rippleDrafter }),
+    ...(options.visualEvaluator === undefined ? {} : { visualEvaluator: options.visualEvaluator }),
   });
   const bound = await kiln.listen(0);
   return {

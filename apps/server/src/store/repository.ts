@@ -36,7 +36,8 @@ import {
   type ReviewVerdict,
   type Revision,
   type Room,
-  type RoomId,
+  RoomId,
+  RunId,
   type Sponsor,
   type SponsorId,
   type SuiteId,
@@ -61,6 +62,7 @@ import {
   numeric,
   optionalNumeric,
   optionalText,
+  column,
   proposalFrom,
   proposalRebaseFrom,
   stateEntryFrom,
@@ -81,6 +83,7 @@ import {
   type StoredAgentSession,
   type StoredInvite,
   type StoredProposalRebase,
+  type StoredScreenshot,
   type StoredToken,
 } from './rows.ts';
 
@@ -1169,6 +1172,62 @@ export class Repository {
     );
     if (event === null) return null;
     return optionalText(event, 'created_at');
+  }
+
+  // --- screenshots ----------------------------------------------------------
+
+  insertScreenshot(shot: StoredScreenshot): void {
+    this.run(
+      `INSERT INTO check_screenshots (run_id, room_id, object_id, revision_id, viewport,
+                                      content_type, byte_size, bytes, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(run_id, viewport) DO UPDATE SET
+         revision_id = excluded.revision_id,
+         bytes = excluded.bytes,
+         byte_size = excluded.byte_size,
+         created_at = excluded.created_at`,
+      shot.runId,
+      shot.roomId,
+      shot.objectId,
+      shot.revisionId,
+      shot.viewport,
+      shot.contentType,
+      shot.byteSize,
+      shot.bytes,
+      shot.createdAt,
+    );
+  }
+
+  /** The newest shot of one revision at one viewport: what the canvas should show. */
+  screenshot(
+    roomId: RoomId,
+    objectId: ObjectId,
+    revisionId: RevisionId,
+    viewport: string,
+  ): StoredScreenshot | null {
+    const row = this.selectOne(
+      `SELECT run_id, room_id, object_id, revision_id, viewport, content_type, byte_size, bytes,
+              created_at
+       FROM check_screenshots
+       WHERE room_id = ? AND object_id = ? AND revision_id = ? AND viewport = ?
+       ORDER BY created_at DESC, run_id DESC LIMIT 1`,
+      roomId,
+      objectId,
+      revisionId,
+      viewport,
+    );
+    if (row === null) return null;
+    return {
+      runId: RunId.parse(text(row, 'run_id')),
+      roomId: RoomId.parse(text(row, 'room_id')),
+      objectId: ObjectId.parse(text(row, 'object_id')),
+      revisionId: RevisionId.parse(text(row, 'revision_id')),
+      viewport: text(row, 'viewport'),
+      contentType: text(row, 'content_type'),
+      byteSize: numeric(row, 'byte_size'),
+      bytes: Buffer.from(column(row, 'bytes') as Uint8Array),
+      createdAt: text(row, 'created_at'),
+    };
   }
 
   // --- live state -----------------------------------------------------------

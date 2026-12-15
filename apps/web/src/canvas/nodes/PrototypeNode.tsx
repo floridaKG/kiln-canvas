@@ -129,7 +129,7 @@ function PinOverlay({
               type="button"
               onClick={commit}
               disabled={body.trim().length === 0}
-              className="rounded-md bg-ink px-2.5 py-1 text-[11px] font-semibold text-paper disabled:opacity-40"
+              className="rounded-md bg-ink px-2.5 py-1 text-[11px] font-semibold text-paper transition-colors hover:bg-slate-deep active:bg-ink disabled:opacity-40"
             >
               Pin
             </button>
@@ -466,7 +466,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
                           type="button"
                           onClick={() => submitReverse(comment.id)}
                           disabled={busy}
-                          className="rounded bg-ink px-1.5 py-0.5 text-[9.5px] font-semibold text-paper disabled:opacity-50"
+                          className="rounded bg-ink px-1.5 py-0.5 text-[9.5px] font-semibold text-paper transition-colors hover:bg-slate-deep active:bg-ink disabled:opacity-50"
                           data-reverse-ripple-submit="true"
                         >
                           {busy ? 'proposing…' : `Propose to ${targetLabel ?? 'brief'}`}

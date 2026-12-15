@@ -177,7 +177,7 @@ export function RippleDraftModal({
                     type="button"
                     onClick={() => onReview(active)}
                     disabled={busy}
-                    className="rounded-md border border-ink bg-ink px-2.5 py-1 text-[11px] font-semibold text-paper disabled:opacity-50"
+                    className="rounded-md border border-ink bg-ink px-2.5 py-1 text-[11px] font-semibold text-paper transition-colors hover:bg-slate-deep active:bg-ink disabled:opacity-50"
                   >
                     Open in Compare
                   </button>

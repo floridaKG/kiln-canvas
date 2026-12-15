@@ -9,6 +9,7 @@ import {
 import { SNIPPET_CLIENTS, type SnippetClientId } from '../room/agentSnippets';
 import type { ConnectedAgentRow } from '../room/agents';
 import { agentLabelFor } from '../room/session';
+import { EmptyState, LoadingState } from './states';
 import { cn } from '../lib/cn';
 
 export interface AgentTokenFixture {
@@ -267,7 +268,7 @@ export function ConnectAgentModal({
               </button>
             </div>
             {agents === null ? (
-              <p className="mt-1.5 text-[11.5px] text-ink-faint">Reading the room…</p>
+              <LoadingState className="mt-1.5" label="Reading the room's agents" rows={2} />
             ) : agentsError !== null && agents.length === 0 ? (
               // The route is the owner's. A refusal is reported as one, never as an
               // empty panel that would read as "nobody is connected".
@@ -275,7 +276,11 @@ export function ConnectAgentModal({
                 {agentsError}
               </p>
             ) : agents.length === 0 ? (
-              <p className="mt-1.5 text-[11.5px] text-ink-faint">No agent is connected to this room.</p>
+              <EmptyState
+                className="mt-1.5"
+                title="No agent is connected to this room."
+                body="Name one above and confirm; the token is minted on that click, never on page load."
+              />
             ) : (
               <ul className="mt-1.5 space-y-1.5">
                 {agents.map((agent) => (

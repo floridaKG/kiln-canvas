@@ -44,6 +44,7 @@ import { HistoryModal } from './ui/HistoryModal';
 import { CompareModal } from './ui/CompareModal';
 import { AttentionInbox } from './ui/AttentionInbox';
 import { RippleDraftModal, type RippleDraft } from './ui/RippleDraftModal';
+import { LoadingState } from './ui/states';
 import {
   forwardRippleRequest,
   reverseRippleRequest,
@@ -1022,9 +1023,11 @@ export default function App() {
             K
           </span>
           <div className="leading-tight">
-            <h1 className="font-display text-[15px] font-semibold">{data.room?.name ?? 'Loading room'}</h1>
+            <h1 className="font-display text-[15px] font-semibold">
+              {data.room?.name ?? (boot.phase === 'failed' ? 'No room' : 'Opening room…')}
+            </h1>
             <p className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-ink-faint">
-              spatial studio · {data.cards.length} cards
+              spatial studio · {data.cards.length} card{data.cards.length === 1 ? '' : 's'}
             </p>
           </div>
         </div>
@@ -1085,7 +1088,7 @@ export default function App() {
                 ? 'Mint a single-use code and copy a link that carries it'
                 : 'Only the room owner can invite a teammate'
             }
-            className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint disabled:opacity-40"
+            className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint hover:bg-paper active:bg-paper-deep disabled:opacity-40"
           >
             Invite teammate
           </button>
@@ -1101,7 +1104,7 @@ export default function App() {
                   : 'This agent is connected; open to copy its token'
             }
             data-agent-connected={connectedAgent === null ? 'false' : 'true'}
-            className="rounded-lg border border-ink bg-ink px-3 py-1.5 text-[11.5px] font-semibold text-paper transition-colors hover:bg-slate-deep disabled:opacity-40"
+            className="rounded-lg border border-ink bg-ink px-3 py-1.5 text-[11.5px] font-semibold text-paper transition-colors hover:bg-slate-deep active:bg-ink disabled:opacity-40"
           >
             {agentBusy ? 'Connecting…' : connectedAgent === null ? 'Connect my agent' : 'Agent connected'}
           </button>
@@ -1162,16 +1165,16 @@ export default function App() {
                         ? "File a proposal as this room's agent, against the bound revision"
                         : 'Bind a revision before proposing'
                   }
-                  className="w-full rounded-md border border-ink bg-ink px-2.5 py-1 text-[10.5px] font-semibold text-paper disabled:opacity-40"
+                  className="w-full rounded-md border border-ink bg-ink px-2.5 py-1 text-[10.5px] font-semibold text-paper transition-colors hover:bg-slate-deep active:bg-ink disabled:opacity-40"
                 >
-                  Propose as agent
+                  {race.busy ? 'Proposing…' : 'Propose as agent'}
                 </button>
                 <button
                   type="button"
                   onClick={() => openBoardCompare(selectedCard.id)}
                   disabled={compareBlocker !== null}
                   title={compareBlocker ?? 'Compare this card\'s newest revision against the one before it'}
-                  className="w-full rounded-md border border-rule bg-white px-2.5 py-1 text-[10.5px] font-semibold text-ink-soft hover:border-ink-faint disabled:opacity-40"
+                  className="w-full rounded-md border border-rule bg-white px-2.5 py-1 text-[10.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint hover:bg-paper active:bg-paper-deep disabled:opacity-40"
                 >
                   Compare {compareBlocker === null ? `(${selectedRevisions.length})` : ''}
                 </button>
@@ -1179,7 +1182,7 @@ export default function App() {
                   type="button"
                   onClick={() => openHistory(selectedCard.id)}
                   title="Every revision of this card, with a restore that appends a new head"
-                  className="w-full rounded-md border border-rule bg-white px-2.5 py-1 text-[10.5px] font-semibold text-ink-soft hover:border-ink-faint"
+                  className="w-full rounded-md border border-rule bg-white px-2.5 py-1 text-[10.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint hover:bg-paper active:bg-paper-deep"
                 >
                   History ({selectedRevisions.length})
                 </button>
@@ -1258,6 +1261,9 @@ export default function App() {
           ) : null}
           {data.error !== null ? (
             <p className="mt-2 rounded-md bg-danger-soft px-2 py-1 text-[10.5px] text-danger">{data.error.message}</p>
+          ) : null}
+          {boot.phase === 'connecting' ? (
+            <LoadingState className="mt-2" label="Opening the room" rows={2} />
           ) : null}
         </aside>
 

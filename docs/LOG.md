@@ -126,3 +126,31 @@ Overseer probe (not a lane test) against a real `apps/server` boot on `:8793`, f
 `checks/evaluator.ts`: the loop measures and keeps/discards, but nothing *generates* variants, so
 Race Directions is absent. `acceptMerge` also lands a client-supplied `input.candidate`, so
 Synthesize composes nothing server-side. Both assigned to the room lane as L08a.
+
+## L08a — room: variant generator seam, race fan-out, server-side synthesize
+
+- Commit `2384261` on `lane/room`, merged into `84a0f44` with `origin/main` `b6b473e`.
+- Gate on the merged tree: `pnpm typecheck` 4 packages Done; `pnpm test` 272 tests
+  (protocol 90/18, web 28/5, mcp-server 63/7, server 91/11). New: `race.test.ts` 11,
+  `synthesize.test.ts` 7, `variants.test.ts` 6 = 24.
+- Seam: `apps/server/src/generation/{seam,nexus,deterministic,select,render,failure}.ts`.
+  Nexus implementation calls Fireworks `auto` with `FIREWORKS_API_KEY` (presence check only, base
+  URL/model by env); deterministic placeholder sweep is the default and the only thing tests build.
+  Sentinel-key test proves the key appears in no error body, thrown message or log line.
+- `POST /loops/:loopId/race`: N candidates -> evaluator -> one `Variant`+`CheckRun`+`Trial` each with
+  real scores and deltas, keeps exactly the best passing one (tie-break earliest), advances the race
+  branch, honours the loop budget. Proven: 3 distinct scores, `scores[0] === 1`, kept length 1,
+  states `['kept','discarded','discarded']`, branch head == kept revision.
+- `POST /merges/:mergeId/synthesize`: composes one candidate from both branches' revisions through the
+  same seam, runs the Check Bar on it, stores it as the merge candidate. Proven: fused html present in
+  the candidate while absent from the card's own source, a failing synthesis recorded as a conflict and
+  never named as a candidate, per-merge isolation, an agent may synthesize but only a human may accept.
+- `acceptMerge` no longer accepts content: `AcceptMergeBody = z.strictObject({})`, promotion uses the
+  stored candidate and 409s when there is none.
+
+### Gap found after L08a (open, row L08b)
+
+The protocol was not extended, so the server carries local types for `parentVariantId`, `scoreDelta`,
+`bestScore`, `bestVariantId`, there is no `server.variantCreated` event, and `RoomSnapshot` carries no
+loop/variant/trial state (a reconnecting client cannot rebuild the variant tree). That is a contract
+fork against D1; L08b extends the protocol and rewires the server.

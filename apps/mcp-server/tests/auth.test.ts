@@ -88,10 +88,10 @@ describe("sponsor binding end to end", () => {
       const result = await call(rig, "read_room", { roomId: ROOM_A });
       expect(result.isError).toBe(false);
       expect(result.envelope.ok).toBe(true);
-      const room = result.envelope.output?.["room"] as { id: string; ownerSponsorId: string };
-      expect(room.id).toBe(ROOM_A);
-      // The sponsor in the payload is the room's, taken from the server, and every
-      // outbound call stayed inside the token's room.
+      // The compact index names the token's room, never one the caller asked for,
+      // and the sponsors in it are the room's, taken from the server.
+      expect(result.envelope.output?.["roomId"]).toBe(ROOM_A);
+      expect(result.envelope.output?.["mode"]).toBe("compact");
       expect(rig.roomServer.requests.every((request) => request.roomId === ROOM_A)).toBe(true);
     } finally {
       await rig.close();

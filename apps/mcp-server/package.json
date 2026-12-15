@@ -18,7 +18,8 @@
     "start:http": "node dist/src/bin/http.js",
     "demo": "pnpm build && node dist/scripts/demo-session.js",
     "prove": "pnpm build && node dist/scripts/agent-journey.js",
-    "prove:risk": "pnpm build && node dist/scripts/two-session-risk.js"
+    "prove:risk": "pnpm build && node dist/scripts/two-session-risk.js",
+    "bench": "pnpm build && node dist/scripts/bench-latency.js"
   },
   "dependencies": {
     "@kiln/protocol": "workspace:*",

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { MCP_TOOL_CONTRACTS, MCP_TOOL_NAMES } from "@kiln/protocol";
+import { MCP_TOOL_CONTRACTS, MCP_TOOL_NAMES } from "../src/protocol/contract.js";
 import { TOOL_ACTIONS } from "../src/protocol/contract.js";
 import { call, createRig } from "./harness.js";
 import { CARD_BRIEF, CARD_PROTO, LOOP_SEED, REV_BRIEF_2, ROOM_A, SPONSOR_B } from "../src/testing/fixture-room-server.js";
 
 describe("the tool surface", () => {
-  it("exposes exactly the protocol's eight tools, with no aliases", async () => {
+  it("exposes exactly the nine declared tools, with no aliases", async () => {
     const rig = await createRig();
     try {
       const { tools } = await rig.client.listTools();
@@ -55,7 +55,14 @@ describe("the tool surface", () => {
     try {
       const { tools } = await rig.client.listTools();
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
-      for (const name of ["read_room", "read_object", "read_selection", "read_outcome", "kiln_pull_accepted"]) {
+      for (const name of [
+        "read_room",
+        "read_object",
+        "read_selection",
+        "read_attention",
+        "read_outcome",
+        "kiln_pull_accepted",
+      ]) {
         expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
       }
       for (const name of ["place_card_beside", "propose_revision", "request_review"]) {
@@ -75,7 +82,7 @@ describe("the tool surface", () => {
   });
 });
 
-describe("the eight tools work end to end", () => {
+describe("the nine tools work end to end", () => {
   it("reads a room, an object, and a selection", async () => {
     const rig = await createRig();
     try {

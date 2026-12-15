@@ -1034,4 +1034,31 @@ export class Repository {
     if (merge === null) throw new Error(`merge ${mergeId} vanished during an update`);
     return merge;
   }
+
+  // --- room events (seq-indexed reads) ---------------------------------------
+  // Written by RoomHub.publish, where the room sequence is assigned; read by the
+  // MCP read_room tool to answer "what changed after this sequence".
+
+  recordRoomEvent(roomId: RoomId, seq: number, objectId: ObjectId | null, type: string): void {
+    this.run(
+      'INSERT INTO room_events (room_id, seq, object_id, type) VALUES (?, ?, ?, ?)',
+      roomId,
+      seq,
+      objectId,
+      type,
+    );
+  }
+
+  /** The highest room sequence that touched each object in the room. */
+  lastEventSeqByObject(roomId: RoomId): Map<ObjectId, number> {
+    const rows = this.select(
+      'SELECT object_id, MAX(seq) AS seq FROM room_events WHERE room_id = ? AND object_id IS NOT NULL GROUP BY object_id',
+      roomId,
+    );
+    const byObject = new Map<ObjectId, number>();
+    for (const row of rows) {
+      byObject.set(text(row, 'object_id') as ObjectId, numeric(row, 'seq'));
+    }
+    return byObject;
+  }
 }

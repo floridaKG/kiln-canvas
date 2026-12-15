@@ -39,6 +39,8 @@ interface CreatedRoom {
 interface IssuedToken {
   token: string;
   agentSession: { id: string };
+  /** The claims the authority attached: the token id is what a revoke removes. */
+  scopedToken: { tokenId: string; scopes: string[]; expiresAt: string };
 }
 
 export async function createRoom(request: APIRequestContext, name: string): Promise<CreatedRoom> {

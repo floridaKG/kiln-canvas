@@ -78,7 +78,7 @@ test.describe("W1 exit gate — outsiders", () => {
     // that token and must succeed — proving the refusal above was about the room,
     // not about the token being unusable.
     expect(result.isError).toBeFalsy();
-    expect((result.envelope.output?.["room"] as { id: string }).id).toBe(state.otherRoom.roomId);
+    expect(result.envelope.output?.["roomId"]).toBe(state.otherRoom.roomId);
   });
 });
 
@@ -89,7 +89,7 @@ test.describe("W1 exit gate — promotion stays human", () => {
     const tools = ((body["result"] as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map(
       (tool) => tool.name,
     );
-    expect(tools).toHaveLength(8);
+    expect(tools).toHaveLength(9);
     for (const name of tools) {
       expect(name).not.toMatch(/approve|decline|restore|merge/i);
     }
@@ -161,7 +161,7 @@ test.describe("W1 exit gate — the mounted MCP surface", () => {
     expect(result?.protocolVersion).toBeTruthy();
   });
 
-  test("lists the eight protocol tools", async ({ request }) => {
+  test("lists the nine composed tools", async ({ request }) => {
     await mcpInitialize(request, state.room.agentToken);
     const { body } = await mcpRpc(request, "tools/list", {}, state.room.agentToken);
     const tools = ((body["result"] as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map(
@@ -172,6 +172,7 @@ test.describe("W1 exit gate — the mounted MCP surface", () => {
         "kiln_pull_accepted",
         "place_card_beside",
         "propose_revision",
+        "read_attention",
         "read_object",
         "read_outcome",
         "read_room",
@@ -181,16 +182,17 @@ test.describe("W1 exit gate — the mounted MCP surface", () => {
     );
   });
 
-  test("read_room returns the token's room, its cards and its sponsors", async ({ request }) => {
+  test("read_room returns the token's room index and its sponsors", async ({ request }) => {
     const result = await mcpCallTool(request, "read_room", { roomId: state.room.roomId }, state.room.agentToken);
     expect(result.isError).toBe(false);
     expect(result.envelope.ok).toBe(true);
 
-    const room = result.envelope.output?.["room"] as { id: string; name: string; ownerSponsorId: string };
+    // The compact index: the token's room, one row per card, and the sponsors.
+    expect(result.envelope.output?.["mode"]).toBe("compact");
     const cards = result.envelope.output?.["cards"] as Array<{ id: string }>;
     const sponsors = result.envelope.output?.["sponsors"] as Array<{ id: string }>;
 
-    expect(room.id).toBe(state.room.roomId);
+    expect(result.envelope.output?.["roomId"]).toBe(state.room.roomId);
     expect(cards.some((card) => card.id === state.room.briefObjectId)).toBe(true);
     // Scoped to the sponsor: the owner is present, the other room's owner is not.
     expect(sponsors.some((sponsor) => sponsor.id === state.room.ownerSponsorId)).toBe(true);

@@ -47,6 +47,7 @@ import {
   RestoreRevisionBody,
   ReverseRippleBody,
   CompilePrototypeBody,
+  CreateShareBody,
   ImportSourceBody,
   SetProviderBody,
   StatePatchBody,
@@ -325,6 +326,52 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
             session,
             RoomId.parse(param(params, 'roomId')),
             ImportSourceBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // A preview link for one card: a token that reads that card and pins a comment
+      // on it, and is refused for everything else by the protocol's share rule.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'share'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.shareCard(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            CreateShareBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // Ending the link deletes the token row, so the next call with it is a 401.
+      method: 'DELETE',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'share', ':tokenId'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          authority.revokeShare(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            param(params, 'tokenId'),
+          ),
+        ),
+    },
+    {
+      // What /p/:roomId/:cardId renders: the card, its head revision, its comments.
+      // A member reads it as themselves; a share token reads only the card it names.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'preview'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          authority.sharePreview(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
           ),
         ),
     },

@@ -379,4 +379,7 @@ export const COLUMN_MIGRATIONS: readonly {
   // Where an imported or generated revision came from. Authored revisions read as
   // null, which is what every row written before this column means.
   { table: 'revisions', column: 'source_json', definition: 'TEXT' },
+  // The one card a share token is bound to. Null on every session token, which is
+  // what every row written before this column means.
+  { table: 'tokens', column: 'share_object_id', definition: 'TEXT' },
 ];

@@ -15,5 +15,11 @@ export const Scope = z.enum([
   'revision:restore',
   'merge:approve',
   'state:write',
+  /**
+   * Pinning a comment as a share link's guest. No role carries it: a member pins
+   * through `revision:propose`, and this exists so a share token can pin without
+   * being able to propose anything.
+   */
+  'comment:pin',
 ]);
 export type Scope = z.infer<typeof Scope>;

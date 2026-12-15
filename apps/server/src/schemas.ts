@@ -21,6 +21,7 @@ import {
   ObjectId,
   ProposalDraft,
   ProposalId,
+  PinComment,
   PrototypeCard,
   PrototypeSource,
   RevisionSource,
@@ -35,6 +36,7 @@ import {
   RoomRole,
   RoomSettings,
   ScopedToken,
+  TokenId,
   Scope,
   SharedRevisionPayload,
   Sponsor,
@@ -737,3 +739,54 @@ export const ImportResponse = z.strictObject({
   note: boundedString(500),
 });
 export type ImportResponse = z.infer<typeof ImportResponse>;
+
+/**
+ * Minting a preview link. `displayName` is who the link is for (a client, a judge) and
+ * becomes the author name its pins carry; `ttlSeconds` is bounded above by a month so
+ * a link cannot become a permanent grant by accident.
+ */
+export const CreateShareBody = z.strictObject({
+  displayName: boundedString(80).optional(),
+  ttlSeconds: z
+    .number()
+    .int()
+    .min(60)
+    .max(30 * 24 * 60 * 60)
+    .optional(),
+});
+export type CreateShareBody = z.infer<typeof CreateShareBody>;
+
+/** The secret is answered exactly once, at mint; only its hash is stored. */
+export const ShareGrantResponse = z.strictObject({
+  token: z.string().min(1),
+  scopedToken: ScopedToken,
+  share: z.strictObject({
+    objectId: ObjectId,
+    sponsorId: SponsorId,
+    displayName: boundedString(80),
+    expiresAt: IsoDateTime,
+    sharedBy: SponsorId,
+  }),
+});
+export type ShareGrantResponse = z.infer<typeof ShareGrantResponse>;
+
+export const ShareRevocationResponse = z.strictObject({
+  tokenId: TokenId,
+  objectId: ObjectId,
+  revokedAt: IsoDateTime,
+});
+export type ShareRevocationResponse = z.infer<typeof ShareRevocationResponse>;
+
+/**
+ * Everything the standalone preview renders, and nothing else in the room. `authors`
+ * carries the sponsors this page actually names (the head revision's author and every
+ * comment's author), because a guest who pinned a comment is not room presence and so
+ * is not in the snapshot's sponsor list.
+ */
+export const CardPreviewResponse = z.strictObject({
+  card: Card,
+  revision: Revision,
+  comments: z.array(PinComment),
+  authors: z.array(Sponsor),
+});
+export type CardPreviewResponse = z.infer<typeof CardPreviewResponse>;

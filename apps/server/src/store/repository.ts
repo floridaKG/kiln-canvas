@@ -277,8 +277,8 @@ export class Repository {
     const agentSessionId = stored.actor.kind === 'agent' ? stored.actor.agentSessionId : null;
     this.run(
       `INSERT INTO tokens (token_hash, token_id, sponsor_id, room_id, scopes_json, actor_kind,
-                           agent_session_id, issued_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                           agent_session_id, issued_at, expires_at, share_object_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       secretHash,
       stored.token.tokenId,
       stored.token.sponsorId,
@@ -288,17 +288,35 @@ export class Repository {
       agentSessionId,
       stored.token.issuedAt,
       stored.token.expiresAt,
+      stored.token.share?.objectId ?? null,
     );
   }
 
   tokenByHash(secretHash: string): StoredToken | null {
     const row = this.selectOne(
       `SELECT token_id, sponsor_id, room_id, scopes_json, actor_kind, agent_session_id,
-              issued_at, expires_at
+              issued_at, expires_at, share_object_id
        FROM tokens WHERE token_hash = ?`,
       secretHash,
     );
     return row === null ? null : storedTokenFrom(row);
+  }
+
+  /** A share link is revoked by its token id, which the mint answered once. */
+  tokenById(tokenId: string): StoredToken | null {
+    const row = this.selectOne(
+      `SELECT token_id, sponsor_id, room_id, scopes_json, actor_kind, agent_session_id,
+              issued_at, expires_at, share_object_id
+       FROM tokens WHERE token_id = ?`,
+      tokenId,
+    );
+    return row === null ? null : storedTokenFrom(row);
+  }
+
+  /** Revocation deletes the row, so the next call with that bearer is a plain 401. */
+  deleteTokenById(tokenId: string): number {
+    const removed = this.statement('DELETE FROM tokens WHERE token_id = ?').run(tokenId);
+    return Number(removed.changes);
   }
 
   seq(roomId: RoomId): number {
@@ -345,7 +363,7 @@ export class Repository {
   tokensForAgentSession(agentSessionId: AgentSessionId): StoredToken[] {
     return this.select(
       `SELECT token_id, sponsor_id, room_id, scopes_json, actor_kind, agent_session_id,
-              issued_at, expires_at
+              issued_at, expires_at, share_object_id
        FROM tokens WHERE agent_session_id = ?`,
       agentSessionId,
     ).map(storedTokenFrom);

@@ -8,6 +8,7 @@ import {
   type HumanActor,
   type RoomId,
   type RoomMembership,
+  type ObjectId,
   type RoomRole,
   type ScopedToken,
   type Sponsor,
@@ -69,7 +70,12 @@ export function identify(repository: Repository, secret: string | null): Session
 export function authorize(
   session: Session,
   action: CapabilityAction,
-  target: { readonly roomId: RoomId; readonly ownerSponsorId: SponsorId },
+  target: {
+    readonly roomId: RoomId;
+    readonly ownerSponsorId: SponsorId;
+    /** The card the question is about; a share token is refused for any other. */
+    readonly objectId?: ObjectId;
+  },
 ): void {
   const decision = checkCapability({
     actor: session.actor,

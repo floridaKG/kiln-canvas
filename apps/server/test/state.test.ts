@@ -155,11 +155,14 @@ describe('room-scoped live state', () => {
     expect(error.code).toBe('forbidden');
     expect(error.message).toContain('state:write');
     expect(stateRows()).toBe(rowsBefore);
-    // Reading it is still allowed: the role is read-only, not blind.
-    expectStatus(
-      await api(server, 'GET', `/rooms/${fixture.roomId}/state`, { token: dev.token }),
-      200,
-    );
+    // L14c-3 tightened this: live state is the contributors' scratch space, so the
+    // read-only role is refused the read as well as the write. It used to be readable
+    // by an observer ("read-only, not blind"); the owner's rule for the preview row is
+    // that state is not a read-only surface.
+    const read = await api(server, 'GET', `/rooms/${fixture.roomId}/state`, { token: dev.token });
+    expect(read.status).toBe(403);
+    expect(asError(read.body).code).toBe('forbidden');
+    expect(asError(read.body).message).toContain('state:write');
   });
 
   it('refuses a patch over the key count, the value size and the room ceiling, by name', async () => {

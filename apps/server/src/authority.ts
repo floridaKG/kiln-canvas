@@ -135,6 +135,8 @@ import {
   type CreateRoomBody,
   type ForwardRippleBody,
   type JoinInviteBody,
+  CardPreviewResponse,
+  type CreateShareBody,
   type CreatedRoomResponse,
   ImportResponse,
   type ImportSourceBody,
@@ -148,6 +150,8 @@ import {
   type RestoreRevisionBody,
   type ReverseRippleBody,
   type RoomHistoryResponse,
+  ShareGrantResponse,
+  ShareRevocationResponse,
   type SetProviderBody,
   type UpdateCardBody,
 } from './schemas.ts';
@@ -168,6 +172,15 @@ const TOKEN_TTL_SECONDS = 12 * 60 * 60;
 
 /** An invite link is valid for a week unless the owner says otherwise. */
 const INVITE_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/** A preview link is valid for a week by default: an email must not be a grant. */
+const SHARE_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/** What a share token may ever carry. No role carries these two together. */
+const SHARE_SCOPES = ['object:read', 'comment:pin'] as const;
+
+/** The name a preview guest posts under when the sharer does not give one. */
+const DEFAULT_SHARE_DISPLAY_NAME = 'Preview guest';
 
 /**
  * `keep`/`discard` close an autoresearch trial, which the loop surface records;
@@ -935,7 +948,17 @@ export class Authority {
   state(session: Session, roomId: RoomId): RoomStateResponse {
     const room = this.requireRoom(roomId);
     this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    // Live state is the contributors' shared scratch space, so it is read by the same
+    // roles that may write it: a read-only observer is refused here as it is on a
+    // write, and a share token never reaches this line (its own rule refuses room.read).
+    this.requireStateContributor(session, roomId);
     return RoomStateResponse.parse({ roomId: room.id, state: this.buildState(roomId) });
+  }
+
+  /** The role half of the state gate, shared by reading it and writing it. */
+  private requireStateContributor(session: Session, roomId: RoomId): void {
+    const membership = this.requireMembership(roomId, session.actor.sponsorId);
+    requireRoleAllows(session, 'state.write', membership.role);
   }
 
   private buildState(roomId: RoomId): RoomState {
@@ -1918,7 +1941,17 @@ export class Authority {
   // --- pin comments ---------------------------------------------------------
 
   pinComment(session: Session, roomId: RoomId, input: PinCommentBody): PinComment {
-    this.permit(session, 'revision.propose', roomId, session.actor.sponsorId);
+    if (session.token.share !== undefined) {
+      // A share link pins on the one card it names, and the protocol's share rule is
+      // what refuses any other: asking with the anchor's card makes a different card
+      // a `missing-scope` refusal rather than a route-level guess.
+      const anchored = input.anchor.objectId;
+      const ownerSponsorId =
+        anchored === null ? session.token.sponsorId : this.requireCard(roomId, anchored).ownerSponsorId;
+      this.permitShare(session, 'comment.pin', roomId, anchored, ownerSponsorId);
+    } else {
+      this.permit(session, 'revision.propose', roomId, session.actor.sponsorId);
+    }
     this.validateAnchor(roomId, input.anchor);
     if (input.parentCommentId !== null) {
       const parent = this.repository.comment(input.parentCommentId);
@@ -1941,6 +1974,145 @@ export class Authority {
     this.repository.insertComment(comment);
     this.hub.publish(roomId, (seq) => ({ type: 'server.commentPinned', seq, comment }));
     return comment;
+  }
+
+  // --- share links ----------------------------------------------------------
+
+  /**
+   * A preview link, not a session. The owner (or the head revision's author) mints a
+   * token bound to one card: it reads that card's head revision and comments and pins
+   * a comment under a guest name, and the protocol's own capability rule refuses every
+   * other act, card and room. The guest is a sponsor so a comment has a real author,
+   * but it is not a member: it never sees the room.
+   */
+  shareCard(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    input: CreateShareBody,
+  ): ShareGrantResponse {
+    const card = this.requireCard(roomId, objectId);
+    const human = this.requireShareAuthority(session, roomId, card);
+
+    const displayName = input.displayName ?? DEFAULT_SHARE_DISPLAY_NAME;
+    const issuedAt = now();
+    const guest = Sponsor.parse({
+      id: newSponsorId(),
+      displayName,
+      ...inviteSponsorIdentity(displayName, this.repository.sponsorsForRoom(roomId)),
+    });
+    const minted = this.mintToken({
+      roomId,
+      sponsorId: guest.id,
+      scopes: SHARE_SCOPES,
+      actor: { kind: 'human', sponsorId: guest.id },
+      issuedAt,
+      ttlSeconds: input.ttlSeconds ?? SHARE_TTL_SECONDS,
+      share: { objectId },
+    });
+    this.repository.transaction(() => {
+      this.repository.insertSponsor(guest);
+      this.repository.insertToken(minted.secretHash, minted.stored);
+    });
+    return ShareGrantResponse.parse({
+      token: minted.secret,
+      scopedToken: minted.stored.token,
+      share: {
+        objectId,
+        sponsorId: guest.id,
+        displayName,
+        expiresAt: minted.stored.token.expiresAt,
+        sharedBy: human.sponsorId,
+      },
+    });
+  }
+
+  /** The same human ends the link; the next call with that bearer is a plain 401. */
+  revokeShare(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    tokenId: string,
+  ): ShareRevocationResponse {
+    const card = this.requireCard(roomId, objectId);
+    this.requireShareAuthority(session, roomId, card);
+    const stored = this.repository.tokenById(tokenId);
+    if (
+      stored === null ||
+      stored.token.roomId !== roomId ||
+      stored.token.share?.objectId !== objectId
+    ) {
+      throw notFound(`no share link ${tokenId} on card ${objectId}`);
+    }
+    this.repository.deleteTokenById(tokenId);
+    return ShareRevocationResponse.parse({
+      tokenId: stored.token.tokenId,
+      objectId,
+      revokedAt: now(),
+    });
+  }
+
+  /**
+   * What the standalone preview reads: the card, its head revision and its comments.
+   * A member reads it behind their own membership; a share token reads it behind the
+   * one card it names, and nothing else in the room is in the answer.
+   */
+  sharePreview(session: Session, roomId: RoomId, objectId: ObjectId): CardPreviewResponse {
+    const card = this.requireCard(roomId, objectId);
+    if (session.token.share !== undefined) {
+      this.permitShare(session, 'object.read', roomId, objectId, card.ownerSponsorId);
+    } else {
+      this.permit(session, 'object.read', roomId, card.ownerSponsorId);
+    }
+    const revision = this.repository.headRevision(objectId);
+    if (revision === null) throw notFound(`card ${objectId} has no revision`);
+    const comments = this.repository
+      .comments(roomId)
+      .filter((comment) => comment.anchor.objectId === objectId);
+    // The names this page renders, and only those: the head revision's author and
+    // every comment's author, deduplicated. A guest is here without being presence.
+    const authorIds = [...new Set([revision.author.sponsorId, ...comments.map((c) => c.author.sponsorId)])];
+    const authors = authorIds
+      .map((sponsorId) => this.repository.sponsor(sponsorId))
+      .filter((sponsor): sponsor is Sponsor => sponsor !== null);
+    return CardPreviewResponse.parse({ card, revision, comments, authors });
+  }
+
+  /**
+   * The token half of the gate for a share link, without the membership half: a guest
+   * sponsor is not a member by design, and the token's own binding is the authority.
+   */
+  private permitShare(
+    session: Session,
+    action: CapabilityAction,
+    roomId: RoomId,
+    objectId: ObjectId | null,
+    ownerSponsorId: SponsorId,
+  ): void {
+    this.requireRoom(roomId);
+    authorize(session, action, {
+      roomId,
+      ownerSponsorId,
+      ...(objectId === null ? {} : { objectId }),
+    });
+  }
+
+  /** Owner, or the sponsor whose revision is the card's head. A human act, always. */
+  private requireShareAuthority(
+    session: Session,
+    roomId: RoomId,
+    card: Card,
+  ): HumanActor {
+    this.permit(session, 'object.read', roomId, card.ownerSponsorId);
+    const human = requireHuman(session, 'sharing a card');
+    const head = this.repository.headRevision(card.id);
+    const authored = head !== null && head.author.sponsorId === human.sponsorId;
+    if (human.sponsorId !== card.ownerSponsorId && !authored) {
+      throw forbidden(
+        `only the card's owner ${card.ownerSponsorId} or the author of its head revision can share ${card.id}`,
+      );
+    }
+    return human;
   }
 
   // --- reviews --------------------------------------------------------------
@@ -2487,6 +2659,8 @@ export class Authority {
     readonly actor: StoredToken['actor'];
     readonly issuedAt: IsoDateTime;
     readonly ttlSeconds: number;
+    /** Present only for a share link: the one card the token is bound to. */
+    readonly share?: { readonly objectId: ObjectId };
   }): MintedToken {
     const secret = newTokenSecret();
     const token = ScopedToken.parse({
@@ -2496,6 +2670,7 @@ export class Authority {
       scopes: [...input.scopes],
       issuedAt: input.issuedAt,
       expiresAt: afterSeconds(input.issuedAt, input.ttlSeconds),
+      ...(input.share === undefined ? {} : { share: input.share }),
     });
     return {
       secret,

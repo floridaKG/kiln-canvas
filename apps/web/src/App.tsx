@@ -39,6 +39,7 @@ import { buildVariantTree } from './canvas/variantTree';
 import { checkLabelsOf, type LoopFrontier } from './canvas/frontier';
 import { ConnectAgentModal } from './ui/ConnectAgentModal';
 import { InviteModal, type InviteOutcome } from './ui/InviteModal';
+import { InviteButton } from './ui/InviteButton';
 import { JoinGate } from './ui/JoinGate';
 import { HistoryModal } from './ui/HistoryModal';
 import { CompareModal } from './ui/CompareModal';
@@ -53,7 +54,7 @@ import {
   type AttentionAction,
   type AttentionRow,
 } from './canvas/attention';
-import { promotionGate, canContribute, canInvite, staleConflictOf } from './canvas/promotion';
+import { promotionGate, canContribute, staleConflictOf } from './canvas/promotion';
 import {
   boardCompareBlocker,
   boardComparePair,
@@ -278,7 +279,6 @@ export default function App() {
   // not offer one. Derived from the session's own scopes, which the server set from
   // the membership role at join time.
   const contributing = canContribute(data.session);
-  const mayInvite = canInvite(data.session);
   // The human the agent acts for: the socket's own sponsor once it is known,
   // otherwise the one this browser booted as. Never a fixed name.
   const agentSponsor = data.session?.sponsor ?? boot.room?.sponsor ?? null;
@@ -1077,21 +1077,13 @@ export default function App() {
               <SponsorPair group={group} />
             </span>
           ))}
-          <button
-            type="button"
-            onClick={() =>
+          <InviteButton
+            session={data.session}
+            roomReady={boot.room !== null}
+            onOpen={() =>
               setInvitePanel({ open: true, busy: false, error: null, issued: null })
             }
-            disabled={boot.room === null || !mayInvite}
-            title={
-              mayInvite
-                ? 'Mint a single-use code and copy a link that carries it'
-                : 'Only the room owner can invite a teammate'
-            }
-            className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint hover:bg-paper active:bg-paper-deep disabled:opacity-40"
-          >
-            Invite teammate
-          </button>
+          />
           <button
             type="button"
             onClick={openAgentDialog}

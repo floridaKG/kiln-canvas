@@ -1,0 +1,133 @@
+import {
+  type ErrorCode,
+  type ErrorEnvelope,
+  type ObjectId,
+  type RevisionId,
+  type Scope,
+  StaleBaseConflict,
+} from '@kiln/protocol';
+import { ZodError } from 'zod';
+
+const MESSAGE_LIMIT = 500;
+
+/**
+ * Every refusal the server raises is one of these, carrying the exact
+ * `ErrorEnvelope` the client will read. A stale base revision is the one case with
+ * its own body, so the conflict is attached rather than re-derived at the edge.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: ErrorCode;
+  readonly retryable: boolean;
+  readonly conflict: StaleBaseConflict | null;
+  readonly requiredScope: Scope | null;
+
+  constructor(
+    status: number,
+    code: ErrorCode,
+    message: string,
+    conflict: StaleBaseConflict | null = null,
+    requiredScope: Scope | null = null,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.retryable = false;
+    this.conflict = conflict;
+    this.requiredScope = requiredScope;
+  }
+
+  toEnvelope(): ErrorEnvelope {
+    if (this.conflict !== null) return this.conflict;
+    return {
+      type: 'error',
+      status: this.status,
+      code: this.code,
+      message: this.message.slice(0, MESSAGE_LIMIT),
+      retryable: this.retryable,
+    };
+  }
+}
+
+export function unauthorized(message: string): ApiError {
+  return new ApiError(401, 'unauthorized', message);
+}
+
+export function forbidden(message: string, requiredScope: Scope | null = null): ApiError {
+  return new ApiError(403, 'forbidden', message, null, requiredScope);
+}
+
+export function notFound(message: string): ApiError {
+  return new ApiError(404, 'not-found', message);
+}
+
+export function invalid(message: string): ApiError {
+  return new ApiError(400, 'invalid', message);
+}
+
+/**
+ * 409 for a superseded base revision. `currentRevisionId` is the object's head at
+ * the moment of the attempt, so the UI can show both sides of the conflict.
+ */
+export function staleBaseConflict(input: {
+  readonly objectId: ObjectId;
+  readonly baseRevisionId: RevisionId;
+  readonly currentRevisionId: RevisionId;
+}): ApiError {
+  const message = `base revision ${input.baseRevisionId} is superseded by ${input.currentRevisionId}`;
+  const conflict = StaleBaseConflict.parse({
+    type: 'conflict',
+    status: 409,
+    code: 'stale-base-revision',
+    objectId: input.objectId,
+    baseRevisionId: input.baseRevisionId,
+    currentRevisionId: input.currentRevisionId,
+    message,
+  });
+  return new ApiError(409, 'stale-base-revision', message, conflict);
+}
+
+/**
+ * The envelope's `message` is a bounded string, so the zod issues travel inside it
+ * as one compact line. The path of the first offending field leads, which is what
+ * a client developer needs to see.
+ */
+function issuesMessage(error: ZodError): string {
+  const parts = error.issues.map((issue) => {
+    const path = issue.path.length > 0 ? issue.path.join('.') : '(body)';
+    return `${path}: ${issue.message}`;
+  });
+  return `invalid request: ${parts.join('; ')}`.slice(0, MESSAGE_LIMIT);
+}
+
+export function invalidFromZodError(error: ZodError): ApiError {
+  return invalid(issuesMessage(error));
+}
+
+export type MappedError = {
+  readonly status: number;
+  readonly envelope: ErrorEnvelope;
+};
+
+/** Single mapping for both transports, so HTTP and WS report identical bodies. */
+export function toErrorEnvelope(error: unknown): MappedError {
+  if (error instanceof ApiError) {
+    return { status: error.status, envelope: error.toEnvelope() };
+  }
+  if (error instanceof ZodError) {
+    const mapped = invalidFromZodError(error);
+    return { status: mapped.status, envelope: mapped.toEnvelope() };
+  }
+  const detail = error instanceof Error ? error.message : String(error);
+  return {
+    status: 500,
+    envelope: {
+      type: 'error',
+      status: 500,
+      code: 'internal',
+      message: `internal server error: ${detail}`.slice(0, MESSAGE_LIMIT),
+      retryable: false,
+    },
+  };
+}

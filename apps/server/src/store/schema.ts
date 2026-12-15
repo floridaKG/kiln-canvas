@@ -1,0 +1,245 @@
+/**
+ * Schema for the room authority store. It is applied on every boot and is written
+ * entirely with `IF NOT EXISTS`, so opening an existing database is a no-op and a
+ * fresh database is created in one step.
+ *
+ * Timestamps and protocol objects are stored as the ISO text / JSON the protocol
+ * schemas emit, so a row round-trips through the same parsers the wire uses.
+ */
+export const SCHEMA_SQL = `
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS sponsors (
+  id            TEXT PRIMARY KEY,
+  display_name  TEXT NOT NULL,
+  color         TEXT NOT NULL,
+  badge         TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS rooms (
+  id                TEXT PRIMARY KEY,
+  name              TEXT NOT NULL,
+  owner_sponsor_id  TEXT NOT NULL REFERENCES sponsors(id),
+  privacy_mode      TEXT NOT NULL,
+  settings_json     TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  seq               INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS room_members (
+  room_id     TEXT NOT NULL REFERENCES rooms(id),
+  sponsor_id  TEXT NOT NULL REFERENCES sponsors(id),
+  role        TEXT NOT NULL,
+  joined_at   TEXT NOT NULL,
+  PRIMARY KEY (room_id, sponsor_id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS tokens (
+  token_hash        TEXT PRIMARY KEY,
+  token_id          TEXT NOT NULL UNIQUE,
+  sponsor_id        TEXT NOT NULL REFERENCES sponsors(id),
+  room_id           TEXT NOT NULL REFERENCES rooms(id),
+  scopes_json       TEXT NOT NULL,
+  actor_kind        TEXT NOT NULL,
+  agent_session_id  TEXT,
+  issued_at         TEXT NOT NULL,
+  expires_at        TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS agent_sessions (
+  id           TEXT PRIMARY KEY,
+  room_id      TEXT NOT NULL REFERENCES rooms(id),
+  sponsor_id   TEXT NOT NULL REFERENCES sponsors(id),
+  agent_label  TEXT NOT NULL,
+  started_at   TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS cards (
+  id                TEXT PRIMARY KEY,
+  room_id           TEXT NOT NULL REFERENCES rooms(id),
+  owner_sponsor_id  TEXT NOT NULL REFERENCES sponsors(id),
+  card_type         TEXT NOT NULL,
+  content_json      TEXT NOT NULL,
+  x                 REAL NOT NULL,
+  y                 REAL NOT NULL,
+  width             REAL NOT NULL,
+  height            REAL NOT NULL,
+  z_index           INTEGER NOT NULL,
+  last_check_run_id TEXT,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS revisions (
+  revision_id        TEXT PRIMARY KEY,
+  room_id            TEXT NOT NULL REFERENCES rooms(id),
+  object_id          TEXT NOT NULL REFERENCES cards(id),
+  parent_revision_id TEXT,
+  seq                INTEGER NOT NULL,
+  author_json        TEXT NOT NULL,
+  payload_json       TEXT NOT NULL,
+  created_at         TEXT NOT NULL,
+  UNIQUE (object_id, seq)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS edges (
+  id          TEXT PRIMARY KEY,
+  room_id     TEXT NOT NULL REFERENCES rooms(id),
+  relation    TEXT NOT NULL,
+  from_json   TEXT NOT NULL,
+  to_json     TEXT NOT NULL,
+  rationale   TEXT,
+  created_at  TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS proposals (
+  id                TEXT PRIMARY KEY,
+  room_id           TEXT NOT NULL REFERENCES rooms(id),
+  object_id         TEXT NOT NULL REFERENCES cards(id),
+  base_revision_id  TEXT NOT NULL,
+  payload_json      TEXT NOT NULL,
+  author_json       TEXT NOT NULL,
+  origin_json       TEXT NOT NULL,
+  status            TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS comments (
+  id                 TEXT PRIMARY KEY,
+  room_id            TEXT NOT NULL REFERENCES rooms(id),
+  anchor_json        TEXT NOT NULL,
+  author_json        TEXT NOT NULL,
+  body               TEXT NOT NULL,
+  parent_comment_id  TEXT,
+  resolved           INTEGER NOT NULL,
+  created_at         TEXT NOT NULL,
+  updated_at         TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS reviews (
+  id                   TEXT PRIMARY KEY,
+  room_id              TEXT NOT NULL REFERENCES rooms(id),
+  object_id            TEXT NOT NULL REFERENCES cards(id),
+  revision_id          TEXT NOT NULL,
+  requested_by_json    TEXT NOT NULL,
+  reviewer_sponsor_id  TEXT NOT NULL,
+  verdict              TEXT NOT NULL,
+  findings_json        TEXT NOT NULL,
+  created_at           TEXT NOT NULL,
+  decided_at           TEXT
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS decisions (
+  id                TEXT PRIMARY KEY,
+  room_id           TEXT NOT NULL REFERENCES rooms(id),
+  object_id         TEXT NOT NULL REFERENCES cards(id),
+  revision_id       TEXT NOT NULL,
+  base_revision_id  TEXT NOT NULL,
+  kind              TEXT NOT NULL,
+  decided_by_json   TEXT NOT NULL,
+  rationale         TEXT NOT NULL,
+  created_at        TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS merges (
+  id                    TEXT PRIMARY KEY,
+  room_id               TEXT NOT NULL REFERENCES rooms(id),
+  source_branch_id      TEXT,
+  source_object_id      TEXT NOT NULL REFERENCES cards(id),
+  source_revision_id    TEXT NOT NULL,
+  target_object_id      TEXT NOT NULL REFERENCES cards(id),
+  target_revision_id    TEXT NOT NULL,
+  parts_json            TEXT NOT NULL,
+  candidate_revision_id TEXT,
+  conflict              TEXT NOT NULL,
+  status                TEXT NOT NULL,
+  requested_by_json     TEXT NOT NULL,
+  accepted_by_json      TEXT,
+  created_at            TEXT NOT NULL,
+  updated_at            TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS branches (
+  id                  TEXT PRIMARY KEY,
+  room_id             TEXT NOT NULL REFERENCES rooms(id),
+  object_id           TEXT NOT NULL REFERENCES cards(id),
+  name                TEXT NOT NULL,
+  parent_revision_id  TEXT NOT NULL,
+  head_revision_id    TEXT NOT NULL,
+  created_by_json     TEXT NOT NULL,
+  created_at          TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS check_suites (
+  id           TEXT PRIMARY KEY,
+  room_id      TEXT NOT NULL REFERENCES rooms(id),
+  object_id    TEXT NOT NULL REFERENCES cards(id),
+  name         TEXT NOT NULL,
+  checks_json  TEXT NOT NULL,
+  created_at   TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS check_runs (
+  id            TEXT PRIMARY KEY,
+  suite_id      TEXT NOT NULL REFERENCES check_suites(id),
+  room_id       TEXT NOT NULL REFERENCES rooms(id),
+  object_id     TEXT NOT NULL REFERENCES cards(id),
+  revision_id   TEXT NOT NULL,
+  status        TEXT NOT NULL,
+  results_json  TEXT NOT NULL,
+  started_at    TEXT NOT NULL,
+  finished_at   TEXT
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS loops (
+  id                TEXT PRIMARY KEY,
+  room_id           TEXT NOT NULL REFERENCES rooms(id),
+  object_id         TEXT NOT NULL REFERENCES cards(id),
+  suite_id          TEXT NOT NULL REFERENCES check_suites(id),
+  metric_name       TEXT NOT NULL,
+  direction         TEXT NOT NULL,
+  iteration_budget  INTEGER NOT NULL,
+  iterations_used   INTEGER NOT NULL,
+  status            TEXT NOT NULL,
+  created_at        TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS variants (
+  id           TEXT PRIMARY KEY,
+  loop_id      TEXT NOT NULL REFERENCES loops(id),
+  branch_id    TEXT NOT NULL REFERENCES branches(id),
+  label        TEXT NOT NULL,
+  params_json  TEXT NOT NULL,
+  revision_id  TEXT NOT NULL,
+  created_at   TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS trials (
+  id            TEXT PRIMARY KEY,
+  room_id       TEXT NOT NULL REFERENCES rooms(id),
+  loop_id       TEXT NOT NULL REFERENCES loops(id),
+  variant_id    TEXT NOT NULL REFERENCES variants(id),
+  run_id        TEXT NOT NULL REFERENCES check_runs(id),
+  score         REAL NOT NULL,
+  outcome_json  TEXT NOT NULL,
+  measured_at   TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS branches_by_room ON branches(room_id);
+CREATE INDEX IF NOT EXISTS check_suites_by_room ON check_suites(room_id);
+CREATE INDEX IF NOT EXISTS check_runs_by_room ON check_runs(room_id);
+CREATE INDEX IF NOT EXISTS loops_by_room ON loops(room_id);
+CREATE INDEX IF NOT EXISTS variants_by_loop ON variants(loop_id);
+CREATE INDEX IF NOT EXISTS trials_by_room ON trials(room_id);
+CREATE INDEX IF NOT EXISTS agent_sessions_by_room ON agent_sessions(room_id);
+CREATE INDEX IF NOT EXISTS cards_by_room ON cards(room_id);
+CREATE INDEX IF NOT EXISTS revisions_by_room ON revisions(room_id);
+CREATE INDEX IF NOT EXISTS revisions_by_object ON revisions(object_id, seq);
+CREATE INDEX IF NOT EXISTS proposals_by_room ON proposals(room_id);
+CREATE INDEX IF NOT EXISTS comments_by_room ON comments(room_id);
+CREATE INDEX IF NOT EXISTS edges_by_room ON edges(room_id);
+CREATE INDEX IF NOT EXISTS decisions_by_room ON decisions(room_id);
+CREATE INDEX IF NOT EXISTS reviews_by_room ON reviews(room_id);
+CREATE INDEX IF NOT EXISTS merges_by_room ON merges(room_id);
+`;

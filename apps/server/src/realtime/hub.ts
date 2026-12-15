@@ -1,0 +1,69 @@
+import {
+  WsServerEvent,
+  type ActorIdentity,
+  type RoomId,
+  type RoomSeq,
+} from '@kiln/protocol';
+import { WebSocket } from 'ws';
+import type { Repository } from '../store/repository.ts';
+
+export type RoomPeer = {
+  readonly socket: WebSocket;
+  readonly actor: ActorIdentity;
+  readonly displayName: string;
+};
+
+/**
+ * Fan-out for one server process. Room state itself lives in the store; the hub
+ * only knows which sockets are listening, and it assigns the room sequence that
+ * every event carries.
+ */
+export class RoomHub {
+  private readonly repository: Repository;
+  private readonly rooms = new Map<string, Set<RoomPeer>>();
+
+  constructor(repository: Repository) {
+    this.repository = repository;
+  }
+
+  join(roomId: RoomId, peer: RoomPeer): void {
+    const peers = this.rooms.get(roomId);
+    if (peers === undefined) {
+      this.rooms.set(roomId, new Set([peer]));
+      return;
+    }
+    peers.add(peer);
+  }
+
+  leave(roomId: RoomId, peer: RoomPeer): void {
+    const peers = this.rooms.get(roomId);
+    if (peers === undefined) return;
+    peers.delete(peer);
+    if (peers.size === 0) this.rooms.delete(roomId);
+  }
+
+  /** One socket, one event. Parsed on the way out so the wire is always valid. */
+  send(socket: WebSocket, event: WsServerEvent): void {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify(WsServerEvent.parse(event)));
+  }
+
+  broadcast(roomId: RoomId, event: WsServerEvent): void {
+    const peers = this.rooms.get(roomId);
+    if (peers === undefined) return;
+    const payload = JSON.stringify(WsServerEvent.parse(event));
+    for (const peer of peers) {
+      if (peer.socket.readyState === WebSocket.OPEN) peer.socket.send(payload);
+    }
+  }
+
+  /**
+   * Persist-then-broadcast: the room sequence is bumped in the store before the
+   * event exists, so no client can see an event ahead of the state it describes.
+   */
+  publish(roomId: RoomId, build: (seq: RoomSeq) => WsServerEvent): RoomSeq {
+    const seq = this.repository.bumpSeq(roomId);
+    this.broadcast(roomId, build(seq));
+    return seq;
+  }
+}

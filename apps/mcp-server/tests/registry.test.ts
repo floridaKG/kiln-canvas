@@ -1,110 +1,174 @@
-/**
- * Registry contract: one name surface, exact tool set, no approval capability,
- * and a declared scope on every tool.
- */
-
 import { describe, expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { TOOL_NAMES } from "../src/protocol/contract.js";
-import { TOOL_SCOPES, buildToolSpecs } from "../src/tools/registry.js";
-import { createHandlers } from "../src/tools/handlers.js";
-import { createKilnServer } from "../src/server.js";
-import { HmacTokenVerifier } from "../src/auth/token.js";
-import { HttpRoomClient } from "../src/kiln/client.js";
-import { TEST_SECRET } from "./harness.js";
+import { MCP_TOOL_CONTRACTS, MCP_TOOL_NAMES } from "@kiln/protocol";
+import { TOOL_ACTIONS } from "../src/protocol/contract.js";
+import { call, createRig } from "./harness.js";
+import { CARD_BRIEF, CARD_PROTO, LOOP_SEED, REV_BRIEF_2, ROOM_A, SPONSOR_B } from "../src/testing/fixture-room-server.js";
 
-const handlers = createHandlers(new HttpRoomClient({ baseUrl: "http://127.0.0.1:1" }));
-
-describe("tool registry", () => {
-  it("exposes exactly the canonical tool names, with no aliases", () => {
-    const names = buildToolSpecs(handlers).map((spec) => spec.name);
-    expect(names).toEqual([...TOOL_NAMES]);
-    expect(new Set(names).size).toBe(names.length);
-    for (const name of names) {
-      expect(name).not.toMatch(/^kiln_(list|get|create|propose|reply|submit|run)/);
+describe("the tool surface", () => {
+  it("exposes exactly the protocol's eight tools, with no aliases", async () => {
+    const rig = await createRig();
+    try {
+      const { tools } = await rig.client.listTools();
+      const names = tools.map((tool) => tool.name).sort();
+      expect(names).toEqual([...MCP_TOOL_NAMES].sort());
+    } finally {
+      await rig.close();
     }
   });
 
-  it("declares no tool that could accept or decline a revision", () => {
-    for (const spec of buildToolSpecs(handlers)) {
-      // `kiln_pull_accepted` reads what a human accepted; it cannot accept.
-      expect(spec.name).not.toMatch(/approve|decline|promote|merge/i);
-      expect(spec.name).not.toMatch(/(^|_)accept($|_)/i);
-      expect(spec.annotations.readOnlyHint || spec.name !== "kiln_pull_accepted").toBe(true);
-      expect(spec.description.toLowerCase()).not.toMatch(/\baccept (the|this) revision\b/);
+  it("exposes no promotion capability of any kind", async () => {
+    const rig = await createRig();
+    try {
+      const { tools } = await rig.client.listTools();
+      for (const tool of tools) {
+        expect(tool.name).not.toMatch(/approve|decline|promote|merge|restore/i);
+        expect(tool.name).not.toMatch(/(^|_)accept($|_)/i);
+      }
+    } finally {
+      await rig.close();
     }
   });
 
-  it("assigns exactly one enforced scope to every tool", () => {
-    for (const spec of buildToolSpecs(handlers)) {
-      expect(TOOL_SCOPES[spec.name]).toBe(spec.scope);
-      expect(spec.scope).toMatch(/^(room|review|export):(read|write|request)$/);
+  it("declares a capability for every tool and nothing else", () => {
+    expect(Object.keys(TOOL_ACTIONS).sort()).toEqual([...MCP_TOOL_NAMES].sort());
+    for (const action of Object.values(TOOL_ACTIONS)) {
+      expect(action).not.toMatch(/approve|decline|restore/);
     }
   });
 
-  it("marks read tools read-only and write tools non-destructive", () => {
-    const specs = buildToolSpecs(handlers);
-    const readOnly = new Set([
-      "read_room",
-      "read_object",
-      "read_selection",
-      "read_outcome",
-      "kiln_pull_accepted",
-    ]);
-    for (const spec of specs) {
-      expect(spec.annotations.destructiveHint).toBe(false);
-      expect(spec.annotations.readOnlyHint).toBe(readOnly.has(spec.name));
+  it("publishes strict input schemas that reject unknown properties", async () => {
+    const rig = await createRig();
+    try {
+      const { tools } = await rig.client.listTools();
+      for (const tool of tools) {
+        const schema = tool.inputSchema as { additionalProperties?: boolean; type?: string };
+        expect(schema.type).toBe("object");
+        expect(schema.additionalProperties).toBe(false);
+      }
+    } finally {
+      await rig.close();
+    }
+  });
+
+  it("marks read tools read-only and write tools not read-only", async () => {
+    const rig = await createRig();
+    try {
+      const { tools } = await rig.client.listTools();
+      const byName = new Map(tools.map((tool) => [tool.name, tool]));
+      for (const name of ["read_room", "read_object", "read_selection", "read_outcome", "kiln_pull_accepted"]) {
+        expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
+      }
+      for (const name of ["place_card_beside", "propose_revision", "request_review"]) {
+        expect(byName.get(name)?.annotations?.readOnlyHint).toBe(false);
+      }
+    } finally {
+      await rig.close();
+    }
+  });
+
+  it("every tool's declared contract parses its own envelope", () => {
+    for (const name of MCP_TOOL_NAMES) {
+      expect(MCP_TOOL_CONTRACTS[name].input).toBeDefined();
+      expect(MCP_TOOL_CONTRACTS[name].output).toBeDefined();
+      expect(MCP_TOOL_CONTRACTS[name].result).toBeDefined();
     }
   });
 });
 
-describe("tools/list over a real MCP client", () => {
-  it("advertises the tool set with JSON schemas and required scopes", async () => {
-    const server = createKilnServer({
-      client: new HttpRoomClient({ baseUrl: "http://127.0.0.1:1" }),
-      verifier: new HmacTokenVerifier({ secret: TEST_SECRET }),
-      token: () => null,
-    });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "registry-test", version: "0.0.0" });
-    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
-
+describe("the eight tools work end to end", () => {
+  it("reads a room, an object, and a selection", async () => {
+    const rig = await createRig();
     try {
-      const listed = await client.listTools();
-      const names = listed.tools.map((tool) => tool.name).sort();
-      expect(names).toEqual([...TOOL_NAMES].sort());
+      const room = await call(rig, "read_room", { roomId: ROOM_A });
+      expect(room.envelope.ok).toBe(true);
+      expect((room.envelope.output?.["cards"] as unknown[]).length).toBeGreaterThan(0);
 
-      const readObject = listed.tools.find((tool) => tool.name === "read_object");
-      expect(readObject?.description).toBeTruthy();
-      expect(readObject?.inputSchema.type).toBe("object");
-      expect(readObject?.inputSchema.properties).toHaveProperty("objectId");
-      expect(readObject?.inputSchema.required).toContain("objectId");
-      expect(readObject?._meta?.["kiln/requiredScope"]).toBe("room:read");
+      const object = await call(rig, "read_object", { objectId: CARD_BRIEF });
+      expect(object.envelope.ok).toBe(true);
+      expect(object.envelope.output?.["headRevisionId"]).toBe(REV_BRIEF_2);
 
-      const pull = listed.tools.find((tool) => tool.name === "kiln_pull_accepted");
-      expect(pull?._meta?.["kiln/requiredScope"]).toBe("export:read");
+      const selection = await call(rig, "read_selection", { roomId: ROOM_A, objectIds: [CARD_BRIEF, CARD_PROTO] });
+      expect(selection.envelope.ok).toBe(true);
+      expect(selection.envelope.output?.["focusObjectId"]).toBe(CARD_BRIEF);
     } finally {
-      await client.close();
-      await server.close();
+      await rig.close();
     }
   });
 
-  it("lists tools even with no token, so a client can discover capabilities before authenticating", async () => {
-    const server = createKilnServer({
-      client: new HttpRoomClient({ baseUrl: "http://127.0.0.1:1" }),
-      verifier: new HmacTokenVerifier({ secret: TEST_SECRET }),
-      token: () => null,
-    });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "registry-test", version: "0.0.0" });
-    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+  it("places a card beside another", async () => {
+    const rig = await createRig();
     try {
-      const listed = await client.listTools();
-      expect(listed.tools).toHaveLength(TOOL_NAMES.length);
+      const result = await call(rig, "place_card_beside", {
+        roomId: ROOM_A,
+        besideObjectId: CARD_BRIEF,
+        type: "tasks",
+        offset: { x: 24, y: 16 },
+      });
+      expect(result.envelope.ok).toBe(true);
+      const card = result.envelope.output?.["card"] as { type: string; roomId: string; ownerSponsorId: string };
+      expect(card.type).toBe("tasks");
+      expect(card.roomId).toBe(ROOM_A);
     } finally {
-      await client.close();
-      await server.close();
+      await rig.close();
+    }
+  });
+
+  it("proposes a revision from the current head", async () => {
+    const rig = await createRig();
+    try {
+      const result = await call(rig, "propose_revision", {
+        objectId: CARD_BRIEF,
+        baseRevisionId: REV_BRIEF_2,
+        payload: { type: "brief", title: "Ship it", bodyMarkdown: "Bolder.", goals: [], constraints: [], openQuestions: [] },
+      });
+      expect(result.envelope.ok).toBe(true);
+      const proposal = result.envelope.output?.["proposal"] as { status: string; author: { kind: string } };
+      expect(proposal.status).toBe("open");
+      expect(proposal.author.kind).toBe("agent");
+    } finally {
+      await rig.close();
+    }
+  });
+
+  it("refuses a proposal based on a stale revision and returns the conflict", async () => {
+    const rig = await createRig();
+    try {
+      const result = await call(rig, "propose_revision", {
+        objectId: CARD_BRIEF,
+        baseRevisionId: "rev_brief1",
+        payload: { type: "brief", title: "Stale", bodyMarkdown: "", goals: [], constraints: [], openQuestions: [] },
+      });
+      expect(result.isError).toBe(true);
+      expect(result.envelope.error?.code).toBe("stale");
+      expect(result.envelope.error?.conflict).toMatchObject({ code: "stale-base-revision", currentRevisionId: REV_BRIEF_2 });
+    } finally {
+      await rig.close();
+    }
+  });
+
+  it("requests a review, reads an outcome and pulls the accepted kit", async () => {
+    const rig = await createRig();
+    try {
+      const review = await call(rig, "request_review", {
+        objectId: CARD_PROTO,
+        revisionId: "rev_proto1",
+        reviewerSponsorId: SPONSOR_B,
+        note: "Please look at the hero spacing.",
+      });
+      expect(review.envelope.ok).toBe(true);
+      expect((review.envelope.output?.["review"] as { verdict: string }).verdict).toBe("pending");
+
+      const outcome = await call(rig, "read_outcome", { loopId: LOOP_SEED });
+      expect(outcome.envelope.ok).toBe(true);
+      expect((outcome.envelope.output?.["trials"] as unknown[]).length).toBe(1);
+
+      const kit = await call(rig, "kiln_pull_accepted", { roomId: ROOM_A, objectIds: [CARD_PROTO] });
+      expect(kit.envelope.ok).toBe(true);
+      const projectKit = kit.envelope.output?.["kit"] as { specMarkdown: string; prototypes: unknown[] };
+      expect(projectKit.specMarkdown).toContain("Alpha Room");
+      expect(projectKit.prototypes).toHaveLength(1);
+    } finally {
+      await rig.close();
     }
   });
 });

@@ -1,27 +1,37 @@
 /**
- * Local HMAC-SHA256 token verification.
+ * Token verification.
  *
- * Wire format (compact, single line, URL-safe):
+ * The verified artifact is a `ScopedToken` from `@kiln/protocol`: it carries
+ * `sponsorId`, `roomId`, `scopes`, `issuedAt`, `expiresAt`. That object — never a
+ * tool argument — is what `checkCapability` reads.
+ *
+ * Wire format (development verifier; `apps/server` issues the real tokens):
  *
  *   kiln_v1.<base64url(payload JSON)>.<base64url(hmac-sha256(secret, "kiln_v1." + payload))>
  *
- * This is the *development* verifier: it proves the sponsor-binding contract
- * without needing the Room authority server. When L04 lands, `apps/server`
- * issues and signs these tokens (same secret) or the MCP server swaps in a
- * remote `TokenVerifier` — tool code is unaffected either way.
- *
- * Failure modes are distinguished on purpose (`details.reason`):
- *   absent          -> missing_token
- *   bad prefix/JSON -> malformed_token
- *   sig mismatch    -> bad_signature
- *   past exp        -> expired
+ * payload = { v: 1, sub: spn_…, room: room_…, scope: Scope[], iat: ISO, exp: ISO, jti: tok_… }
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { unauthorized } from "../errors.js";
-import { knownScopes, type TokenClaims, type TokenVerifier } from "./claims.js";
+import { Scope, ScopedToken } from "@kiln/protocol";
+import type { z } from "zod";
+
+export type VerifiedToken = z.infer<typeof ScopedToken>;
 
 export const TOKEN_PREFIX = "kiln_v1";
+
+/** Why a token was refused. Surfaced to the caller in the error message only. */
+export type TokenRefusal = "missing" | "malformed" | "bad-signature" | "expired" | "invalid-claims";
+
+export class TokenError extends Error {
+  readonly refusal: TokenRefusal;
+
+  constructor(refusal: TokenRefusal, message: string) {
+    super(message);
+    this.name = "TokenError";
+    this.refusal = refusal;
+  }
+}
 
 interface RawPayload {
   sub?: unknown;
@@ -32,16 +42,15 @@ interface RawPayload {
   jti?: unknown;
 }
 
-function b64urlDecode(segment: string): Buffer {
-  return Buffer.from(segment, "base64url");
-}
-
 export function signPayload(payloadSegment: string, secret: string | Buffer): string {
   return createHmac("sha256", secret).update(`${TOKEN_PREFIX}.${payloadSegment}`).digest("base64url");
 }
 
+export interface TokenVerifier {
+  verify(rawToken: string | null | undefined): Promise<VerifiedToken>;
+}
+
 export interface HmacTokenVerifierOptions {
-  /** Shared secret. Never logged, never echoed into an error message. */
   secret: string | Buffer;
   /** Clock injection for expiry tests. */
   now?: () => number;
@@ -56,69 +65,69 @@ export class HmacTokenVerifier implements TokenVerifier {
       throw new Error("HmacTokenVerifier requires a non-empty secret");
     }
     this.#secret = options.secret;
-    this.#now = options.now ?? (() => Math.floor(Date.now() / 1000));
+    this.#now = options.now ?? (() => Date.now());
   }
 
-  async verify(rawToken: string | null | undefined): Promise<TokenClaims> {
-    if (typeof rawToken !== "string" || rawToken.trim().length === 0) {
-      throw unauthorized("missing_token", "No Kiln sponsor token was supplied for this session.");
+  async verify(rawToken: string | null | undefined): Promise<VerifiedToken> {
+    // Accept both a bare token and an `Authorization: Bearer …` value, so the
+    // stdio path (env) and the HTTP path (header) share one verifier.
+    const bearer = extractBearerToken(rawToken);
+    if (bearer === null) {
+      throw new TokenError("missing", "No Kiln sponsor token was supplied for this session.");
     }
 
-    const token = rawToken.trim();
-    const parts = token.split(".");
+    const parts = bearer.split(".");
     if (parts.length !== 3 || parts[0] !== TOKEN_PREFIX) {
-      throw unauthorized("malformed_token", "Token is not a Kiln v1 sponsor token.");
+      throw new TokenError("malformed", "Token is not a Kiln v1 sponsor token.");
     }
 
     const payloadSegment = parts[1] as string;
     const signatureSegment = parts[2] as string;
     const expected = Buffer.from(signPayload(payloadSegment, this.#secret), "base64url" as BufferEncoding);
-    const given = b64urlDecode(signatureSegment);
+    const given = Buffer.from(signatureSegment, "base64url" as BufferEncoding);
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      throw unauthorized("bad_signature", "Token signature did not verify.");
+      throw new TokenError("bad-signature", "Token signature did not verify.");
     }
 
     let raw: RawPayload;
     try {
-      raw = JSON.parse(b64urlDecode(payloadSegment).toString("utf8")) as RawPayload;
+      raw = JSON.parse(Buffer.from(payloadSegment, "base64url").toString("utf8")) as RawPayload;
     } catch {
-      throw unauthorized("malformed_token", "Token payload is not valid JSON.");
+      throw new TokenError("malformed", "Token payload is not valid JSON.");
     }
 
-    if (typeof raw.sub !== "string" || raw.sub.length === 0) {
-      throw unauthorized("missing_claim", "Token is missing a sponsor subject.");
+    if (typeof raw.exp !== "string" || Number.isNaN(Date.parse(raw.exp))) {
+      throw new TokenError("invalid-claims", "Token has no expiry.");
     }
-    if (typeof raw.room !== "string" || raw.room.length === 0) {
-      throw unauthorized("missing_claim", "Token is not bound to a room.");
-    }
-    if (typeof raw.exp !== "number" || !Number.isFinite(raw.exp)) {
-      throw unauthorized("missing_claim", "Token has no expiry.");
-    }
-    if (raw.exp <= this.#now()) {
-      throw unauthorized("expired", "Token has expired; ask the sponsor for a fresh one.");
+    if (Date.parse(raw.exp) <= this.#now()) {
+      throw new TokenError("expired", "Token has expired; ask the sponsor for a fresh one.");
     }
 
-    const scopeValues = Array.isArray(raw.scope)
-      ? raw.scope.filter((s): s is string => typeof s === "string")
+    // Unknown scope strings are dropped, never granted: a token from a newer
+    // issuer must not unlock anything this build cannot enforce.
+    const known = new Set<string>(Scope.options);
+    const scopes = Array.isArray(raw.scope)
+      ? (raw.scope.filter((value): value is string => typeof value === "string" && known.has(value)) as z.infer<
+          typeof Scope
+        >[])
       : [];
 
-    return {
+    const parsed = ScopedToken.safeParse({
+      tokenId: raw.jti,
       sponsorId: raw.sub,
       roomId: raw.room,
-      // Unknown scopes are dropped, never granted: a forward-compatible token
-      // from a newer issuer must not unlock anything this build cannot enforce.
-      scopes: knownScopes(scopeValues),
-      issuedAt: typeof raw.iat === "number" ? raw.iat : 0,
+      scopes,
+      issuedAt: raw.iat,
       expiresAt: raw.exp,
-      tokenId: typeof raw.jti === "string" ? raw.jti : "",
-    };
+    });
+    if (!parsed.success) {
+      throw new TokenError("invalid-claims", `Token claims are not a valid scoped token: ${parsed.error.issues[0]?.message ?? "invalid"}`);
+    }
+    return parsed.data;
   }
 }
 
-/**
- * Accepts `Bearer <token>` (any casing of the scheme) or a bare token, so the
- * same helper serves an `Authorization` header and an env var.
- */
+/** Accepts `Bearer <token>` in any casing, or a bare token. */
 export function extractBearerToken(headerOrToken: string | null | undefined): string | null {
   if (typeof headerOrToken !== "string") return null;
   const value = headerOrToken.trim();
@@ -129,7 +138,5 @@ export function extractBearerToken(headerOrToken: string | null | undefined): st
 
 /** stdio sessions carry their token in the environment, never in argv. */
 export function tokenFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
-  const direct = extractBearerToken(env["KILN_MCP_TOKEN"]);
-  if (direct) return direct;
-  return extractBearerToken(env["KILN_MCP_AUTHORIZATION"]);
+  return extractBearerToken(env["KILN_MCP_TOKEN"]) ?? extractBearerToken(env["KILN_MCP_AUTHORIZATION"]);
 }

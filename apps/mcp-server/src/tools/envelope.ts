@@ -1,60 +1,44 @@
 /**
- * One uniform result envelope for every tool call.
+ * Result envelope.
  *
- * Success: { ok: true,  tool, roomId, sponsorId, data }
- * Failure: { ok: false, tool, error: { code, message, details? } }
- *
- * Both are emitted as MCP `CallToolResult`s: a JSON text block for humans and
- * models, plus `structuredContent` for programmatic clients. Failures set
- * `isError: true` so a client cannot mistake them for data.
+ * Success and failure shapes are `mcpResult(...)` from `@kiln/protocol`, so a
+ * client can validate what it receives against the same schema the server used.
+ * `structuredContent` is only emitted when the payload is untouched protocol
+ * output — never for a response whose comment bodies were re-rendered as framed
+ * text (see tools/handlers.ts).
  */
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { KilnErrorEnvelope } from "../errors.js";
-import type { TokenClaims } from "../auth/claims.js";
-import type { ToolName } from "../protocol/contract.js";
+import type { McpError, McpToolName } from "../protocol/contract.js";
 
-export interface ToolSuccessEnvelope<T> {
+export interface SuccessEnvelope {
   ok: true;
-  tool: ToolName;
-  roomId: string;
-  sponsorId: string;
-  data: T;
+  output: unknown;
 }
 
-export interface ToolErrorEnvelope {
+export interface FailureEnvelope {
   ok: false;
-  tool: string;
-  error: KilnErrorEnvelope;
+  error: McpError;
 }
 
-export type ToolEnvelope<T> = ToolSuccessEnvelope<T> | ToolErrorEnvelope;
-
-export function successResult<T>(
-  tool: ToolName,
-  claims: TokenClaims,
-  data: T,
+export function successResult(
+  output: unknown,
+  options: { structured: boolean },
 ): CallToolResult {
-  const envelope: ToolSuccessEnvelope<T> = {
-    ok: true,
-    tool,
-    // Echoing the token's binding makes every response auditable: a caller can
-    // see exactly which room and sponsor the answer was scoped to.
-    roomId: claims.roomId,
-    sponsorId: claims.sponsorId,
-    data,
-  };
+  const envelope: SuccessEnvelope = { ok: true, output };
   return {
     content: [{ type: "text", text: JSON.stringify(envelope, null, 2) }],
-    structuredContent: envelope as unknown as Record<string, unknown>,
+    ...(options.structured ? { structuredContent: envelope as unknown as Record<string, unknown> } : {}),
   };
 }
 
-export function errorResult(tool: string, error: KilnErrorEnvelope): CallToolResult {
-  const envelope: ToolErrorEnvelope = { ok: false, tool, error };
+export function failureResult(error: McpError): CallToolResult {
+  const envelope: FailureEnvelope = { ok: false, error };
   return {
     isError: true,
     content: [{ type: "text", text: JSON.stringify(envelope, null, 2) }],
     structuredContent: envelope as unknown as Record<string, unknown>,
   };
 }
+
+export type { McpToolName };

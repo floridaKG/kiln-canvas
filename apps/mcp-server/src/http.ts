@@ -11,8 +11,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { HmacTokenVerifier, extractBearerToken } from "./auth/token.js";
-import { loadConfig, type McpServerConfig } from "./config.js";
-import { toKilnError } from "./errors.js";
+import { loadConfig, type Config } from "./config.js";
+import { toMcpError } from "./errors.js";
 import { HttpRoomClient } from "./kiln/client.js";
 import { createKilnServer } from "./server.js";
 
@@ -43,7 +43,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export function createHttpServer(config: McpServerConfig, server: Server): Server {
+export function createHttpServer(config: Config, server: Server): Server {
   const verifier = new HmacTokenVerifier({ secret: config.tokenSecret });
   const client = new HttpRoomClient({ baseUrl: config.serverUrl, timeoutMs: config.requestTimeoutMs });
 
@@ -65,8 +65,8 @@ export function createHttpServer(config: McpServerConfig, server: Server): Serve
       try {
         await verifier.verify(rawToken);
       } catch (error) {
-        const envelope = toKilnError(error).toEnvelope();
-        sendJsonRpcError(res, 401, -32001, envelope.message);
+        const failure = toMcpError(error);
+        sendJsonRpcError(res, 401, -32001, failure.message);
         return;
       }
 

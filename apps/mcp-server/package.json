@@ -10,20 +10,22 @@
     "kiln-mcp-http": "./dist/src/http.js"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/src/index.js",
-    "start:http": "node dist/src/http.js",
-    "demo": "pnpm build && node dist/scripts/demo-session.js"
+    "start": "node --import tsx src/index.ts",
+    "start:http": "node --import tsx src/http.ts",
+    "demo": "node --import tsx scripts/demo-session.ts"
   },
   "dependencies": {
+    "@kiln/protocol": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
+    "tsx": "^4.23.16",
     "typescript": "5.9.3",
     "vitest": "^5.1.2"
   }

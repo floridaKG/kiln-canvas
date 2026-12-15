@@ -1,97 +1,139 @@
 /**
- * Test harness: a real MCP client over an in-memory transport, talking to a real
- * MCP server whose RoomClient is an HTTP client pointed at the mock room server.
- * Nothing in the auth/scope path is stubbed except the clock and the token.
+ * Test rig: a real fixture room server, a real MCP client, and one in-memory
+ * transport between them. No tool call is stubbed.
  */
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { Scope } from "@kiln/protocol";
 import { mintDevToken } from "../src/auth/dev-token.js";
-import type { KilnScope } from "../src/auth/claims.js";
 import { HmacTokenVerifier } from "../src/auth/token.js";
 import { HttpRoomClient } from "../src/kiln/client.js";
 import { createKilnServer } from "../src/server.js";
+import {
+  ROOM_A,
+  SPONSOR_A,
+  startFixtureRoomServer,
+  type FixtureRoomServer,
+} from "../src/testing/fixture-room-server.js";
 
-export const TEST_SECRET = "test-secret-not-a-real-key";
+/** Test-only secret. Production tokens are signed by the room server. */
+export const TEST_SECRET = "kiln-test-secret-not-for-production";
 
-export interface ConnectOptions {
-  roomServerUrl: string;
-  /** Raw token handed to the server; omit for a session with no credential. */
-  token?: string | null;
-  now?: () => number;
+export const ALL_SCOPES: Scope[] = [
+  "room:read",
+  "object:read",
+  "object:write",
+  "revision:propose",
+  "review:request",
+];
+
+export interface Rig {
+  readonly roomServer: FixtureRoomServer;
+  readonly client: Client;
+  readonly token: string;
+  /** Move the shared clock forward; affects token expiry on the next call. */
+  advance(ms: number): void;
+  close(): Promise<void>;
 }
 
-export interface TestSession {
-  client: Client;
-  server: McpServer;
-  close: () => Promise<void>;
+export interface RigOptions {
+  scopes?: Scope[];
+  roomId?: string;
+  sponsorId?: string;
+  ttlSeconds?: number;
+  /** Raw token override (to test malformed/foreign tokens). */
+  rawToken?: string;
 }
 
-export async function connectSession(options: ConnectOptions): Promise<TestSession> {
-  const client = new HttpRoomClient({ baseUrl: options.roomServerUrl, timeoutMs: 5_000 });
-  const verifier = new HmacTokenVerifier({
-    secret: TEST_SECRET,
-    ...(options.now ? { now: options.now } : {}),
-  });
+export async function createRig(options: RigOptions = {}): Promise<Rig> {
+  let nowMs = Date.parse("2026-12-15T10:00:00.000Z");
+  const now = (): number => nowMs;
+
+  const roomServer = await startFixtureRoomServer({ secret: TEST_SECRET, now });
+  const token =
+    options.rawToken ??
+    mintDevToken({
+      sponsorId: options.sponsorId ?? SPONSOR_A,
+      roomId: options.roomId ?? ROOM_A,
+      scopes: options.scopes ?? ALL_SCOPES,
+      secret: TEST_SECRET,
+      ttlSeconds: options.ttlSeconds ?? 3600,
+      nowMs,
+    });
+
+  const client = new HttpRoomClient({ baseUrl: roomServer.url, timeoutMs: 5000 });
   const server = createKilnServer({
     client,
-    verifier,
-    token: () => options.token ?? null,
+    verifier: new HmacTokenVerifier({ secret: TEST_SECRET, now }),
+    token: () => token,
   });
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const mcpClient = new Client({ name: "kiln-test-client", version: "0.0.0" });
-  await Promise.all([mcpClient.connect(clientTransport), server.connect(serverTransport)]);
+  await server.connect(serverTransport);
+
+  const mcpClient = new Client({ name: "kiln-test-client", version: "0.0.0" }, { capabilities: {} });
+  await mcpClient.connect(clientTransport);
 
   return {
+    roomServer,
     client: mcpClient,
-    server,
+    token,
+    advance: (ms: number) => {
+      nowMs += ms;
+    },
     close: async () => {
       await mcpClient.close();
       await server.close();
+      await roomServer.close();
     },
   };
 }
 
-export function tokenFor(
-  roomId: string,
-  scopes: readonly KilnScope[],
-  options: { sponsorId?: string; ttlSeconds?: number; now?: number } = {},
-): string {
-  return mintDevToken({
-    sponsorId: options.sponsorId ?? "sponsor-ada",
-    roomId,
-    scopes,
-    secret: TEST_SECRET,
-    ttlSeconds: options.ttlSeconds ?? 3600,
-    ...(options.now !== undefined ? { now: options.now } : {}),
-  });
+export interface Envelope {
+  ok: boolean;
+  output?: Record<string, unknown>;
+  error?: {
+    code: string;
+    message: string;
+    retryable: boolean;
+    requiredScope: string | null;
+    conflict: unknown;
+  };
 }
 
-interface AnyToolResult {
-  content?: Array<{ type: string; text?: string }>;
-  isError?: boolean;
-  structuredContent?: unknown;
+export interface ToolCall {
+  isError: boolean;
+  envelope: Envelope;
+  structuredContent?: Record<string, unknown>;
+  text: string;
 }
 
-/** Parses the JSON envelope out of a CallToolResult text block. */
-export function envelopeOf(result: unknown): Record<string, unknown> {
-  const blocks = (result as AnyToolResult).content;
-  const first = blocks?.[0];
-  if (!first || first.type !== "text" || typeof first.text !== "string") {
-    throw new Error(`expected a text content block, got ${JSON.stringify(blocks)}`);
+/** Calls a tool and parses the protocol envelope out of the text content. */
+export async function call(
+  rig: Rig,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<ToolCall> {
+  const result = (await rig.client.callTool({ name, arguments: args })) as {
+    isError?: boolean;
+    content?: Array<{ type: string; text?: string }>;
+    structuredContent?: Record<string, unknown>;
+  };
+  const text = result.content?.find((block) => block.type === "text")?.text ?? "";
+  let envelope: Envelope;
+  try {
+    envelope = JSON.parse(text) as Envelope;
+  } catch {
+    // The SDK answers some refusals itself (unknown tool, schema mismatch) with a
+    // JSON-RPC error rendered as text; treat those as the protocol's `invalid`.
+    const code = /MCP error -32602/.test(text) ? "invalid" : "unparsable";
+    envelope = { ok: false, error: { code, message: text, retryable: false, requiredScope: null, conflict: null } };
   }
-  return JSON.parse(first.text) as Record<string, unknown>;
+  return {
+    isError: result.isError === true,
+    envelope,
+    ...(result.structuredContent ? { structuredContent: result.structuredContent } : {}),
+    text,
+  };
 }
-
-export function errorOf(result: unknown): { code: string; message: string; details?: Record<string, unknown> } {
-  const envelope = envelopeOf(result);
-  if (envelope["ok"] !== false) {
-    throw new Error(`expected an error envelope, got ${JSON.stringify(envelope)}`);
-  }
-  return envelope["error"] as { code: string; message: string; details?: Record<string, unknown> };
-}
-
-export const ALL_READ_SCOPES: readonly KilnScope[] = ["room:read", "review:request", "export:read"];
-export const ALL_SCOPES: readonly KilnScope[] = ["room:read", "room:write", "review:request", "export:read"];

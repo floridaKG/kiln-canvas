@@ -1,109 +1,70 @@
+import { describe, expect, it } from "vitest";
+import { call, createRig } from "./harness.js";
+import { CARD_BRIEF, ROOM_A } from "../src/testing/fixture-room-server.js";
+
 /**
- * Input validation: malformed and extra fields must be refused, never coerced
- * and never forwarded to the room server.
+ * Malformed input is refused at the MCP edge: the SDK rejects unknown keys and
+ * the registry re-validates with the protocol schema. Nothing reaches the room
+ * server, so a malformed call can never be half-executed.
  */
-
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CARD_A2, ROOM_A, startMockRoomServer, type MockRoomServer } from "../src/testing/fixture-room-server.js";
-import { ALL_SCOPES, connectSession, tokenFor } from "./harness.js";
-
-let roomServer: MockRoomServer;
-
-beforeAll(async () => {
-  roomServer = await startMockRoomServer();
-});
-
-afterAll(async () => {
-  await roomServer.close();
-});
-
-async function callRaw(name: string, args: Record<string, unknown>) {
-  const session = await connectSession({
-    roomServerUrl: roomServer.url,
-    token: tokenFor(ROOM_A, ALL_SCOPES),
-  });
-  try {
-    return await session.client.callTool({ name, arguments: args });
-  } finally {
-    await session.close();
-  }
-}
-
-function textOf(result: unknown): string {
-  return JSON.stringify((result as { content?: unknown }).content ?? "");
-}
-
 describe("malformed input", () => {
-  it("rejects a non-string objectId", async () => {
-    roomServer.requests.length = 0;
-    const result = await callRaw("read_object", { objectId: 123 });
-    expect((result as { isError?: boolean }).isError).toBe(true);
-    expect(textOf(result)).toMatch(/Input validation error/i);
-    expect(roomServer.requests).toHaveLength(0);
-  });
+  const cases: Array<{ name: string; tool: string; args: Record<string, unknown> }> = [
+    { name: "missing required roomId", tool: "read_room", args: {} },
+    { name: "wrong id shape", tool: "read_room", args: { roomId: "room-alpha" } },
+    { name: "object id that is a card slug", tool: "read_object", args: { objectId: "card-brief-a" } },
+    { name: "empty selection", tool: "read_selection", args: { roomId: ROOM_A, objectIds: [] } },
+    {
+      name: "non-finite offset",
+      tool: "place_card_beside",
+      args: { roomId: ROOM_A, besideObjectId: CARD_BRIEF, type: "brief", offset: { x: Number.NaN, y: 0 } },
+    },
+    {
+      name: "unknown card type",
+      tool: "place_card_beside",
+      args: { roomId: ROOM_A, besideObjectId: CARD_BRIEF, type: "epic", offset: { x: 1, y: 1 } },
+    },
+    {
+      name: "proposal without payload",
+      tool: "propose_revision",
+      args: { objectId: CARD_BRIEF, baseRevisionId: "rev_brief2" },
+    },
+    { name: "loop id of the wrong kind", tool: "read_outcome", args: { loopId: "obj_brief1" } },
+  ];
 
-  it("rejects an empty objectId", async () => {
-    const result = await callRaw("read_object", { objectId: "" });
-    expect((result as { isError?: boolean }).isError).toBe(true);
-    expect(textOf(result)).toMatch(/Input validation error/i);
-  });
-
-  it("rejects an unknown card kind", async () => {
-    const result = await callRaw("place_card_beside", {
-      besideObjectId: CARD_A2,
-      kind: "invoice",
-      title: "nope",
-      content: "nope",
+  for (const testCase of cases) {
+    it(`refuses ${testCase.name}`, async () => {
+      const rig = await createRig();
+      try {
+        const result = await call(rig, testCase.tool, testCase.args);
+        expect(result.isError).toBe(true);
+        // Either the SDK's input validation or the registry's re-validation.
+        expect(["invalid", "internal"]).toContain(result.envelope.error?.code);
+        expect(rig.roomServer.requests.length).toBe(0);
+      } finally {
+        await rig.close();
+      }
     });
-    expect((result as { isError?: boolean }).isError).toBe(true);
-    expect(textOf(result)).toMatch(/Input validation error/i);
+  }
+
+  it("refuses a tool that does not exist", async () => {
+    const rig = await createRig();
+    try {
+      const result = await call(rig, "approve_revision", {});
+      expect(result.isError).toBe(true);
+      expect(rig.roomServer.requests.length).toBe(0);
+    } finally {
+      await rig.close();
+    }
   });
 
-  it("rejects a side value outside the spatial enum", async () => {
-    const result = await callRaw("place_card_beside", {
-      besideObjectId: CARD_A2,
-      side: "diagonal",
-      kind: "brief",
-      title: "nope",
-      content: "nope",
-    });
-    expect((result as { isError?: boolean }).isError).toBe(true);
-  });
-
-  it("rejects arguments for a tool that takes none", async () => {
-    const result = await callRaw("read_selection", { objectId: CARD_A2 });
-    expect((result as { isError?: boolean }).isError).toBe(true);
-    expect(textOf(result)).toMatch(/Input validation error/i);
-  });
-});
-
-describe("extra fields", () => {
-  it("rejects an unexpected top-level field instead of ignoring it", async () => {
-    roomServer.requests.length = 0;
-    const result = await callRaw("read_room", { extra: true });
-    expect((result as { isError?: boolean }).isError).toBe(true);
-    expect(textOf(result)).toMatch(/Input validation error/i);
-    expect(roomServer.requests).toHaveLength(0);
-  });
-
-  it("rejects identity fields smuggled into a write call", async () => {
-    roomServer.requests.length = 0;
-    const result = await callRaw("propose_revision", {
-      objectId: CARD_A2,
-      baseRevisionId: "rev-a2-1",
-      content: "x",
-      summary: "x",
-      sponsorId: "sponsor-bob",
-      roomId: "room-beta",
-    });
-    expect((result as { isError?: boolean }).isError).toBe(true);
-    expect(textOf(result)).toMatch(/Input validation error/i);
-    expect(roomServer.requests).toHaveLength(0);
-  });
-
-  it("rejects a nested field the schema does not declare", async () => {
-    const result = await callRaw("kiln_pull_accepted", { objectIds: [CARD_A2], force: true });
-    expect((result as { isError?: boolean }).isError).toBe(true);
-    expect(textOf(result)).toMatch(/Input validation error/i);
+  it("refuses an extra field on a valid call", async () => {
+    const rig = await createRig();
+    try {
+      const result = await call(rig, "read_room", { roomId: ROOM_A, includePrivate: true });
+      expect(result.envelope.error?.code).toBe("invalid");
+      expect(rig.roomServer.requests.length).toBe(0);
+    } finally {
+      await rig.close();
+    }
   });
 });

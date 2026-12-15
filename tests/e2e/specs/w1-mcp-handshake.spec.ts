@@ -28,6 +28,27 @@ const INITIALIZE = {
   },
 } as const;
 
+/**
+ * Streamable HTTP may answer a POST either with a plain JSON body or with an
+ * SSE stream (`event: message` + `data: <json>`), depending on the Accept
+ * header. A real client handles both, so this harness must too.
+ */
+async function rpcBody(response: { headers: () => Record<string, string>; text: () => Promise<string> }): Promise<Record<string, unknown>> {
+  const contentType = response.headers()["content-type"] ?? "";
+  const text = await response.text();
+  if (contentType.includes("text/event-stream")) {
+    const frames = text
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice("data:".length).trim())
+      .filter(Boolean);
+    const last = frames.at(-1);
+    if (!last) throw new Error(`no SSE data frame in response: ${text.slice(0, 200)}`);
+    return JSON.parse(last) as Record<string, unknown>;
+  }
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
 test.describe("W1 MCP handshake", () => {
   test.skip(
     !MCP_URL || !MCP_TOKEN,
@@ -54,14 +75,14 @@ test.describe("W1 MCP handshake", () => {
 
     const init = await request.post(MCP_URL as string, { headers, data: INITIALIZE });
     expect(init.ok()).toBeTruthy();
-    const initBody = (await init.json()) as { result?: { serverInfo?: { name?: string } } };
+    const initBody = (await rpcBody(init)) as { result?: { serverInfo?: { name?: string } } };
     expect(initBody.result?.serverInfo?.name).toBe("kiln-mcp-server");
 
     const list = await request.post(MCP_URL as string, {
       headers,
       data: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
     });
-    const listBody = (await list.json()) as { result?: { tools?: Array<{ name: string }> } };
+    const listBody = (await rpcBody(list)) as { result?: { tools?: Array<{ name: string }> } };
     const names = (listBody.result?.tools ?? []).map((tool) => tool.name);
     expect(names).toEqual(
       expect.arrayContaining([
@@ -81,7 +102,7 @@ test.describe("W1 MCP handshake", () => {
       data: { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_room", arguments: {} } },
     });
     expect(call.ok()).toBeTruthy();
-    const callBody = (await call.json()) as {
+    const callBody = (await rpcBody(call)) as {
       result?: { content?: Array<{ type: string; text?: string }>; isError?: boolean };
     };
     expect(callBody.result?.isError).toBeFalsy();

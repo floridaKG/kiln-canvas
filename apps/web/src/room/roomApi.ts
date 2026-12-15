@@ -5,19 +5,54 @@ import {
   CheckRun,
   CheckSuite,
   CherryPickRequest,
+  Decision as DecisionSchema,
+  ErrorEnvelope,
+  ObjectId,
   Proposal as ProposalSchema,
   Revision,
+  RevisionId,
   Trial,
   Variant,
   type AutoresearchLoop,
   type Card,
+  type Decision,
+  type ErrorCode,
   type MergePart,
   type Proposal,
   type PrototypeContent,
-  type RevisionId,
   type RoomId,
   type SharedRevisionPayload,
+  type StaleBaseConflict,
 } from '@kiln/protocol';
+
+/**
+ * A refused call, keeping the envelope the server sent. Without this a 409 is just
+ * a string, and a client cannot tell "the room moved, refetch" from "this request
+ * was never right" — the difference between re-comparing and retrying blind.
+ */
+export class RoomApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: ErrorCode | null,
+    message: string,
+    readonly conflict: StaleBaseConflict | null,
+  ) {
+    super(message);
+    this.name = 'RoomApiError';
+  }
+}
+
+function failureFrom(status: number, body: unknown): RoomApiError {
+  const parsed = ErrorEnvelope.safeParse(body);
+  if (parsed.success) {
+    const envelope = parsed.data;
+    if (envelope.type === 'conflict') {
+      return new RoomApiError(status, envelope.code, envelope.message, envelope);
+    }
+    return new RoomApiError(status, envelope.code, envelope.message, null);
+  }
+  return new RoomApiError(status, null, `HTTP ${status}`, null);
+}
 
 /**
  * The L08 surface: fork, race and synthesize. Every call goes to the room
@@ -40,14 +75,13 @@ export class RoomApi {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await response.text();
-    const parsed: unknown = text.length === 0 ? undefined : JSON.parse(text);
-    if (!response.ok) {
-      const message =
-        typeof parsed === 'object' && parsed !== null && 'message' in parsed
-          ? String((parsed as { message: unknown }).message)
-          : `HTTP ${response.status}`;
-      throw new Error(message);
+    let parsed: unknown;
+    try {
+      parsed = text.length === 0 ? undefined : JSON.parse(text);
+    } catch {
+      parsed = undefined;
     }
+    if (!response.ok) throw failureFrom(response.status, parsed);
     return parsed as T;
   }
 
@@ -159,6 +193,95 @@ export class RoomApi {
       }),
     );
   }
+
+  /**
+   * One card's own chain in `seq` order, with the head named. This is the list a
+   * History view restores from, read from the authority rather than reconstructed
+   * from whatever revisions this tab happens to have seen.
+   */
+  async cardHistory(objectId: string): Promise<CardHistory> {
+    const body = await this.call<unknown>('GET', `/rooms/${this.roomId}/cards/${objectId}/history`);
+    return parseCardHistory(body);
+  }
+
+  /**
+   * Restore by appending: the named revision's payload comes back as a new head.
+   * `baseRevisionId` is the head the human was looking at, so a moved head is
+   * refused with a 409 instead of silently restoring over someone else's work.
+   */
+  async restoreRevision(
+    objectId: string,
+    input: { revisionId: RevisionId; baseRevisionId: RevisionId },
+  ): Promise<RestoreOutcome> {
+    const body = await this.call<unknown>(
+      'POST',
+      `/rooms/${this.roomId}/cards/${objectId}/restore`,
+      input,
+    );
+    return parseRestoreOutcome(body);
+  }
+
+  /**
+   * Records a human decision. Approve/decline answer a proposal and never land a
+   * revision themselves; the server refuses an agent actor before any scope check.
+   */
+  async recordDecision(input: {
+    objectId: string;
+    revisionId: RevisionId;
+    baseRevisionId: RevisionId;
+    kind: 'approve' | 'decline' | 'restore';
+    rationale: string;
+    proposalId?: string;
+  }): Promise<Decision> {
+    return DecisionSchema.parse(await this.call('POST', `/rooms/${this.roomId}/decisions`, input));
+  }
+}
+
+/** One card's chain as the authority holds it, in `seq` order. */
+export interface CardHistory {
+  objectId: string;
+  headRevisionId: RevisionId | null;
+  revisions: Revision[];
+}
+
+/** What a restore answers: the appended head, the decision that allowed it, the card. */
+export interface RestoreOutcome {
+  decision: Decision;
+  revision: Revision;
+  card: Card;
+}
+
+function asRecord(body: unknown, what: string): Record<string, unknown> {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new RoomApiError(200, null, `${what} was not an object`, null);
+  }
+  return body as Record<string, unknown>;
+}
+
+/**
+ * The two L12 response shapes are composed from protocol schemas rather than
+ * re-declared: every field is validated by the same `Revision`/`Card`/`Decision`
+ * parser the rest of the client uses, so a server change breaks here loudly.
+ */
+function parseCardHistory(body: unknown): CardHistory {
+  const record = asRecord(body, 'card history');
+  return {
+    objectId: ObjectId.parse(record['objectId']),
+    headRevisionId:
+      record['headRevisionId'] === null || record['headRevisionId'] === undefined
+        ? null
+        : RevisionId.parse(record['headRevisionId']),
+    revisions: Revision.array().parse(record['revisions']),
+  };
+}
+
+function parseRestoreOutcome(body: unknown): RestoreOutcome {
+  const record = asRecord(body, 'restore');
+  return {
+    decision: DecisionSchema.parse(record['decision']),
+    revision: Revision.parse(record['revision']),
+    card: CardSchema.parse(record['card']),
+  };
 }
 
 /** A card's prototype content at a given revision (falls back to the card itself). */

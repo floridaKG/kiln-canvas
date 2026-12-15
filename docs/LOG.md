@@ -52,3 +52,25 @@ Receipts only. One entry per landed ledger row: row id, lane, commit SHA, the ex
   `approve_revision` does not exist.
 - Upstream request log stayed inside `room_alpha1` for every call.
 - Unit/integration gate: `pnpm test` 6 files / 55 tests PASS; `pnpm typecheck` exit 0.
+
+## L04 receipt — room authority server (`main` `a9d8a07`)
+
+- `pnpm typecheck` → exit 0 · `pnpm test` → 90 protocol + 63 mcp-server + **61 server** tests, exit 0.
+- Live boot: `node apps/server/src/main.ts` → `[kiln] room authority on http://127.0.0.1:8791`;
+  `GET /rooms/room_probe1/history` with `Bearer nope.nope` → **401** `unknown bearer token`.
+- Governance proofs, named in `apps/server/test/`:
+  `refuses approve, decline and restore for an agent holding every scope`,
+  `refuses an agent decision on the socket with 403 even holding every scope`,
+  `rejects an unknown bearer token with 401`, `rejects a token minted for another room with 403`,
+  `refuses an outsider on the upgrade with 401 or 403`,
+  `refuses a decision whose base revision was superseded with 409`,
+  `marks a dependent prototype stale when the brief moves and refuses a stale approval`,
+  `reopens the same database, recreates the schema idempotently`.
+- `ops/hygiene-check.sh` PASS.
+
+## L06b receipt — mountable MCP handler (`main` `2b76c16`)
+
+- `createStreamableHttpHandler({ roomClient, verifier, path })` is exported for the host to mount;
+  `@kiln/mcp-server` now has real `exports`/`types`/`bins` over `dist` and needs no `tsx` loader.
+- `pnpm test` → 7 files / 63 tests PASS (adds `mount.test.ts`); stdio demo session 12/12 SESSION OK.
+- Open seam: `apps/server` does not yet mount it at `/mcp` (tracked as L04b).

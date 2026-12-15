@@ -89,7 +89,7 @@ test.describe("W1 exit gate — promotion stays human", () => {
     const tools = ((body["result"] as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map(
       (tool) => tool.name,
     );
-    expect(tools).toHaveLength(8);
+    expect(tools).toHaveLength(9);
     for (const name of tools) {
       expect(name).not.toMatch(/approve|decline|restore|merge/i);
     }
@@ -161,7 +161,7 @@ test.describe("W1 exit gate — the mounted MCP surface", () => {
     expect(result?.protocolVersion).toBeTruthy();
   });
 
-  test("lists the eight protocol tools", async ({ request }) => {
+  test("lists the nine composed tools", async ({ request }) => {
     await mcpInitialize(request, state.room.agentToken);
     const { body } = await mcpRpc(request, "tools/list", {}, state.room.agentToken);
     const tools = ((body["result"] as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map(
@@ -172,6 +172,7 @@ test.describe("W1 exit gate — the mounted MCP surface", () => {
         "kiln_pull_accepted",
         "place_card_beside",
         "propose_revision",
+        "read_attention",
         "read_object",
         "read_outcome",
         "read_room",

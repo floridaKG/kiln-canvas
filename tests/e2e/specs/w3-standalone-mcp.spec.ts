@@ -122,7 +122,7 @@ test.afterAll(async () => {
 });
 
 test.describe("W3 — standalone MCP server (apps/mcp-server bin)", () => {
-  test("initializes, lists the eight tools and reads the room scoped to the sponsor", async ({ request }) => {
+  test("initializes, lists the nine tools and reads the room scoped to the sponsor", async ({ request }) => {
     const agent = await issueAgentToken(request, seeded.roomId, seeded.token, AGENT_SCOPES, "w3-standalone");
 
     const init = await standaloneRpc(
@@ -146,6 +146,7 @@ test.describe("W3 — standalone MCP server (apps/mcp-server bin)", () => {
         "place_card_beside",
         "propose_revision",
         "read_object",
+        "read_attention",
         "read_outcome",
         "read_room",
         "read_selection",

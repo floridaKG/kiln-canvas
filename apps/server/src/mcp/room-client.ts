@@ -1,4 +1,12 @@
-import { MCP_TOOL_CONTRACTS, ReadRoomInput, ReadRoomOutput, ToolFailure } from '@kiln/mcp-server';
+import {
+  MCP_TOOL_CONTRACTS,
+  ReadAttentionInput,
+  ReadAttentionOutput,
+  ReadRoomInput,
+  ReadRoomOutput,
+  ToolFailure,
+  type McpToolName,
+} from '@kiln/mcp-server';
 import {
   CardType,
   PlaceCardBesideOutput,
@@ -11,7 +19,6 @@ import {
   type ActorIdentity,
   type Card,
   type CardContent,
-  type McpToolName,
   type ObjectId,
   type ScopedToken,
 } from '@kiln/protocol';
@@ -146,6 +153,21 @@ export function createRoomToolClient(deps: RoomToolClientDeps): RoomToolClient {
             seq: lastChange.get(card.id) ?? 0,
           })),
           sponsors: snapshot.sponsors,
+        });
+      }
+      case 'read_attention': {
+        ReadAttentionInput.parse(input);
+        const report = authority.attention(session, roomId);
+        const lastChange = repository.lastEventSeqByObject(roomId);
+        // The sponsor-scoped report the REST surface serves, with the sequence of
+        // the last change to each entry's object and the room head at query time.
+        return ReadAttentionOutput.parse({
+          ...report,
+          seq: authority.currentSeq(roomId),
+          entries: report.entries.map((entry) => ({
+            seq: lastChange.get(entry.objectId) ?? 0,
+            entry,
+          })),
         });
       }
       case 'read_object': {

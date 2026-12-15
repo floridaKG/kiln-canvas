@@ -14,6 +14,8 @@
 
 import { z } from "zod";
 import {
+  AttentionEntry,
+  AttentionReport,
   Card,
   CardType,
   MCP_TOOL_CONTRACTS as PROTOCOL_TOOL_CONTRACTS,
@@ -117,8 +119,31 @@ const FullReadRoom = z.strictObject({
 export const ReadRoomOutput = z.discriminatedUnion("mode", [CompactReadRoom, FullReadRoom]);
 export type ReadRoomOutput = z.infer<typeof ReadRoomOutput>;
 
+/**
+ * `read_attention`: the sponsor-scoped attention query the REST surface already
+ * serves, as a tool. Each entry names the object, the exact revision it is about
+ * and the reason, with the room sequence of the last change to that object, so an
+ * agent learns "your proposal went stale" without re-reading the room.
+ */
+export const ReadAttentionInput = z.strictObject({ roomId: RoomId });
+export type ReadAttentionInput = z.infer<typeof ReadAttentionInput>;
+
+export const ReadAttentionEntry = z.strictObject({
+  /** Room sequence of the last change to `entry.objectId`. */
+  seq: RoomSeq,
+  entry: AttentionEntry,
+});
+export type ReadAttentionEntry = z.infer<typeof ReadAttentionEntry>;
+
+export const ReadAttentionOutput = AttentionReport.extend({
+  /** The room's head sequence at the moment of the query. */
+  seq: RoomSeq,
+  entries: z.array(ReadAttentionEntry),
+});
+export type ReadAttentionOutput = z.infer<typeof ReadAttentionOutput>;
+
 /** Every tool this server exposes: the protocol's set plus this lane's reads. */
-export const MCP_TOOL_NAMES = [...PROTOCOL_TOOL_NAMES] as const;
+export const MCP_TOOL_NAMES = [...PROTOCOL_TOOL_NAMES, "read_attention"] as const;
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
 
 type ToolContract = {
@@ -139,6 +164,11 @@ export const MCP_TOOL_CONTRACTS = {
     output: ReadRoomOutput,
     result: mcpResult(ReadRoomOutput),
   },
+  read_attention: {
+    input: ReadAttentionInput,
+    output: ReadAttentionOutput,
+    result: mcpResult(ReadAttentionOutput),
+  },
 } satisfies Record<McpToolName, ToolContract>;
 
 /**
@@ -149,6 +179,7 @@ export const TOOL_ACTIONS: Readonly<Record<McpToolName, CapabilityAction>> = {
   read_room: "room.read",
   read_object: "object.read",
   read_selection: "object.read",
+  read_attention: "room.read",
   place_card_beside: "object.write",
   propose_revision: "revision.propose",
   request_review: "review.request",

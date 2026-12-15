@@ -18,6 +18,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  AttentionEntry,
   Card,
   PinComment,
   Proposal,
@@ -33,7 +34,7 @@ import {
   SponsorId,
   type ActorIdentity,
 } from "@kiln/protocol";
-import { MCP_TOOL_CONTRACTS, ReadRoomOutput } from "../protocol/contract.js";
+import { MCP_TOOL_CONTRACTS, ReadAttentionOutput, ReadRoomOutput } from "../protocol/contract.js";
 import { HmacTokenVerifier } from "../auth/token.js";
 
 const NOW = "2026-12-15T10:00:00.000Z";
@@ -53,6 +54,7 @@ export const REV_BRIEF_2 = "rev_brief2";
 export const REV_PROTO_1 = "rev_proto1";
 export const REV_TASKS_1 = "rev_tasks1";
 export const REVIEW_SEED = "rvw_seed1";
+export const PROPOSAL_SEED = "prp_seed1";
 export const LOOP_SEED = "lop_seed1";
 export const AGENT_SESSION = "ags_mallory01";
 
@@ -260,6 +262,26 @@ const reviews: ReviewRequest[] = [
   }),
 ];
 
+/**
+ * An open proposal from the sponsor's agent on the brief the sponsor owns: the
+ * "your proposal is waiting for a human decision" attention entry. Seeded, not
+ * created by a tool call, so a read never depends on a write in the same rig.
+ */
+const proposals: Proposal[] = [
+  Proposal.parse({
+    id: PROPOSAL_SEED,
+    roomId: ROOM_A,
+    objectId: CARD_BRIEF,
+    baseRevisionId: REV_BRIEF_2,
+    payload: briefContent("Ship the canvas", "Bolder, and one column."),
+    author: agentMallory,
+    origin: { kind: "direct" },
+    status: "open",
+    createdAt: NOW,
+    updatedAt: NOW,
+  }),
+];
+
 const loop = {
   id: LOOP_SEED,
   roomId: ROOM_A,
@@ -323,6 +345,55 @@ const roomEvents: { roomId: string; seq: number; objectId: string }[] = [
 
 /** Room A's head sequence: everything changed after this is nothing. */
 export const ROOM_A_HEAD_SEQ = 8;
+
+/** The highest sequence that touched each object in a room. */
+function lastChangeIn(roomId: string): Map<string, number> {
+  const byObject = new Map<string, number>();
+  for (const event of roomEvents) {
+    if (event.roomId !== roomId) continue;
+    byObject.set(event.objectId, Math.max(byObject.get(event.objectId) ?? 0, event.seq));
+  }
+  return byObject;
+}
+
+/**
+ * The sponsor-scoped attention entries this fixture serves, mirroring the
+ * authority's query: reviews naming the sponsor as reviewer, and open proposals
+ * on cards the sponsor owns. Ordered as the authority orders them.
+ */
+function attentionEntries(roomId: string, sponsorId: string): AttentionEntry[] {
+  const owned = new Set(cards.filter((card) => card.roomId === roomId && card.ownerSponsorId === sponsorId).map((card) => card.id));
+  const entries: AttentionEntry[] = [];
+
+  for (const proposal of proposals) {
+    if (proposal.roomId !== roomId || proposal.status !== "open" || !owned.has(proposal.objectId)) continue;
+    entries.push({
+      kind: "proposal-awaiting-human-decision",
+      objectId: proposal.objectId,
+      revisionId: proposal.baseRevisionId,
+      proposalId: proposal.id,
+      origin: proposal.origin,
+      author: proposal.author,
+      createdAt: proposal.createdAt,
+    });
+  }
+
+  for (const review of reviews) {
+    if (review.roomId !== roomId || review.reviewerSponsorId !== sponsorId) continue;
+    if (review.verdict !== "pending" && review.verdict !== "changes_suggested") continue;
+    entries.push({
+      kind: "review-awaiting-verdict",
+      objectId: review.objectId,
+      revisionId: review.revisionId,
+      reviewId: review.id,
+      verdict: review.verdict,
+      requestedBy: review.requestedBy,
+      createdAt: review.createdAt,
+    });
+  }
+
+  return entries;
+}
 
 export interface RecordedRequest {
   readonly method: string;
@@ -446,10 +517,7 @@ export async function startFixtureRoomServer(options: FixtureOptions): Promise<F
             const since = input["since"] as number | undefined;
             const events = roomEvents.filter((event) => event.roomId === roomId);
             const roomSeq = events.reduce((head, event) => Math.max(head, event.seq), 0);
-            const lastChange = new Map<string, number>();
-            for (const event of events) {
-              lastChange.set(event.objectId, Math.max(lastChange.get(event.objectId) ?? 0, event.seq));
-            }
+            const lastChange = lastChangeIn(roomId);
             const changed =
               since === undefined
                 ? roomCards
@@ -474,14 +542,9 @@ export async function startFixtureRoomServer(options: FixtureOptions): Promise<F
               const own = revisions.filter((revision) => revision.objectId === objectId);
               return own.at(-1)?.revisionId ?? null;
             };
+            const mine = attentionEntries(roomId, token.sponsorId);
             const attentionCount = (objectId: string): number =>
-              reviews.filter(
-                (review) =>
-                  review.roomId === roomId &&
-                  review.objectId === objectId &&
-                  review.reviewerSponsorId === token.sponsorId &&
-                  (review.verdict === "pending" || review.verdict === "changes_suggested"),
-              ).length;
+              mine.filter((entry) => entry.objectId === objectId).length;
 
             reply(
               200,
@@ -499,6 +562,26 @@ export async function startFixtureRoomServer(options: FixtureOptions): Promise<F
                   seq: lastChange.get(card.id) ?? 0,
                 })),
                 sponsors: roomSponsors,
+              }),
+            );
+            return;
+          }
+          case "read_attention": {
+            const lastChange = lastChangeIn(roomId);
+            const head = roomEvents
+              .filter((event) => event.roomId === roomId)
+              .reduce((max, event) => Math.max(max, event.seq), 0);
+            reply(
+              200,
+              ReadAttentionOutput.parse({
+                roomId,
+                sponsorId: token.sponsorId,
+                actor,
+                seq: head,
+                entries: attentionEntries(roomId, token.sponsorId).map((entry) => ({
+                  seq: lastChange.get(entry.objectId) ?? 0,
+                  entry,
+                })),
               }),
             );
             return;

@@ -69,6 +69,9 @@ export type MergeRequestId = z.infer<typeof MergeRequestId>;
 export const ReviewId = prefixedId<'ReviewId'>('rvw');
 export type ReviewId = z.infer<typeof ReviewId>;
 
+export const RebaseId = prefixedId<'RebaseId'>('reb');
+export type RebaseId = z.infer<typeof RebaseId>;
+
 export const TokenId = prefixedId<'TokenId'>('tok');
 export type TokenId = z.infer<typeof TokenId>;
 

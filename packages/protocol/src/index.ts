@@ -2,6 +2,7 @@ export * from './ids.js';
 export * from './primitives.js';
 export * from './scopes.js';
 export * from './identity.js';
+export * from './merge3.js';
 export * from './permissions.js';
 export * from './rooms.js';
 export * from './checks.js';

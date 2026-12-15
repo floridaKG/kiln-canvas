@@ -22,9 +22,11 @@ import {
   ProposalDraft,
   ProposalId,
   PrototypeSource,
+  Proposal,
   ProposalOrigin,
   ReviewFinding,
   Revision,
+  RevisionDiff,
   ReviewRequest,
   Room,
   RoomMembership,
@@ -276,6 +278,22 @@ export const RecordDecisionBody = z.strictObject({
   proposalId: ProposalId.optional(),
 });
 export type RecordDecisionBody = z.infer<typeof RecordDecisionBody>;
+
+/**
+ * A re-base answers with the proposal as it now stands plus the run that measured it.
+ * A prototype has a check bar to re-run; a brief or a tasks card has nothing to
+ * measure, so `run` is null rather than an invented empty result.
+ */
+export const RebaseResponse = z.strictObject({
+  status: z.literal('rebased'),
+  proposal: Proposal,
+  previousBaseRevisionId: RevisionId,
+  baseRevisionId: RevisionId,
+  headRevisionId: RevisionId,
+  diff: RevisionDiff,
+  run: CheckRun.nullable(),
+});
+export type RebaseResponse = z.infer<typeof RebaseResponse>;
 
 export const CreateMergeBody = z.strictObject({
   sourceBranchId: BranchId.nullable().optional(),

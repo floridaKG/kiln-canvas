@@ -2,6 +2,9 @@ import {
   AgentSession,
   AgentSessionId,
   AttentionEntry,
+  CheckResult,
+  CheckRun,
+  CheckSuite,
   AttentionReport,
   ATTENTION_ENTRY_ORDER,
   Branch,
@@ -22,7 +25,9 @@ import {
   Sponsor,
   diffCardContent,
   evaluateStaleness,
+  type RebaseConflict,
   validateRevisionChain,
+  mergeCardContent,
   scopesForRole,
   type AttentionEntryKind,
   type CapabilityAction,
@@ -40,7 +45,7 @@ import {
   type RoomId,
   type RoomSeq,
   type Scope,
-  type SharedRevisionPayload,
+  SharedRevisionPayload,
   type SponsorId,
 } from '@kiln/protocol';
 import {
@@ -51,6 +56,7 @@ import {
   requireRoleAllows,
   type Session,
 } from './auth.ts';
+import { staticCheckEvaluator } from './checks/evaluator.ts';
 import { afterSeconds, now } from './clock.ts';
 import { conflict, forbidden, invalid, notFound, staleBaseConflict, unauthorized } from './errors.ts';
 import { inviteSponsorIdentity, newInviteCode } from './invites.ts';
@@ -64,6 +70,9 @@ import {
   newObjectId,
   newProposalId,
   newReviewId,
+  newRunId,
+  newSuiteId,
+  newRebaseId,
   newRevisionId,
   newRoomId,
   newSponsorId,
@@ -87,6 +96,7 @@ import {
   JoinedInviteResponse,
   RestoreResponse,
   RoomProviderResponse,
+  RebaseResponse,
   RevokedAgentResponse,
   type AddMemberBody,
   type AddedMemberResponse,
@@ -115,7 +125,7 @@ import {
   type UpdateCardBody,
 } from './schemas.ts';
 import type { CardPlacement, Repository } from './store/repository.ts';
-import { assembleCard, type StoredToken } from './store/rows.ts';
+import { assembleCard, type StoredProposalRebase, type StoredToken } from './store/rows.ts';
 
 const TOKEN_TTL_SECONDS = 12 * 60 * 60;
 
@@ -396,6 +406,53 @@ export class Authority {
   }
 
   /**
+   * A proposal's payload is a draft, so it can be re-based in place. The re-base log is
+   * append-only, so the draft as it stood at the boundary is the proposal row with every
+   * later re-base undone: the newest re-base at or before the boundary names the payload
+   * and base of that moment, and a proposal with none is still its original self.
+   */
+  private replayProposals(roomId: RoomId, seq: number, at: IsoDateTime): readonly Proposal[] {
+    // Each re-base records both sides, so the draft at any boundary is either the last
+    // re-base applied by then (its result) or, before the first one, that re-base's own
+    // input. A re-base stamped with its broadcast sequence is placed exactly; one that
+    // was never stamped falls back to its timestamp rather than vanishing.
+    const chain = new Map<ProposalId, StoredProposalRebase[]>();
+    for (const rebase of this.repository.proposalRebases(roomId)) {
+      const applied =
+        rebase.seq !== null ? rebase.seq <= seq : Date.parse(rebase.createdAt) <= Date.parse(at);
+      const rows = chain.get(rebase.proposalId) ?? [];
+      rows.push({ ...rebase, seq: applied ? rebase.seq : null });
+      chain.set(rebase.proposalId, rows);
+    }
+    return this.repository
+      .proposals(roomId)
+      .filter((proposal) => Date.parse(proposal.createdAt) <= Date.parse(at))
+      .map((proposal) => {
+        const rebases = chain.get(proposal.id) ?? [];
+        const applied = rebases.filter((rebase) => rebase.seq !== null);
+        const last = applied[applied.length - 1];
+        if (last !== undefined) {
+          return Proposal.parse({
+            ...proposal,
+            baseRevisionId: last.toBaseRevisionId,
+            payload: last.payload,
+            updatedAt: last.createdAt,
+          });
+        }
+        const first = rebases[0];
+        if (first !== undefined) {
+          return Proposal.parse({
+            ...proposal,
+            baseRevisionId: first.fromBaseRevisionId,
+            payload: first.fromPayload,
+            updatedAt: proposal.createdAt,
+          });
+        }
+        return proposal;
+      });
+  }
+
+  /**
    * The owner's panel: every agent session in the room, what it may do and whether it
    * is still live. Scopes are the union of the live tokens, because a refresh can leave
    * a session holding more than one.
@@ -526,6 +583,161 @@ export class Authority {
     });
   }
 
+  // --- proposal re-base -----------------------------------------------------
+
+  /**
+   * A stale proposal is not a dead end: its author (or the card's owner) re-bases it
+   * onto the current head in one call.
+   *
+   * The content is a three-way merge of the revision the draft was made on, the draft
+   * and the head. A genuine conflict answers the sections both sides moved and writes
+   * nothing at all: no revision, no accepted proposal, no re-base row. A successful
+   * re-base keeps the proposal's id and author, moves its base to the head, re-runs the
+   * card's pinned checks against the merged source and appends the re-base to the log,
+   * so replay can still reconstruct what the draft was before.
+   */
+  rebaseProposal(
+    session: Session,
+    roomId: RoomId,
+    proposalId: ProposalId,
+  ): RebaseResponse | RebaseConflict {
+    const room = this.requireRoom(roomId);
+    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    const proposal = this.repository.proposal(proposalId);
+    if (proposal === null || proposal.roomId !== roomId) {
+      throw notFound(`proposal ${proposalId} is not in room ${roomId}`);
+    }
+    const card = this.requireCard(roomId, proposal.objectId);
+    const sponsorId = session.actor.sponsorId;
+    if (sponsorId !== proposal.author.sponsorId && sponsorId !== card.ownerSponsorId) {
+      throw forbidden(
+        `only the proposal's author ${proposal.author.sponsorId} or the card's owner ${card.ownerSponsorId} can re-base ${proposalId}`,
+      );
+    }
+    if (proposal.status !== 'open') {
+      throw conflict(`proposal ${proposalId} is already ${proposal.status}`);
+    }
+    const head = this.repository.headRevision(proposal.objectId);
+    if (head === null) throw invalid(`card ${proposal.objectId} has no revisions`);
+    if (proposal.baseRevisionId === head.revisionId) {
+      throw conflict(
+        `proposal ${proposalId} is already based on the head revision ${head.revisionId}; there is nothing to re-base`,
+      );
+    }
+    const base = this.repository.revision(proposal.baseRevisionId);
+    if (base === null || base.objectId !== proposal.objectId) {
+      throw invalid(
+        `proposal ${proposalId} names base revision ${proposal.baseRevisionId}, which is not a revision of ${proposal.objectId}`,
+      );
+    }
+    const merged = mergeCardContent({
+      objectId: proposal.objectId,
+      baseRevisionId: base.revisionId,
+      headRevisionId: head.revisionId,
+      base: base.payload,
+      proposal: proposal.payload,
+      head: head.payload,
+    });
+    if ('conflict' in merged) return merged.conflict;
+
+    const payload = SharedRevisionPayload.parse(merged.merged);
+    const rebasedAt = now();
+    // A re-base is recorded with the run that measured it; a card with no check bar
+    // (a brief or a tasks card) has nothing to run, so it records the re-base alone.
+    const run = this.runRebaseChecks(roomId, card, head, payload, rebasedAt);
+    const rebaseId = newRebaseId();
+    const updated = this.repository.transaction(() => {
+      this.repository.insertProposalRebase({
+        id: rebaseId,
+        roomId,
+        proposalId,
+        objectId: proposal.objectId,
+        fromBaseRevisionId: base.revisionId,
+        fromPayload: proposal.payload,
+        toBaseRevisionId: head.revisionId,
+        payload,
+        runId: run === null ? null : run.id,
+        seq: null,
+        createdAt: rebasedAt,
+      });
+      return this.repository.updateProposalRebase(
+        proposalId,
+        head.revisionId,
+        payload,
+        rebasedAt,
+      );
+    });
+    // The broadcast assigns the sequence, and the re-base is stamped with it, so replay
+    // is exact about which side of a boundary the draft's rewrite falls on.
+    const publishedSeq = this.publishSnapshot(roomId);
+    this.repository.markProposalRebaseSeq(rebaseId, publishedSeq);
+    return RebaseResponse.parse({
+      status: 'rebased',
+      proposal: updated,
+      previousBaseRevisionId: base.revisionId,
+      baseRevisionId: head.revisionId,
+      headRevisionId: head.revisionId,
+      diff: diffCardContent(head.payload, payload),
+      run,
+    });
+  }
+
+  /**
+   * The checks a re-base re-runs: the card's pinned suite when a loop exists, else one
+   * built from the card's current check bar. Only a prototype has a check bar, so a
+   * brief or a tasks re-base has nothing to measure and records no run. The run names
+   * the head revision it was measured against, because the merged source is a draft and
+   * not a revision of the card.
+   */
+  private runRebaseChecks(
+    roomId: RoomId,
+    card: Card,
+    head: Revision,
+    payload: SharedRevisionPayload,
+    at: IsoDateTime,
+  ): CheckRun | null {
+    if (payload.type !== 'prototype') return null;
+    const suite =
+      this.repository.latestSuiteForObject(card.id) ??
+      (() => {
+        const created = CheckSuite.parse({
+          id: newSuiteId(),
+          roomId,
+          objectId: card.id,
+          name: `${payload.title} check bar`,
+          checks: payload.checkBar,
+          createdAt: at,
+        });
+        this.repository.insertCheckSuite(created);
+        return created;
+      })();
+    const startedAtMs = performance.now();
+    const outcomes = staticCheckEvaluator.evaluate(payload.source, suite.checks);
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAtMs));
+    const results: CheckResult[] = outcomes.map((outcome) => ({
+      checkId: outcome.checkId,
+      status: outcome.status,
+      exitCode: outcome.status === 'passed' ? 0 : outcome.status === 'failed' ? 1 : null,
+      detail: outcome.detail.slice(0, 1000),
+      durationMs,
+    }));
+    const failed = outcomes.filter((outcome) => outcome.status === 'failed').length;
+    const run = CheckRun.parse({
+      id: newRunId(),
+      suiteId: suite.id,
+      roomId,
+      objectId: card.id,
+      revisionId: head.revisionId,
+      status: failed === 0 ? 'passed' : 'failed',
+      results,
+      startedAt: at,
+      finishedAt: at,
+    });
+    this.repository.insertCheckRun(run);
+    this.hub.publish(roomId, (seq) => ({ type: 'server.checkRunRecorded', seq, run }));
+    return run;
+  }
+
   // --- replay ---------------------------------------------------------------
 
   /**
@@ -605,7 +817,7 @@ export class Authority {
       sponsors: memberships,
       cards,
       revisions,
-      proposals: this.repository.proposals(roomId).filter((row) => createdBy(row.createdAt)),
+      proposals: this.replayProposals(roomId, seq, at),
       comments: this.repository.comments(roomId).filter((row) => createdBy(row.createdAt)),
       edges,
       stale: evaluateStaleness(
@@ -1188,6 +1400,27 @@ export class Authority {
       });
     }
 
+    // A proposal the room moved under: it appears in its author's inbox with both
+    // revisions and a reason, because the author is the one who can re-base it. The
+    // reason names the act, and the MCP tool passes it through unchanged.
+    for (const proposal of this.repository.proposals(roomId)) {
+      if (proposal.status !== 'open' || proposal.author.sponsorId !== sponsorId) continue;
+      const head = heads.get(proposal.objectId);
+      if (head === undefined || head === proposal.baseRevisionId) continue;
+      entries.push({
+        kind: 'stale-proposal',
+        objectId: proposal.objectId,
+        revisionId: proposal.baseRevisionId,
+        proposalId: proposal.id,
+        baseRevisionId: proposal.baseRevisionId,
+        headRevisionId: head,
+        author: proposal.author,
+        origin: proposal.origin,
+        reason: `the card moved past the revision this proposal was drafted on: it was based on ${proposal.baseRevisionId} and the head is now ${head}, so it cannot be decided until it is re-based`,
+        detectedAt: now(),
+      });
+    }
+
     for (const proposal of this.repository.proposals(roomId)) {
       if (proposal.status !== 'open' || !owned.has(proposal.objectId)) continue;
       entries.push({
@@ -1530,8 +1763,8 @@ export class Authority {
    * published as a fresh authoritative snapshot, so a client is never left with a
    * stale view of state it cannot otherwise observe.
    */
-  publishSnapshot(roomId: RoomId): void {
-    this.hub.publish(roomId, (seq) => ({
+  publishSnapshot(roomId: RoomId): RoomSeq {
+    return this.hub.publish(roomId, (seq) => ({
       type: 'server.snapshot',
       seq,
       snapshot: this.buildSnapshot(this.requireRoom(roomId)),
@@ -1810,6 +2043,8 @@ function attentionKey(entry: AttentionEntry): string {
       return `${entry.createdAt}|${entry.reviewId}`;
     case 'stale-card':
       return `${entry.detectedAt}|${entry.objectId}`;
+    case 'stale-proposal':
+      return `${entry.detectedAt}|${entry.proposalId}`;
     case 'proposal-awaiting-human-decision':
       return `${entry.createdAt}|${entry.proposalId}`;
   }

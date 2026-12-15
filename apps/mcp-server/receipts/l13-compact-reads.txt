@@ -1,0 +1,57 @@
+L13 / B12 — compact `read_room` receipt
+=======================================
+
+Run: `cd tests/e2e && pnpm exec playwright test specs/w3-compact-reads.spec.ts`
+Stack: real `apps/server` authority on :8890 (SQLite), mounted MCP handler at `/mcp`,
+real agent token minted by the authority. No fixture store, no stubbed client.
+
+Room: 8 brief cards, each with a 40-line `bodyMarkdown` (the realistic bulk of a
+card), one revision each.
+
+Byte counts of the tool result the agent receives (UTF-8, whole MCP envelope):
+
+  read_room (default, compact)   2 147 bytes
+  read_room { full: true }      39 916 bytes
+  ratio                             0.054   (18.6x smaller)
+
+The compact answer is one row per card — `{ id, type, title, headRevisionId,
+stale, myAttentionCount, seq }` — plus `roomId`, the room head `seq` and the
+sponsor list. It contains no card body, no revision payload and no comment: the
+spec asserts the seeded body text is absent from the response.
+
+Delta reads: `read_room { since: <seq> }` returned exactly the one card created
+after that sequence on the real authority (`room_events` written by
+`RoomHub.publish`), and `since: <head>` returned an empty card list.
+
+Also proven in the same run: a room id supplied in the arguments never widens the
+read (refused `unauthorized`, and the other room's id does not appear in the
+response text).
+
+Full suite at this commit: 46 Playwright specs passed, 411 unit tests passed.
+
+L13 / B3 — `read_attention` receipt
+===================================
+
+Run: `cd tests/e2e && pnpm exec playwright test specs/w3-read-attention.spec.ts`
+Stack: real authority on :8890, mounted MCP handler at `/mcp`, real tokens.
+
+- An agent proposes a revision on the owner's brief; the owner's agent then reads
+  `read_attention` and gets exactly one entry:
+  `{ seq: 8, entry: { kind: "proposal-awaiting-human-decision", objectId, revisionId
+  (the exact base the proposal pins), proposalId, origin, author, createdAt } }`.
+  Before the proposal the same call returned an empty list, so the entry is the
+  change and not a standing record.
+- A sponsor with nothing pending (fresh room) gets `entries: []` and the room's
+  head sequence, not an error.
+- Naming another room is refused `unauthorized` at the edge and the other room's id
+  never appears in the response; the caller's own room still answers.
+- The tool and `GET /rooms/:id/attention` return the same sponsor, the same entry
+  kinds, for the same sponsor token.
+
+Known gap (not in this lane's boundary): the standalone deployment
+(`apps/mcp-server`'s `kiln-mcp-http` bin -> `HttpRoomClient` -> REST
+`/api/rooms/:id/mcp/tools/:tool`) answers 404 for `read_attention`, because
+`apps/server/src/http/routes.ts` validates the tool name against the protocol's
+`MCP_TOOL_NAMES` rather than the composed list from `@kiln/mcp-server`. Measured
+against a live authority: `read_room` -> 200 compact, `read_attention` -> 404
+`unknown MCP tool "read_attention"`. The mounted `/mcp` surface is unaffected.

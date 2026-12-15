@@ -2,12 +2,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
-  MCP_TOOL_NAMES,
   McpError,
   type Card,
   type ReadObjectOutput,
   type Revision,
 } from '@kiln/protocol';
+import { MCP_TOOL_NAMES } from '@kiln/mcp-server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { IssuedTokenResponse } from '../src/schemas.ts';
 import {
@@ -150,7 +150,7 @@ async function issueToken(scopes: readonly string[]): Promise<string> {
 }
 
 describe('mounted MCP transport at /mcp', () => {
-  it('answers initialize and tools/list with the eight protocol tool names (L04b)', async () => {
+  it('answers initialize and tools/list with the composed tool names (L04b)', async () => {
     // The mounted verifier is the room server's own store, not the HMAC dev
     // verifier: this token is an opaque secret the server minted, and it
     // authenticates every call in this file.

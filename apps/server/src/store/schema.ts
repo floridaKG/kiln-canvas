@@ -238,6 +238,21 @@ CREATE TABLE IF NOT EXISTS trials (
   measured_at   TEXT NOT NULL
 ) STRICT;
 
+/*
+ * One row per broadcast event, with the object it was about. read_room with a
+ * since sequence needs the mapping from room sequence to card, and the sequence
+ * itself is assigned by the hub, so the index is written where the sequence is:
+ * in RoomHub.publish. An event with no single object stores NULL and makes no
+ * card look changed.
+ */
+CREATE TABLE IF NOT EXISTS room_events (
+  room_id    TEXT NOT NULL REFERENCES rooms(id),
+  seq        INTEGER NOT NULL,
+  object_id  TEXT,
+  type       TEXT NOT NULL,
+  PRIMARY KEY (room_id, seq)
+) STRICT;
+
 CREATE INDEX IF NOT EXISTS branches_by_room ON branches(room_id);
 CREATE INDEX IF NOT EXISTS check_suites_by_room ON check_suites(room_id);
 CREATE INDEX IF NOT EXISTS check_runs_by_room ON check_runs(room_id);

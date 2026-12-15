@@ -31,8 +31,19 @@ import { ConnectAgentModal } from './ui/ConnectAgentModal';
 import { InviteModal, type InviteOutcome } from './ui/InviteModal';
 import { JoinGate } from './ui/JoinGate';
 import { HistoryModal } from './ui/HistoryModal';
+import { CompareModal } from './ui/CompareModal';
 import { promotionGate, canContribute, canInvite, staleConflictOf } from './canvas/promotion';
-import type { CardHistory } from './room/roomApi';
+import {
+  boardCompareBlocker,
+  boardComparePair,
+  decideWithRecompare,
+  historyComparePair,
+  revisionsOf,
+  type ComparePair,
+} from './canvas/compare';
+import type { CardHistory, CompareQuery } from './room/roomApi';
+import type { CompareResult, StaleBaseConflict } from '@kiln/protocol';
+import type { StaleSides } from './canvas/promotion';
 import { useMountEffect } from './lib/useMountEffect';
 import { cn } from './lib/cn';
 
@@ -197,6 +208,17 @@ export default function App() {
     staleNotice: string | null;
     busy: boolean;
   }>({ open: false, cardId: null, history: null, loading: false, error: null, staleNotice: null, busy: false });
+  // The Compare panel's state. `query` is what re-reads the comparison after a 409,
+  // so a refetch asks the same question rather than guessing at the pair again.
+  const [comparePanel, setComparePanel] = useState<{
+    open: boolean;
+    query: CompareQuery | null;
+    result: CompareResult | null;
+    loading: boolean;
+    error: string | null;
+    stale: { conflict: StaleBaseConflict; sides: StaleSides } | null;
+    busy: boolean;
+  }>({ open: false, query: null, result: null, loading: false, error: null, stale: null, busy: false });
 
   const data = snapshot.data;
   const selectedCard = data.cards.find((card) => card.id === selectedId) ?? null;
@@ -536,6 +558,93 @@ export default function App() {
       ? null
       : (data.cards.find((card) => card.id === historyPanel.cardId) ?? null);
 
+  /** Reads one comparison from the authority; the modal renders only what came back. */
+  const loadCompare = async (query: CompareQuery) => {
+    if (api === null) return;
+    setComparePanel((state) => ({ ...state, open: true, query, loading: true, error: null, stale: null }));
+    try {
+      const result = await api.compare(query);
+      setComparePanel((state) => ({ ...state, result, loading: false }));
+    } catch (error) {
+      setComparePanel((state) => ({
+        ...state,
+        loading: false,
+        error: error instanceof Error ? error.message : 'could not read the comparison',
+      }));
+    }
+  };
+
+  /** Compare from the board: the card's newest revision against the one before it. */
+  const openBoardCompare = (cardId: string) => {
+    const pair: ComparePair | null = boardComparePair(revisionsOf(data.revisions, cardId));
+    if (pair === null) return;
+    void loadCompare({
+      objectId: cardId,
+      leftRevisionId: pair.left.revisionId,
+      rightRevisionId: pair.right.revisionId,
+    });
+  };
+
+  /** Compare from an open proposal: the proposal against the revision it was drafted on. */
+  const openProposalCompare = (proposalId: string) => {
+    void loadCompare({ proposalId });
+  };
+
+  /** Compare from History: the chosen row on the left, the server-named head on the right. */
+  const openHistoryCompare = (revision: (typeof data.revisions)[number]) => {
+    if (historyPanel.history === null) return;
+    const pair = historyComparePair(historyPanel.history, revision);
+    if (pair === null) return;
+    void loadCompare({
+      objectId: pair.right.objectId,
+      leftRevisionId: pair.left.revisionId,
+      rightRevisionId: pair.right.revisionId,
+    });
+  };
+
+  /**
+   * Accept/Decline, recorded by the authority. A 409 is not retried: the modal shows
+   * which revision superseded the one reviewed and re-reads the comparison, so the
+   * human decides against what is actually current.
+   */
+  const runDecide = async (kind: 'approve' | 'decline', rationale: string) => {
+    const current = comparePanel.result;
+    const query = comparePanel.query;
+    if (api === null || current === null || query === null) return;
+    setComparePanel((state) => ({ ...state, busy: true, error: null, stale: null }));
+    try {
+      const outcome = await decideWithRecompare({
+        result: current,
+        kind,
+        rationale,
+        record: async (request) => {
+          await api.recordDecision(request);
+        },
+        reload: () => api.compare(query),
+      });
+      if (outcome.kind === 'decided') {
+        setComparePanel((state) => ({ ...state, busy: false, result: outcome.result }));
+        return;
+      }
+      setComparePanel((state) => ({
+        ...state,
+        busy: false,
+        result: outcome.result,
+        stale: { conflict: outcome.conflict, sides: outcome.sides },
+      }));
+    } catch (error) {
+      setComparePanel((state) => ({
+        ...state,
+        busy: false,
+        error: error instanceof Error ? error.message : 'the decision was refused',
+      }));
+    }
+  };
+
+  const selectedRevisions =
+    selectedId === null ? [] : revisionsOf(data.revisions, selectedId);
+  const compareBlocker = boardCompareBlocker(selectedRevisions);
+
   // An invite link opens here and nowhere else: this browser holds no identity yet,
   // so there is no board to show and nothing to mint until it names itself.
   if (boot.phase === 'join' && boot.invite !== null) {
@@ -700,11 +809,20 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => openBoardCompare(selectedCard.id)}
+                  disabled={compareBlocker !== null}
+                  title={compareBlocker ?? 'Compare this card\'s newest revision against the one before it'}
+                  className="w-full rounded-md border border-rule bg-white px-2.5 py-1 text-[10.5px] font-semibold text-ink-soft hover:border-ink-faint disabled:opacity-40"
+                >
+                  Compare {compareBlocker === null ? `(${selectedRevisions.length})` : ''}
+                </button>
+                <button
+                  type="button"
                   onClick={() => openHistory(selectedCard.id)}
                   title="Every revision of this card, with a restore that appends a new head"
                   className="w-full rounded-md border border-rule bg-white px-2.5 py-1 text-[10.5px] font-semibold text-ink-soft hover:border-ink-faint"
                 >
-                  History ({data.revisions.filter((revision) => revision.objectId === selectedCard.id).length})
+                  History ({selectedRevisions.length})
                 </button>
               </div>
               {selectedCard.type === 'prototype' ? (
@@ -747,6 +865,14 @@ export default function App() {
                             base {data.revisions.find((r) => r.revisionId === proposal.baseRevisionId)?.seq ?? '?'} ·{' '}
                             {proposal.status}
                           </span>
+                          <button
+                            type="button"
+                            onClick={() => openProposalCompare(proposal.id)}
+                            title="Compare this proposal against the revision it was drafted on"
+                            className="mt-1 w-full rounded border border-rule bg-white px-1.5 py-0.5 text-[10px] font-semibold text-ink-soft hover:border-ink-faint"
+                          >
+                            Compare proposal
+                          </button>
                         </li>
                       );
                     })}
@@ -802,8 +928,37 @@ export default function App() {
           staleNotice={historyPanel.staleNotice}
           onClose={() => setHistoryPanel((state) => ({ ...state, open: false }))}
           onRestore={(revision) => void runRestore(revision)}
+          onCompare={(revision) => openHistoryCompare(revision)}
           onReload={() => {
             if (historyPanel.cardId !== null) void loadHistory(historyPanel.cardId);
+          }}
+        />
+      ) : null}
+
+      {comparePanel.open ? (
+        <CompareModal
+          result={comparePanel.result}
+          loading={comparePanel.loading}
+          error={comparePanel.error}
+          gate={promotionGate(data.session, 'approve')}
+          sponsors={data.sponsors}
+          agentLabels={data.agentLabels}
+          busy={comparePanel.busy}
+          stale={comparePanel.stale}
+          onClose={() =>
+            setComparePanel({
+              open: false,
+              query: null,
+              result: null,
+              loading: false,
+              error: null,
+              stale: null,
+              busy: false,
+            })
+          }
+          onDecide={(kind, rationale) => void runDecide(kind, rationale)}
+          onReload={() => {
+            if (comparePanel.query !== null) void loadCompare(comparePanel.query);
           }}
         />
       ) : null}

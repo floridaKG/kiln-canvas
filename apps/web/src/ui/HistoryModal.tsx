@@ -18,6 +18,8 @@ export interface HistoryModalProps {
   staleNotice: string | null;
   onClose(): void;
   onRestore(revision: Revision): void;
+  /** Opens Compare with this row on the left and the head on the right. */
+  onCompare(revision: Revision): void;
   onReload(): void;
 }
 
@@ -27,12 +29,14 @@ function Row({
   busy,
   history,
   onRestore,
+  onCompare,
 }: {
   row: HistoryRow;
   gate: PromotionGate;
   busy: boolean;
   history: CardHistory;
   onRestore(revision: Revision): void;
+  onCompare(revision: Revision): void;
 }) {
   const blocker = restoreBlocker(history, row.revision);
   const disabled = busy || !gate.enabled || blocker !== null;
@@ -61,20 +65,35 @@ function Row({
       <p className="font-mono text-[9px] text-ink-faint">
         {row.revision.revisionId} · {new Date(row.revision.createdAt).toLocaleString()}
       </p>
-      <button
-        type="button"
-        onClick={() => onRestore(row.revision)}
-        disabled={disabled}
-        title={reason}
-        className={cn(
-          'mt-1.5 rounded-md border px-2 py-0.5 text-[10px] font-semibold disabled:opacity-40',
-          row.isHead
-            ? 'border-rule text-ink-faint opacity-40'
-            : 'border-ink bg-ink text-paper hover:bg-slate-deep disabled:opacity-40',
-        )}
-      >
-        {gate.enabled ? 'Restore' : 'Human only'}
-      </button>
+      <div className="mt-1.5 flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => onRestore(row.revision)}
+          disabled={disabled}
+          title={reason}
+          className={cn(
+            'rounded-md border px-2 py-0.5 text-[10px] font-semibold disabled:opacity-40',
+            row.isHead
+              ? 'border-rule text-ink-faint opacity-40'
+              : 'border-ink bg-ink text-paper hover:bg-slate-deep disabled:opacity-40',
+          )}
+        >
+          {gate.enabled ? 'Restore' : 'Human only'}
+        </button>
+        <button
+          type="button"
+          onClick={() => onCompare(row.revision)}
+          disabled={row.isHead}
+          title={
+            row.isHead
+              ? 'This revision is already the head'
+              : 'Compare this revision with the current head, side by side'
+          }
+          className="rounded-md border border-rule bg-white px-2 py-0.5 text-[10px] font-semibold text-ink-soft hover:border-ink-faint disabled:opacity-40"
+        >
+          Compare with current
+        </button>
+      </div>
     </li>
   );
 }
@@ -93,6 +112,7 @@ export function HistoryModal({
   staleNotice,
   onClose,
   onRestore,
+  onCompare,
   onReload,
 }: HistoryModalProps) {
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -170,6 +190,7 @@ export function HistoryModal({
                     busy={busy}
                     history={history}
                     onRestore={onRestore}
+                    onCompare={onCompare}
                   />
                   <button
                     type="button"

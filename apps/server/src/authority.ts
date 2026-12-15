@@ -126,6 +126,7 @@ import {
   CompileFailure,
   CompiledPrototype,
   InviteResponse,
+  InviteListResponse,
   InviteRevocationResponse,
   JoinedInviteResponse,
   RestoreResponse,
@@ -184,6 +185,7 @@ import { VariantGenerationError, type ProposedVariant } from './generation/seam.
 import type { VariantGeneratorFor } from './generation/room-provider.ts';
 import {
   assembleCard,
+  effectiveInviteUses,
   type StoredProposalRebase,
   type StoredScreenshot,
   type CardPlacementInput,
@@ -373,9 +375,10 @@ export class Authority {
   // --- invites --------------------------------------------------------------
 
   /**
-   * The owner mints a link, not a token. The code is single-use and carries only the
-   * role it confers, so a link that leaks into a chat history is worth one join by one
-   * person and hands over nobody's identity.
+   * The owner mints a link, not a token. The code carries the role it confers and a
+   * bounded number of redemptions — one unless the owner asks for more — so a link
+   * that leaks into a chat history is worth that many joins by whoever holds it and
+   * hands over nobody's identity.
    */
   createInvite(session: Session, roomId: RoomId, input: CreateInviteBody): InviteResponse {
     const room = this.requireRoom(roomId);
@@ -384,6 +387,7 @@ export class Authority {
     const createdAt = now();
     const code = newInviteCode();
     const expiresAt = afterSeconds(createdAt, input.ttlSeconds ?? INVITE_TTL_SECONDS);
+    const maxUses = input.maxUses ?? 1;
     this.repository.insertInvite({
       code,
       roomId,
@@ -394,14 +398,39 @@ export class Authority {
       usedAt: null,
       usedBy: null,
       revokedAt: null,
+      maxUses,
+      uses: 0,
     });
-    return InviteResponse.parse({ code, role: input.role, expiresAt });
+    return InviteResponse.parse({ code, role: input.role, expiresAt, maxUses, uses: 0 });
   }
 
   /**
-   * The owner's kill switch for a code that leaked before anyone redeemed it. Revoking
-   * an already-used code is a 409: that code is not a live invitation, it is a record
-   * of one join, and the joiner is removed by membership, not by the invite.
+   * The owner's view of every link the room minted: what each confers, how much of it is
+   * left, and whether it is dead. `uses` is the effective count, so a legacy single-use
+   * row that carries only a `used_at` cannot read as unspent.
+   */
+  listInvites(session: Session, roomId: RoomId): InviteListResponse {
+    const room = this.requireRoom(roomId);
+    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    this.requireOwner(session, room, 'list the room\'s links');
+    return InviteListResponse.parse({
+      invites: this.repository.invitesForRoom(roomId).map((invite) => ({
+        code: invite.code,
+        role: invite.role,
+        maxUses: invite.maxUses,
+        uses: effectiveInviteUses(invite),
+        expiresAt: invite.expiresAt,
+        usedAt: invite.usedAt,
+        revokedAt: invite.revokedAt,
+      })),
+    });
+  }
+
+  /**
+   * The owner's kill switch for a code that leaked. It works until the code is spent: a
+   * single-use code that was already redeemed is a 409 (that code is a record of one
+   * join, and the joiner is removed by membership), while a multi-use code with
+   * redemptions left is still a live invitation and can be cut off mid-run.
    */
   revokeInvite(session: Session, roomId: RoomId, code: string): InviteRevocationResponse {
     const room = this.requireRoom(roomId);
@@ -411,7 +440,11 @@ export class Authority {
     if (invite === null || invite.roomId !== roomId) {
       throw notFound(`invite ${code} is not in room ${roomId}`);
     }
-    if (invite.usedAt !== null) throw conflict(`invite ${code} was already used at ${invite.usedAt}`);
+    if (effectiveInviteUses(invite) >= invite.maxUses) {
+      throw conflict(
+        `invite ${code} was already used ${effectiveInviteUses(invite)} of ${invite.maxUses} times`,
+      );
+    }
     if (invite.revokedAt !== null) {
       return InviteRevocationResponse.parse({ code, revokedAt: invite.revokedAt });
     }
@@ -422,14 +455,17 @@ export class Authority {
 
   /**
    * Redeeming a code creates the joiner as their own sponsor with the invite's role,
-   * and answers with a token minted for them. The burn is conditional and happens
-   * inside the same transaction, so a second use cannot mint a second sponsor.
+   * and answers with a token minted for them. The redemption count and the sponsor are
+   * written inside one `BEGIN IMMEDIATE` transaction, so a code with N redemptions
+   * admits exactly N joins and a refused one writes nobody.
    */
   joinInvite(code: string, input: JoinInviteBody): JoinedInviteResponse {
     const invite = this.repository.invite(code);
     if (invite === null) throw notFound(`invite ${code} does not exist`);
-    if (invite.usedAt !== null) {
-      throw conflict(`invite ${code} was already used at ${invite.usedAt}`);
+    if (effectiveInviteUses(invite) >= invite.maxUses) {
+      throw conflict(
+        `invite ${code} was already used ${effectiveInviteUses(invite)} of ${invite.maxUses} times`,
+      );
     }
     const joinedAt = now();
     if (Date.parse(invite.expiresAt) <= Date.parse(joinedAt)) {
@@ -441,10 +477,20 @@ export class Authority {
     const room = this.requireRoom(invite.roomId);
     // Everything that reads room state to build the joiner happens inside the
     // transaction: `BEGIN IMMEDIATE` serializes the writers, so a second join cannot
-    // derive the same badge from a roster that does not yet include the first.
+    // derive the same badge from a roster that does not yet include the first, and the
+    // redemption count it reads is the one the winner committed.
     const joined = this.repository.transaction(() => {
-      if (!this.repository.burnInvite(code, joinedAt, newSponsorId())) {
-        throw conflict(`invite ${code} was already used`);
+      // Re-read under the write lock: this read, not the one above, is what decides a
+      // race, and it is the single exhaustion check that a concurrent join cannot pass.
+      const current = this.repository.invite(code);
+      if (current === null) throw notFound(`invite ${code} does not exist`);
+      if (current.revokedAt !== null) {
+        throw conflict(`invite ${code} was revoked at ${current.revokedAt}`);
+      }
+      if (effectiveInviteUses(current) >= current.maxUses) {
+        throw conflict(
+          `invite ${code} was already used ${effectiveInviteUses(current)} of ${current.maxUses} times`,
+        );
       }
       const sponsorId = newSponsorId();
       const identity = inviteSponsorIdentity(
@@ -474,6 +520,9 @@ export class Authority {
       this.repository.insertSponsor(sponsor);
       this.repository.insertMember(membership);
       this.repository.insertToken(minted.secretHash, minted.stored);
+      // The redemption is counted here, with the sponsor it created, so `used_by` names
+      // the first person through the link rather than an id nobody was ever given.
+      this.repository.redeemInvite(code, joinedAt, sponsorId);
       return { sponsor, membership, minted };
     });
     return JoinedInviteResponse.parse({

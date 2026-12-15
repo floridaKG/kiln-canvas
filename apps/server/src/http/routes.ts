@@ -305,6 +305,15 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
         ),
     },
     {
+      // The owner's view of every link the room minted, with what is left of each: what
+      // an "N of M used" chip reads, and what the demo seeder reuses a code from.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'invites'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(authority.listInvites(session, RoomId.parse(param(params, 'roomId')))),
+    },
+    {
       // The kill switch for a leaked code: the owner stops an unredeemed link.
       method: 'DELETE',
       segments: ['rooms', ':roomId', 'invites', ':code'],

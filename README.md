@@ -66,10 +66,57 @@ pnpm --filter @kiln/server seed:demo
 It creates one room — a pricing-page brief, a TSX prototype that compiles through the compile
 endpoint, a tasks card with a human claim, an agent claim, a self-serve row and an open row, a
 member and an observer, an open proposal, a stale card and a pinned review — then prints the room
-id, a single-use invite link and a local owner session. Running it again reports the same room
-instead of creating a second one: the room is remembered in a `0600` file under the OS temp
-directory, and nothing is written into the repository. `PORT` (or `KILN_AUTHORITY_URL`) and
-`KILN_DEMO_WEB` choose where it talks and which canvas origin the printed links name.
+id, a single-use teammate link, the judge link and a local owner session. The judge link is a
+bounded multi-use link (observer, 200 redemptions and 30 days by default), so one URL can be handed
+to many reviewers without a first visitor burning it; `KILN_DEMO_JUDGE_USES` and
+`KILN_DEMO_JUDGE_ROLE` change what it confers. Running the script again reports the same room
+instead of creating a second one, and reprints a remembered link only while the authority still has
+a redemption left on it: the room is remembered in a `0600` file under the OS temp directory, and
+nothing is written into the repository. `PORT` (or `KILN_AUTHORITY_URL`) and `KILN_DEMO_WEB` choose
+where it talks and which canvas origin the printed links name.
+
+## Production: one process
+
+The authority serves the built canvas itself (`KILN_WEB_DIST`), and the canvas calls its own
+origin, so the whole product is one Node process and one SQLite file. `./scripts/serve-production.sh`
+installs from the lockfile, builds the protocol, the MCP server and the canvas, then serves both on
+one port:
+
+```bash
+PORT=8080 KILN_DB=/data/kiln.sqlite ./scripts/serve-production.sh
+```
+
+Or build the same thing as an image, which is what a judge-facing host runs:
+
+```bash
+docker build -t kiln-canvas .
+docker run --rm -p 8080:8787 -v kiln-data:/data kiln-canvas
+```
+
+The image installs from the lockfile, builds the workspace, and runs the authority with the built
+canvas; the SQLite file lives on the `/data` volume so a restart keeps the room.
+
+What the host must provide:
+
+| Need | Why |
+|---|---|
+| Node 26 and pnpm 10 | the authority runs TypeScript directly and the script builds the workspace |
+| A writable disk for `KILN_DB` | the room, its revisions and its event log are one SQLite file; an ephemeral disk loses the room on restart |
+| WebSocket upgrade passthrough | the room socket is the realtime transport; an HTTP-only proxy loads the page and then never updates |
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `8787` | the one port both the canvas and the API answer on |
+| `HOST` | `0.0.0.0` | bind address |
+| `KILN_DB` | `./kiln.sqlite` | the SQLite file |
+| `KILN_WEB_DIST` | `apps/web/dist` | the built canvas the authority serves |
+| `KILN_CHECK_EVALUATOR` | unset | `visual` turns on the headless-Chromium check evaluator (needs a Chromium build); unset measures deterministically without one |
+
+Then seed the demo room against the running authority and share the links it prints:
+
+```bash
+pnpm --filter @kiln/server seed:demo
+```
 
 ## MCP server
 

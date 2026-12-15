@@ -65,7 +65,11 @@ CREATE TABLE IF NOT EXISTS invites (
   expires_at    TEXT NOT NULL,
   used_at       TEXT,
   used_by       TEXT,
-  revoked_at    TEXT
+  revoked_at    TEXT,
+  -- How many redemptions the code is worth (1 is the original single-use link) and
+  -- how many it has had. used_at and used_by stay the FIRST redemption.
+  max_uses      INTEGER NOT NULL DEFAULT 1,
+  uses          INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS cards (
@@ -382,6 +386,11 @@ export const COLUMN_MIGRATIONS: readonly {
   { table: 'merges', column: 'attempt_revision_id', definition: 'TEXT' },
   { table: 'agent_sessions', column: 'revoked_at', definition: 'TEXT' },
   { table: 'invites', column: 'revoked_at', definition: 'TEXT' },
+  // A bounded number of redemptions instead of one. A row written before these
+  // columns exist has `used_at` set but `uses` 0, so the effective count is
+  // `max(uses, used_at IS NOT NULL)`: read `effectiveInviteUses`, never `uses` alone.
+  { table: 'invites', column: 'max_uses', definition: 'INTEGER NOT NULL DEFAULT 1' },
+  { table: 'invites', column: 'uses', definition: 'INTEGER NOT NULL DEFAULT 0' },
   // Added for replay: the boundary sequence needs a moment to scope the audit
   // collections to. Rows written before this column exists read as null, and replay
   // falls back to the room's own creation time.

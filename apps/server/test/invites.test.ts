@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { ErrorEnvelope, type Revision, type RoomSnapshot } from '@kiln/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { InviteResponse, JoinedInviteResponse } from '../src/schemas.ts';
+import type { InviteListResponse, InviteResponse, JoinedInviteResponse } from '../src/schemas.ts';
 import {
   api,
   bootstrapRoom,
@@ -30,11 +30,15 @@ function asError(body: unknown): ErrorEnvelope {
   return ErrorEnvelope.parse(body);
 }
 
-async function invite(role: 'member' | 'observer', token = fixture.ownerToken): Promise<InviteResponse> {
+async function invite(
+  role: 'member' | 'observer',
+  token = fixture.ownerToken,
+  maxUses?: number,
+): Promise<InviteResponse> {
   return expectStatus(
     await api<InviteResponse>(server, 'POST', `/rooms/${fixture.roomId}/invites`, {
       token,
-      body: { role },
+      body: maxUses === undefined ? { role } : { role, maxUses },
     }),
     201,
   );
@@ -49,6 +53,33 @@ function countRows(sql: string, ...params: string[]): number {
   try {
     const row = db.prepare(sql).get(...params);
     return Number(Object.values(row ?? {})[0] ?? -1);
+  } finally {
+    db.close();
+  }
+}
+
+function readText(sql: string, ...params: string[]): string | null {
+  const db = new DatabaseSync(server.databasePath, { readOnly: true });
+  try {
+    const row = db.prepare(sql).get(...params);
+    const value = row === undefined ? undefined : Object.values(row)[0];
+    return typeof value === 'string' ? value : null;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * A row written before `uses` existed: its one redemption is only a set `used_at`,
+ * with `uses` still 0. The authority has to read that as one use, not zero.
+ */
+function makeLegacyRedemption(code: string): void {
+  const db = new DatabaseSync(server.databasePath);
+  try {
+    db.prepare("UPDATE invites SET used_at = ?, used_by = NULL, uses = 0 WHERE code = ?").run(
+      '2024-05-01T00:00:00.000Z',
+      code,
+    );
   } finally {
     db.close();
   }
@@ -155,6 +186,122 @@ describe('invite links', () => {
       countRows('SELECT COUNT(*) FROM sponsors WHERE display_name = ?', 'Ana Ruiz')).toBe(1);
   });
 
+  it('admits exactly the three redemptions a three-use observer invite is worth, and refuses the fourth', async () => {
+    const code = await invite('observer', fixture.ownerToken, 3);
+    expect(code.maxUses).toBe(3);
+    expect(code.uses).toBe(0);
+    const membersBefore = countRows(
+      'SELECT COUNT(*) FROM room_members WHERE room_id = ?',
+      fixture.roomId,
+    );
+
+    const joined: JoinedInviteResponse[] = [];
+    for (const name of ['Judge One', 'Judge Two', 'Judge Three']) {
+      const response = expectStatus<JoinedInviteResponse>(await join<JoinedInviteResponse>(code.code, name), 201);
+      expect(response.membership.role).toBe('observer');
+      joined.push(response);
+    }
+
+    // The fourth is refused by name, and writes no sponsor at all.
+    const fourth = await join(code.code, 'Judge Four');
+    expect(fourth.status).toBe(409);
+    expect(asError(fourth.body).code).toBe('conflict');
+    expect(asError(fourth.body).message).toContain('already used');
+    expect(asError(fourth.body).message).toContain('3 of 3');
+    expect(countRows('SELECT COUNT(*) FROM sponsors WHERE display_name = ?', 'Judge Four')).toBe(0);
+    expect(
+      countRows('SELECT COUNT(*) FROM room_members WHERE room_id = ?', fixture.roomId),
+    ).toBe(membersBefore + 3);
+
+    // The count is real state, and `used_at`/`used_by` name the FIRST redemption.
+    expect(countRows('SELECT uses FROM invites WHERE code = ?', code.code)).toBe(3);
+    expect(countRows('SELECT max_uses FROM invites WHERE code = ?', code.code)).toBe(3);
+    expect(readText('SELECT used_by FROM invites WHERE code = ?', code.code)).toBe(
+      joined[0]?.sponsor.id ?? null,
+    );
+  });
+
+  it('mints a single-use link when the owner names no maxUses, and refuses the second join', async () => {
+    const code = await invite('member');
+    expect(code.maxUses).toBe(1);
+    expect(code.uses).toBe(0);
+
+    expectStatus(await join<JoinedInviteResponse>(code.code, 'Ana Ruiz'), 201);
+    const second = await join(code.code, 'Ben Ito');
+    expect(second.status).toBe(409);
+    expect(asError(second.body).code).toBe('conflict');
+    expect(asError(second.body).message).toContain('already used');
+    expect(countRows('SELECT COUNT(*) FROM sponsors WHERE display_name = ?', 'Ben Ito')).toBe(0);
+  });
+
+  it('refuses a legacy row whose redemption is only a set used_at, never a second join', async () => {
+    const code = await invite('member');
+    makeLegacyRedemption(code.code);
+    // The trap this test exists for: `uses` alone would read this row as unused.
+    expect(countRows('SELECT uses FROM invites WHERE code = ?', code.code)).toBe(0);
+
+    const late = await join(code.code, 'Legacy Joiner');
+    expect(late.status).toBe(409);
+    expect(asError(late.body).code).toBe('conflict');
+    expect(asError(late.body).message).toContain('already used');
+    expect(countRows('SELECT COUNT(*) FROM sponsors WHERE display_name = ?', 'Legacy Joiner')).toBe(0);
+    expect(countRows('SELECT uses FROM invites WHERE code = ?', code.code)).toBe(0);
+  });
+
+  it('refuses a revoked multi-use code even with redemptions left, and stays revocable after the first join', async () => {
+    const code = await invite('observer', fixture.ownerToken, 5);
+    expectStatus(await join<JoinedInviteResponse>(code.code, 'Judge One'), 201);
+    const membersAfterFirst = countRows(
+      'SELECT COUNT(*) FROM room_members WHERE room_id = ?',
+      fixture.roomId,
+    );
+
+    // The kill switch still works on a link that has already been used once.
+    expectStatus(
+      await api(server, 'DELETE', `/rooms/${fixture.roomId}/invites/${code.code}`, {
+        token: fixture.ownerToken,
+      }),
+      200,
+    );
+
+    const late = await join(code.code, 'Judge Two');
+    expect(late.status).toBe(409);
+    expect(asError(late.body).code).toBe('conflict');
+    expect(asError(late.body).message).toContain('revoked');
+    expect(countRows('SELECT COUNT(*) FROM sponsors WHERE display_name = ?', 'Judge Two')).toBe(0);
+    expect(
+      countRows('SELECT COUNT(*) FROM room_members WHERE room_id = ?', fixture.roomId),
+    ).toBe(membersAfterFirst);
+  });
+
+  it('lands an observer session from a multi-use link that cannot write the room', async () => {
+    const code = await invite('observer', fixture.ownerToken, 2);
+    const first = expectStatus<JoinedInviteResponse>(
+      await join<JoinedInviteResponse>(code.code, 'Judge One'),
+      201,
+    );
+    const second = expectStatus<JoinedInviteResponse>(
+      await join<JoinedInviteResponse>(code.code, 'Judge Two'),
+      201,
+    );
+
+    // The role decides the scopes: a multi-use observer link is still read-only, and
+    // many redemptions of it never widen what the link confers.
+    for (const joiner of [first, second]) {
+      expect(joiner.membership.role).toBe('observer');
+      expect(joiner.scopedToken.scopes).toEqual(['room:read', 'object:read']);
+      expect(joiner.sponsor.id).not.toBe(fixture.ownerSponsorId);
+    }
+    expect(first.sponsor.id).not.toBe(second.sponsor.id);
+
+    const write = await api(server, 'POST', `/rooms/${fixture.roomId}/cards`, {
+      token: second.token,
+      body: { content: briefContent, x: 0, y: 0, width: 320, height: 240, zIndex: 1 },
+    });
+    expect(write.status).toBe(403);
+    expect(asError(write.body).code).toBe('forbidden');
+  });
+
   it("revokes a leaked code before anyone redeems it, and says why it cannot be used", async () => {
     const code = await invite('member');
     const revoked = expectStatus(
@@ -216,6 +363,33 @@ describe('invite links', () => {
       body: { role: 'member' },
     });
     expect(agentInvite.status).toBe(403);
+  });
+
+  it("lists the room's links to the owner with what is left of each, and to nobody else", async () => {
+    const multi = await invite('observer', fixture.ownerToken, 2);
+    expectStatus(await join(multi.code, 'Judge One'), 201);
+
+    const listed = expectStatus<InviteListResponse>(
+      await api<InviteListResponse>(server, 'GET', `/rooms/${fixture.roomId}/invites`, {
+        token: fixture.ownerToken,
+      }),
+      200,
+    );
+    const entry = listed.invites.find((candidate) => candidate.code === multi.code);
+    // One redemption is spent, so the owner sees "1 of 2 used" from real state rather
+    // than from whatever a local file remembers.
+    expect(entry?.uses).toBe(1);
+    expect(entry?.maxUses).toBe(2);
+    expect(entry?.role).toBe('observer');
+    expect(entry?.usedAt).not.toBeNull();
+    expect(entry?.revokedAt).toBeNull();
+
+    // A joined member reads the room, not its invitation bookkeeping.
+    const memberList = await api(server, 'GET', `/rooms/${fixture.roomId}/invites`, {
+      token: fixture.memberToken,
+    });
+    expect(memberList.status).toBe(403);
+    expect(asError(memberList.body).message).toContain('only the owner');
   });
 
   it("refuses a joined member approving the owner's card", async () => {

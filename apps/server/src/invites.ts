@@ -4,8 +4,10 @@ import { randomBytes } from 'node:crypto';
 /**
  * An invite code is the only thing the link carries, so it is a secret: 144 bits of
  * randomness, URL-safe, and never derived from the room or the owner. It is stored in
- * the clear because the server must find the row by it, and it is single-use, so a
- * leaked code is worth one join and is burned by that join.
+ * the clear because the server must find the row by it. A code is worth one join by
+ * default, so a leaked code is worth little, and the owner may raise that bound for a
+ * link that has to serve many people (the demo room's judge link); every share is
+ * still capped, still revocable, and still only one role.
  */
 export function newInviteCode(): string {
   return `inv_${randomBytes(18).toString('base64url')}`;

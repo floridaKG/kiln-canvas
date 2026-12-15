@@ -12,3 +12,4 @@ build/
 .pi/
 playwright-report/
 test-results/
+.git

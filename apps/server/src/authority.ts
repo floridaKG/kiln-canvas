@@ -22,6 +22,7 @@ import {
   diffCardContent,
   evaluateStaleness,
   validateRevisionChain,
+  scopesForRole,
   type AttentionEntryKind,
   type CapabilityAction,
   type Card,
@@ -45,6 +46,7 @@ import {
   hashTokenSecret,
   requireHuman,
   requireMembership,
+  requireRoleAllows,
   type Session,
 } from './auth.ts';
 import { afterSeconds, now } from './clock.ts';
@@ -103,18 +105,6 @@ import type { CardPlacement, Repository } from './store/repository.ts';
 import { assembleCard, type StoredToken } from './store/rows.ts';
 
 const TOKEN_TTL_SECONDS = 12 * 60 * 60;
-
-const HUMAN_SCOPES: readonly Scope[] = [
-  'room:read',
-  'object:read',
-  'object:write',
-  'revision:propose',
-  'review:request',
-  'revision:approve',
-  'revision:decline',
-  'revision:restore',
-  'merge:approve',
-];
 
 /**
  * `keep`/`discard` close an autoresearch trial, which the loop surface records;
@@ -179,7 +169,7 @@ export class Authority {
     const minted = this.mintToken({
       roomId: room.id,
       sponsorId: sponsor.id,
-      scopes: HUMAN_SCOPES,
+      scopes: scopesForRole(membership.role),
       actor: { kind: 'human', sponsorId: sponsor.id },
       issuedAt: createdAt,
       ttlSeconds: TOKEN_TTL_SECONDS,
@@ -218,7 +208,7 @@ export class Authority {
     const minted = this.mintToken({
       roomId,
       sponsorId: sponsor.id,
-      scopes: HUMAN_SCOPES,
+      scopes: scopesForRole(membership.role),
       actor: { kind: 'human', sponsorId: sponsor.id },
       issuedAt: joinedAt,
       ttlSeconds: TOKEN_TTL_SECONDS,
@@ -233,12 +223,23 @@ export class Authority {
 
   /**
    * "Connect My Agent": the token belongs to the issuing human, acts as an agent
-   * session for them, and can never carry a scope past the human-only guard.
+   * session for them, and can never carry a scope past the human-only guard. The
+   * sponsor's role caps the request: an observer may connect a read-only agent, and a
+   * request for more is refused by name rather than quietly narrowed, so the caller
+   * never believes it holds a capability it does not have.
    */
   issueAgentToken(session: Session, roomId: RoomId, input: IssueTokenBody): IssuedTokenResponse {
-    const room = this.requireRoom(roomId);
+    this.permit(session, 'room.read', roomId, this.requireRoom(roomId).ownerSponsorId);
     const human = requireHuman(session, 'issuing an agent token');
-    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    const role = this.requireMembership(roomId, human.sponsorId).role;
+    const ceiling = scopesForRole(role);
+    const overreach = input.scopes.filter((scope) => !ceiling.includes(scope));
+    if (overreach.length > 0) {
+      throw forbidden(
+        `agent token denied for role ${role} ${human.sponsorId}: role-scope-ceiling (cannot carry ${overreach.join(', ')})`,
+        overreach[0] ?? null,
+      );
+    }
     const issuedAt = now();
     const agentSession = AgentSession.parse({
       id: newAgentSessionId(),
@@ -1382,8 +1383,14 @@ export class Authority {
   ): Room {
     const room = this.requireRoom(roomId);
     authorize(session, action, { roomId, ownerSponsorId });
-    requireMembership(this.repository, roomId, session.actor.sponsorId);
+    const membership = this.requireMembership(roomId, session.actor.sponsorId);
+    requireRoleAllows(session, action, membership.role);
     return room;
+  }
+
+  /** Membership is room state: the role a capability check is made against. */
+  requireMembership(roomId: RoomId, sponsorId: SponsorId): RoomMembership {
+    return requireMembership(this.repository, roomId, sponsorId);
   }
 
   private mintToken(input: {

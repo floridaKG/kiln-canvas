@@ -4,7 +4,7 @@ import { createStreamableHttpHandler } from '@kiln/mcp-server';
 import { RoomId, type ErrorEnvelope } from '@kiln/protocol';
 import { WebSocketServer } from 'ws';
 import { Authority } from '../authority.ts';
-import { authenticate, authorize, bearerSecret, requireMembership } from '../auth.ts';
+import { authenticate, authorize, bearerSecret, requireMembership, requireRoleAllows } from '../auth.ts';
 import { invalid, notFound, toErrorEnvelope } from '../errors.ts';
 import { LoopRunner } from '../loops.ts';
 import { rippleDrafterFromEnv, variantGeneratorFromEnv } from '../generation/select.ts';
@@ -173,8 +173,9 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
       const session = authenticate(repository, secret);
       const room = repository.room(roomId);
       if (room === null) throw notFound(`room ${roomId} does not exist`);
+      const membership = requireMembership(repository, roomId, session.actor.sponsorId);
       authorize(session, 'room.read', { roomId, ownerSponsorId: room.ownerSponsorId });
-      requireMembership(repository, roomId, session.actor.sponsorId);
+      requireRoleAllows(session, 'room.read', membership.role);
       sockets.handleUpgrade(request, socket, head, (ws) => {
         attachRoomSocket({ socket: ws, session, roomId, authority, hub });
       });

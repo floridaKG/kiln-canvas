@@ -1,10 +1,14 @@
 import {
   checkCapability,
   isHumanActor,
+  requiredScopeForAction,
+  roleAllowsAction,
   type ActorIdentity,
   type CapabilityAction,
   type HumanActor,
   type RoomId,
+  type RoomMembership,
+  type RoomRole,
   type ScopedToken,
   type Sponsor,
   type SponsorId,
@@ -56,9 +60,11 @@ export function identify(repository: Repository, secret: string | null): Session
 }
 
 /**
- * The single authorization gate. `checkCapability` decides; this only maps its
- * refusal to a status: an expired token is an authentication failure (401),
- * every other refusal is authorization (403).
+ * The single authorization gate. `checkCapability` decides from the token, then the
+ * membership role decides from room state: a token that carries a write scope for a
+ * read-only role is still refused, because the role is not a property of the token.
+ * An expired token is an authentication failure (401), every other refusal is
+ * authorization (403).
  */
 export function authorize(
   session: Session,
@@ -82,15 +88,35 @@ export function authorize(
   );
 }
 
+/**
+ * The role half of the gate, asked apart from the token half because a role is room
+ * state: a token that somehow carries a write scope is still refused for a read-only
+ * role, so enforcement does not depend on how the token was minted.
+ */
+export function requireRoleAllows(
+  session: Session,
+  action: CapabilityAction,
+  role: RoomRole,
+): void {
+  if (roleAllowsAction(role, action)) return;
+  const requiredScope = requiredScopeForAction(action);
+  throw forbidden(
+    `${action} denied for role ${role} ${session.actor.sponsorId}: role-read-only (needs scope ${requiredScope})`,
+    requiredScope,
+  );
+}
+
 /** Room membership is server state, not a token property, so it is checked apart. */
 export function requireMembership(
   repository: Repository,
   roomId: RoomId,
   sponsorId: SponsorId,
-): void {
-  if (repository.membership(roomId, sponsorId) === null) {
+): RoomMembership {
+  const membership = repository.membership(roomId, sponsorId);
+  if (membership === null) {
     throw forbidden(`sponsor ${sponsorId} is not a member of room ${roomId}`);
   }
+  return membership;
 }
 
 /**

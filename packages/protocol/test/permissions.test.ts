@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   AgentSession,
+  CapabilityAction,
   HUMAN_ONLY_ACTIONS,
   type CapabilityTarget,
   checkCapability,
+  requiredScopeForAction,
+  roleAllowsAction,
+  scopesForRole,
 } from '../src/index.js';
 import {
   AGS_ALEX,
@@ -134,5 +138,37 @@ describe('capability checks', () => {
         now: NOW,
       }),
     ).toEqual({ allowed: true });
+  });
+});
+
+describe('role scopes', () => {
+  it('gives an observer read scopes only and both contributor roles the human set', () => {
+    expect(scopesForRole('observer')).toEqual(['room:read', 'object:read']);
+    expect(scopesForRole('member')).toEqual(scopesForRole('owner'));
+    expect(scopesForRole('member')).toEqual([
+      'room:read',
+      'object:read',
+      'object:write',
+      'revision:propose',
+      'review:request',
+      'revision:approve',
+      'revision:decline',
+      'revision:restore',
+      'merge:approve',
+    ]);
+  });
+
+  it('allows an observer to read and refuses it every write action', () => {
+    for (const action of CapabilityAction.options) {
+      const readOnly = action === 'room.read' || action === 'object.read';
+      expect(roleAllowsAction('observer', action), action).toBe(readOnly);
+      expect(roleAllowsAction('member', action), action).toBe(true);
+      expect(roleAllowsAction('owner', action), action).toBe(true);
+    }
+  });
+
+  it('names the scope an action needs', () => {
+    expect(requiredScopeForAction('revision.approve')).toBe('revision:approve');
+    expect(requiredScopeForAction('object.write')).toBe('object:write');
   });
 });

@@ -1,6 +1,7 @@
 import {
   ActorIdentity,
   AgentSession,
+  AgentSessionId,
   AutoresearchLoop,
   Branch,
   BranchId,
@@ -436,6 +437,39 @@ export const IssuedTokenResponse = z.strictObject({
   agentSession: AgentSession,
 });
 export type IssuedTokenResponse = z.infer<typeof IssuedTokenResponse>;
+
+/**
+ * One connected agent as the owner's panel reads it: who it acts for, what it may do,
+ * when it dies, and whether it is still live. A session can hold more than one live
+ * token (a refresh piles them up), so the scope set is the union of the live ones and
+ * `issuedAt`/`expiresAt` are the newest token's.
+ */
+export const ConnectedAgent = z.strictObject({
+  agentSessionId: AgentSessionId,
+  label: boundedString(80),
+  sponsor: Sponsor,
+  startedAt: IsoDateTime,
+  scopes: z.array(Scope),
+  issuedAt: IsoDateTime.nullable(),
+  expiresAt: IsoDateTime.nullable(),
+  liveTokens: z.number().int().min(0),
+  active: z.boolean(),
+});
+export type ConnectedAgent = z.infer<typeof ConnectedAgent>;
+
+export const ConnectedAgentList = z.strictObject({
+  roomId: RoomId,
+  agents: z.array(ConnectedAgent),
+});
+export type ConnectedAgentList = z.infer<typeof ConnectedAgentList>;
+
+/** The revoke receipt: what was cut off and when, so the panel can say so. */
+export const RevokedAgentResponse = z.strictObject({
+  agentSessionId: AgentSessionId,
+  revokedAt: IsoDateTime,
+  revokedTokens: z.number().int().min(0),
+});
+export type RevokedAgentResponse = z.infer<typeof RevokedAgentResponse>;
 
 export const RoomHistoryResponse = z.strictObject({
   roomId: RoomId,

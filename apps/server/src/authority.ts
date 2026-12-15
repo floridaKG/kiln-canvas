@@ -1,5 +1,6 @@
 import {
   AgentSession,
+  AgentSessionId,
   AttentionEntry,
   AttentionReport,
   ATTENTION_ENTRY_ORDER,
@@ -28,6 +29,7 @@ import {
   type Card,
   type CommentAnchor,
   type DecisionKind,
+  type HumanActor,
   type IsoDateTime,
   type MergeRequestId,
   type ObjectId,
@@ -78,9 +80,12 @@ import { forwardRippleOrigin, reverseRippleOrigin } from './ripple.ts';
 import {
   DEFAULT_ROOM_SETTINGS,
   CardHistoryResponse,
+  ConnectedAgent,
+  ConnectedAgentList,
   InviteResponse,
   JoinedInviteResponse,
   RestoreResponse,
+  RevokedAgentResponse,
   type AddMemberBody,
   type AddedMemberResponse,
   type CompareQuery,
@@ -195,11 +200,8 @@ export class Authority {
 
   addMember(session: Session, roomId: RoomId, input: AddMemberBody): AddedMemberResponse {
     const room = this.requireRoom(roomId);
-    const human = requireHuman(session, 'adding a room member');
     this.permit(session, 'room.read', roomId, room.ownerSponsorId);
-    if (room.ownerSponsorId !== human.sponsorId) {
-      throw forbidden(`only the owner of room ${roomId} can add members`);
-    }
+    this.requireOwner(session, room, 'add members');
     const joinedAt = now();
     const sponsor = Sponsor.parse({
       id: newSponsorId(),
@@ -284,11 +286,8 @@ export class Authority {
    */
   createInvite(session: Session, roomId: RoomId, input: CreateInviteBody): InviteResponse {
     const room = this.requireRoom(roomId);
-    const human = requireHuman(session, 'creating an invite');
     this.permit(session, 'room.read', roomId, room.ownerSponsorId);
-    if (room.ownerSponsorId !== human.sponsorId) {
-      throw forbidden(`only the owner of room ${roomId} can create an invite`);
-    }
+    const human = this.requireOwner(session, room, 'create an invite');
     const createdAt = now();
     const code = newInviteCode();
     const expiresAt = afterSeconds(createdAt, input.ttlSeconds ?? INVITE_TTL_SECONDS);
@@ -357,6 +356,78 @@ export class Authority {
       token: minted.secret,
       scopedToken: minted.stored.token,
     });
+  }
+
+  /**
+   * The owner's panel: every agent session in the room, what it may do and whether it
+   * is still live. Scopes are the union of the live tokens, because a refresh can leave
+   * a session holding more than one.
+   */
+  listAgents(session: Session, roomId: RoomId): ConnectedAgentList {
+    const room = this.requireRoom(roomId);
+    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    this.requireOwner(session, room, 'list connected agents');
+    const at = now();
+    const agents = this.repository.agentSessions(roomId).map((stored) => {
+      const live = this.repository
+        .tokensForAgentSession(stored.session.id)
+        .filter((token) => stored.revokedAt === null && Date.parse(token.token.expiresAt) > Date.parse(at))
+        .sort((left, right) => Date.parse(right.token.issuedAt) - Date.parse(left.token.issuedAt));
+      const newest = live[0] ?? null;
+      const sponsor = this.repository.sponsor(stored.session.sponsorId);
+      if (sponsor === null) {
+        throw new Error(`agent session ${stored.session.id} names a missing sponsor`);
+      }
+      return ConnectedAgent.parse({
+        agentSessionId: stored.session.id,
+        label: stored.session.agentLabel,
+        sponsor,
+        startedAt: stored.session.startedAt,
+        scopes: [...new Set(live.flatMap((token) => token.token.scopes))],
+        issuedAt: newest === null ? null : newest.token.issuedAt,
+        expiresAt: newest === null ? null : newest.token.expiresAt,
+        liveTokens: live.length,
+        active: live.length > 0,
+      });
+    });
+    return ConnectedAgentList.parse({ roomId, agents });
+  }
+
+  /**
+   * Revoking is the owner's act and it deletes the session's tokens, so the same bearer
+   * stops authenticating: its next request is a 401, not a 403. Revoking twice is not an
+   * error, it simply finds nothing left to remove.
+   */
+  revokeAgent(
+    session: Session,
+    roomId: RoomId,
+    agentSessionId: AgentSessionId,
+  ): RevokedAgentResponse {
+    const room = this.requireRoom(roomId);
+    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    this.requireOwner(session, room, 'revoke a connected agent');
+    const stored = this.repository.agentSession(agentSessionId);
+    if (stored === null || stored.session.roomId !== roomId) {
+      throw notFound(`agent session ${agentSessionId} is not in room ${roomId}`);
+    }
+    if (stored.revokedAt !== null) {
+      return RevokedAgentResponse.parse({
+        agentSessionId,
+        revokedAt: stored.revokedAt,
+        revokedTokens: 0,
+      });
+    }
+    const revokedAt = now();
+    const revokedTokens = this.repository.transaction(() =>
+      this.repository.revokeAgentSession(agentSessionId, revokedAt),
+    );
+    // A live socket is a live credential: an open one is cut off here, because the
+    // session it authenticated with no longer exists.
+    this.hub.disconnect(
+      roomId,
+      (peer) => peer.actor.kind === 'agent' && peer.actor.agentSessionId === agentSessionId,
+    );
+    return RevokedAgentResponse.parse({ agentSessionId, revokedAt, revokedTokens });
   }
 
   // --- reads ----------------------------------------------------------------
@@ -1465,6 +1536,18 @@ export class Authority {
       throw notFound(`card ${objectId} is not in room ${roomId}`);
     }
     return card;
+  }
+
+  /**
+   * Ownership is fixed when the room is created, so the owner-only acts share one
+   * refusal: a human who is not the owner is told which act they were denied.
+   */
+  private requireOwner(session: Session, room: Room, act: string): HumanActor {
+    const human = requireHuman(session, act);
+    if (room.ownerSponsorId !== human.sponsorId) {
+      throw forbidden(`only the owner of room ${room.id} can ${act}`);
+    }
+    return human;
   }
 
   permit(

@@ -1,4 +1,5 @@
 import {
+  AgentSession,
   AgentSessionId,
   AutoresearchLoop,
   Branch,
@@ -406,6 +407,28 @@ export function mergeAttemptFrom(row: Row): MergeAttemptRow {
  * A single-use invite link. `usedAt`/`usedBy` are the burn record, so a code that
  * has been redeemed can be told apart from one that never existed.
  */
+/**
+ * One connected agent, with the revoke record. A revoked session keeps its row so the
+ * owner can still see which agent was cut off and when.
+ */
+export type StoredAgentSession = {
+  readonly session: AgentSession;
+  readonly revokedAt: IsoDateTime | null;
+};
+
+export function agentSessionFrom(row: Row): StoredAgentSession {
+  return {
+    session: AgentSession.parse({
+      id: text(row, 'id'),
+      agentLabel: text(row, 'agent_label'),
+      sponsorId: text(row, 'sponsor_id'),
+      roomId: text(row, 'room_id'),
+      startedAt: text(row, 'started_at'),
+    }),
+    revokedAt: optionalText(row, 'revoked_at'),
+  };
+}
+
 export type StoredInvite = {
   readonly code: string;
   readonly roomId: RoomId;

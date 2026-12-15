@@ -63,7 +63,7 @@ export async function startServer(options: ServerOptions = {}): Promise<TestServ
 
 export async function api<T = unknown>(
   server: TestServer,
-  method: 'GET' | 'POST' | 'PATCH',
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   path: string,
   options: { readonly token?: string; readonly body?: unknown } = {},
 ): Promise<ApiResponse<T>> {
@@ -310,6 +310,18 @@ export class TestSocket {
 
   send(intent: unknown): void {
     this.socket.send(JSON.stringify(intent));
+  }
+
+  /** Resolves with the server's close code once it closes this socket. */
+  awaitClose(timeoutMs = 2000): Promise<number> {
+    if (this.socket.readyState === WebSocket.CLOSED) return Promise.resolve(0);
+    return new Promise<number>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('socket was not closed by the server')), timeoutMs);
+      this.socket.once('close', (code: number) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
   }
 
   close(): Promise<void> {

@@ -1,4 +1,5 @@
 import {
+  AgentSessionId,
   LoopId,
   ObjectId,
   RevisionId,
@@ -57,6 +58,7 @@ import {
   revisionFrom,
   roomFrom,
   inviteFrom,
+  agentSessionFrom,
   sponsorFrom,
   storedTokenFrom,
   text,
@@ -65,6 +67,7 @@ import {
   variantSourceFrom,
   type MergeAttemptRow,
   type Row,
+  type StoredAgentSession,
   type StoredInvite,
   type StoredToken,
 } from './rows.ts';
@@ -297,14 +300,57 @@ export class Repository {
 
   insertAgentSession(session: AgentSession): void {
     this.run(
-      `INSERT INTO agent_sessions (id, room_id, sponsor_id, agent_label, started_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO agent_sessions (id, room_id, sponsor_id, agent_label, started_at, revoked_at)
+       VALUES (?, ?, ?, ?, ?, NULL)`,
       session.id,
       session.roomId,
       session.sponsorId,
       session.agentLabel,
       session.startedAt,
     );
+  }
+
+  agentSessions(roomId: RoomId): StoredAgentSession[] {
+    return this.select(
+      `SELECT id, room_id, sponsor_id, agent_label, started_at, revoked_at
+       FROM agent_sessions WHERE room_id = ? ORDER BY started_at, id`,
+      roomId,
+    ).map(agentSessionFrom);
+  }
+
+  agentSession(agentSessionId: AgentSessionId): StoredAgentSession | null {
+    const row = this.selectOne(
+      `SELECT id, room_id, sponsor_id, agent_label, started_at, revoked_at
+       FROM agent_sessions WHERE id = ?`,
+      agentSessionId,
+    );
+    return row === null ? null : agentSessionFrom(row);
+  }
+
+  tokensForAgentSession(agentSessionId: AgentSessionId): StoredToken[] {
+    return this.select(
+      `SELECT token_id, sponsor_id, room_id, scopes_json, actor_kind, agent_session_id,
+              issued_at, expires_at
+       FROM tokens WHERE agent_session_id = ?`,
+      agentSessionId,
+    ).map(storedTokenFrom);
+  }
+
+  /**
+   * Deletes every live token the session holds and records the revoke. The delete is
+   * what makes the bearer unknown, so the next request is a 401 rather than a 403: the
+   * credential stops existing instead of merely losing a permission.
+   */
+  revokeAgentSession(agentSessionId: AgentSessionId, revokedAt: IsoDateTime): number {
+    const removed = this.statement('DELETE FROM tokens WHERE agent_session_id = ?').run(
+      agentSessionId,
+    );
+    this.run(
+      'UPDATE agent_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
+      revokedAt,
+      agentSessionId,
+    );
+    return Number(removed.changes);
   }
 
   // --- invites --------------------------------------------------------------

@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   room_id      TEXT NOT NULL REFERENCES rooms(id),
   sponsor_id   TEXT NOT NULL REFERENCES sponsors(id),
   agent_label  TEXT NOT NULL,
-  started_at   TEXT NOT NULL
+  started_at   TEXT NOT NULL,
+  revoked_at   TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS invites (
@@ -290,4 +291,5 @@ export const COLUMN_MIGRATIONS: readonly {
   { table: 'loops', column: 'best_variant_id', definition: 'TEXT' },
   { table: 'merges', column: 'merge_branch_id', definition: 'TEXT' },
   { table: 'merges', column: 'attempt_revision_id', definition: 'TEXT' },
+  { table: 'agent_sessions', column: 'revoked_at', definition: 'TEXT' },
 ];

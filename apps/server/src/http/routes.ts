@@ -1,4 +1,5 @@
 import {
+  AgentSessionId,
   LoopId,
   MCP_TOOL_NAMES,
   MergeRequestId,
@@ -47,7 +48,7 @@ import {
 } from '../schemas.ts';
 import type { Repository } from '../store/repository.ts';
 
-export type HttpMethod = 'GET' | 'POST' | 'PATCH';
+export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 
 export type HandlerResult = {
   readonly status: number;
@@ -269,6 +270,28 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
       auth: 'public',
       handler: ({ params, body }) =>
         created(authority.joinInvite(param(params, 'code'), JoinInviteBody.parse(body))),
+    },
+    {
+      // The owner's "connected agents" panel: what is connected, for whom, until when.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'agents'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(authority.listAgents(session, RoomId.parse(param(params, 'roomId')))),
+    },
+    {
+      // Revoke deletes the session's tokens, so the next request with one is a 401.
+      method: 'DELETE',
+      segments: ['rooms', ':roomId', 'agents', ':agentSessionId'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          authority.revokeAgent(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            AgentSessionId.parse(param(params, 'agentSessionId')),
+          ),
+        ),
     },
     {
       method: 'POST',

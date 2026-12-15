@@ -47,6 +47,7 @@ export interface RoomSnapshot {
     to: { kind: string; objectId: string; revisionId?: string };
   }>;
   stale: Array<{ edgeId: string; objectId: string; sourceObjectId: string; staleSinceRevisionId: string }>;
+  loops?: Array<{ id: string; objectId: string; bestScore: number | null; bestVariantId: string | null }>;
   state?: { stateSeq: number; entries: Record<string, { value: unknown }> };
 }
 

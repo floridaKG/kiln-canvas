@@ -11,14 +11,12 @@ import {
   landRevision,
   pinComment,
   placeCard,
-  raceLoop,
   readFrontier,
   readHistory,
   readSnapshot,
   requestReview,
   rest,
   screenshotBytes,
-  startLoop,
 } from "./support/hero.js";
 
 /**
@@ -366,24 +364,22 @@ test("the hero demo journey, in one take", async ({ browser, request }) => {
     ).toBe(false);
 
     // ---- 4. race, keep, and the frontier the server computes --------------
-    const { loop } = await startLoop(request, roomId, cleoToken, prototypeId, "conversion", 8);
-    const raced = await raceLoop(request, roomId, cleoToken, loop.id, 3);
-    expect(raced.variants.length, "the race must propose at least one candidate").toBeGreaterThan(0);
-    const kept = raced.loop.bestVariantId;
-    expect(kept, "the race must keep a variant").not.toBeNull();
-
-    const frontier = await readFrontier(request, roomId, cleoToken, loop.id);
-    expect(frontier.points.length, "the frontier must carry a point per measured trial").toBeGreaterThan(0);
-    expect(frontier.bestScore, "the frontier must name a best score").not.toBeNull();
-    expect(frontier.bestVariantId, "the frontier must name the kept variant").toBe(kept);
-
-    // The score the UI shows must be the server's, not a number the client invented.
-    // The panel mounts in the selection aside, and only for a selected prototype.
+    // The panel's trials are the tab's own: `race.trials` is component state filled
+    // by the fork click (App.tsx:197, 446-469), never hydrated from the snapshot. So
+    // the race is driven the way a human drives it, and the numbers are then checked
+    // against the authority's own frontier.
     await cardNode(cleo, prototypeId).click();
+    const forkButton = cleo.getByRole("button", { name: /fork & race variants/i });
+    await expect(forkButton, "the race panel must offer a fork for a selected prototype").toBeEnabled();
+    await forkButton.click();
+
     const variantsToggle = cleo.getByRole("button", { name: /variants/i });
-    await expect(variantsToggle, "the race panel must show the trials it measured").toContainText(/\d+ trials/);
     await expect(
-      cleo.getByRole("img", { name: /trial score/i }),
+      variantsToggle,
+      "the race panel must show the trials it measured",
+    ).toContainText(/[1-9]\d* trials/, { timeout: 60_000 });
+    await expect(
+      cleo.getByRole("img", { name: /trial score:/i }),
       "the frontier chart must render the score series",
     ).toBeVisible();
     await variantsToggle.click();
@@ -392,9 +388,23 @@ test("the hero demo journey, in one take", async ({ browser, request }) => {
       "the panel must say the scores come from real check runs",
     ).toBeVisible();
 
+    // Cross-check the panel against the server: the loop the click created, and the
+    // frontier it computed, must agree with what the panel shows.
+    const raced = await readSnapshot(request, roomId, cleoToken);
+    const loops = (raced.loops ?? []).filter((candidate) => candidate.objectId === prototypeId);
+    expect(loops.length, "the fork click must have opened a loop for this card").toBeGreaterThan(0);
+    const loopId = loops[0]!.id;
+
+    const frontier = await readFrontier(request, roomId, cleoToken, loopId);
+    expect(frontier.points.length, "the frontier must carry a point per measured trial").toBeGreaterThan(0);
+    expect(frontier.bestScore, "the frontier must name a best score").not.toBeNull();
+    expect(frontier.bestVariantId, "the frontier must name the kept variant").not.toBeNull();
+    await expect(
+      variantsToggle,
+      "the panel must show the server's own best score, not a number it invented",
+    ).toContainText(`${Math.round(frontier.bestScore! * 100)}%`);
+
     // The kept variant's screenshot is a real capture served by the authority.
-    const keptRevision = raced.variants.find((candidate) => candidate.variant.id === kept);
-    expect(keptRevision, "the kept variant must be one of the raced candidates").toBeTruthy();
     const shot = await screenshotBytes(
       request,
       roomId,

@@ -589,8 +589,8 @@ export class Repository {
   insertProposal(proposal: Proposal): void {
     this.run(
       `INSERT INTO proposals (id, room_id, object_id, base_revision_id, payload_json, author_json,
-                              origin_json, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                              origin_json, status, row_scope_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       proposal.id,
       proposal.roomId,
       proposal.objectId,
@@ -599,6 +599,7 @@ export class Repository {
       JSON.stringify(proposal.author),
       JSON.stringify(proposal.origin),
       proposal.status,
+      proposal.rowScope === undefined ? null : JSON.stringify(proposal.rowScope),
       proposal.createdAt,
       proposal.updatedAt,
     );

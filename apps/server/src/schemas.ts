@@ -23,6 +23,7 @@ import {
   ProposalId,
   PinComment,
   PrototypeCard,
+  TaskStatus,
   PrototypeSource,
   RevisionSource,
   Proposal,
@@ -790,3 +791,29 @@ export const CardPreviewResponse = z.strictObject({
   authors: z.array(Sponsor),
 });
 export type CardPreviewResponse = z.infer<typeof CardPreviewResponse>;
+
+/**
+ * Row-scoped task operations. `sponsorId` is accepted so an agent that tries to claim
+ * for someone else is refused by name rather than silently claiming for itself.
+ */
+export const ClaimTaskBody = z.strictObject({
+  sponsorId: SponsorId.optional(),
+});
+export type ClaimTaskBody = z.infer<typeof ClaimTaskBody>;
+
+export const UpdateTaskStatusBody = z.strictObject({ status: TaskStatus });
+export type UpdateTaskStatusBody = z.infer<typeof UpdateTaskStatusBody>;
+
+export const SetRowSelfServeBody = z.strictObject({ selfServe: z.boolean() });
+export type SetRowSelfServeBody = z.infer<typeof SetRowSelfServeBody>;
+
+/**
+ * Either the row landed (self-serve, the owner's own edit, or an accepted proposal) or
+ * it is waiting for the owner's decision. A client renders the two differently, so the
+ * answer says which rather than making it guess.
+ */
+export const TaskRowOutcome = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('applied'), card: Card, revision: Revision }),
+  z.strictObject({ status: z.literal('proposed'), proposal: Proposal }),
+]);
+export type TaskRowOutcome = z.infer<typeof TaskRowOutcome>;

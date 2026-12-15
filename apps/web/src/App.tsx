@@ -31,7 +31,7 @@ import { ConnectAgentModal } from './ui/ConnectAgentModal';
 import { InviteModal, type InviteOutcome } from './ui/InviteModal';
 import { JoinGate } from './ui/JoinGate';
 import { HistoryModal } from './ui/HistoryModal';
-import { promotionGate, staleConflictOf } from './canvas/promotion';
+import { promotionGate, canContribute, canInvite, staleConflictOf } from './canvas/promotion';
 import type { CardHistory } from './room/roomApi';
 import { useMountEffect } from './lib/useMountEffect';
 import { cn } from './lib/cn';
@@ -210,6 +210,11 @@ export default function App() {
     data.session === null
       ? null
       : attributionOf(data.session.actor, data.sponsors, data.agentLabels);
+  // An observer is read-only: the server refuses every write, so the canvas must
+  // not offer one. Derived from the session's own scopes, which the server set from
+  // the membership role at join time.
+  const contributing = canContribute(data.session);
+  const mayInvite = canInvite(data.session);
 
   /** Selecting a card binds it, and rebinding is what clears a stale context. */
   const selectCard = (cardId: string | null) => {
@@ -577,6 +582,15 @@ export default function App() {
               <AttributionChip attribution={ownAttribution} />
             </span>
           )}
+          {data.session !== null && !contributing ? (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full bg-paper-deep px-2.5 py-1 text-[11px] font-semibold text-ink-soft"
+              title="Your invite granted read-only access, so every write is refused"
+              data-read-only="true"
+            >
+              read-only
+            </span>
+          ) : null}
         </div>
 
         <div className="ml-auto flex items-center gap-2">
@@ -593,8 +607,12 @@ export default function App() {
             onClick={() =>
               setInvitePanel({ open: true, busy: false, error: null, issued: null })
             }
-            disabled={boot.room === null}
-            title="Mint a single-use code and copy a link that carries it"
+            disabled={boot.room === null || !mayInvite}
+            title={
+              mayInvite
+                ? 'Mint a single-use code and copy a link that carries it'
+                : 'Only the room owner can invite a teammate'
+            }
             className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint disabled:opacity-40"
           >
             Invite teammate
@@ -606,11 +624,13 @@ export default function App() {
               // Minting happens on this click, never on page load.
               if (connectedAgent === null && !agentBusy) void connectAgent();
             }}
-            disabled={boot.room === null || agentBusy}
+            disabled={boot.room === null || agentBusy || !contributing}
             title={
-              connectedAgent === null
-                ? 'Mint a scoped token for your own agent'
-                : 'This agent is connected; open to copy its token'
+              !contributing
+                ? 'An observer cannot connect an agent: the room is read-only for you'
+                : connectedAgent === null
+                  ? 'Mint a scoped token for your own agent'
+                  : 'This agent is connected; open to copy its token'
             }
             data-agent-connected={connectedAgent === null ? 'false' : 'true'}
             className="rounded-lg border border-ink bg-ink px-3 py-1.5 text-[11.5px] font-semibold text-paper transition-colors hover:bg-slate-deep disabled:opacity-40"
@@ -666,11 +686,13 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void proposeAsAgent(selectedCard)}
-                  disabled={race.busy || bindingStatus(binding, data.revisions).state !== 'bound'}
+                  disabled={race.busy || bindingStatus(binding, data.revisions).state !== 'bound' || !contributing}
                   title={
-                    bindingStatus(binding, data.revisions).state === 'bound'
-                      ? "File a proposal as this room's agent, against the bound revision"
-                      : 'Bind a revision before proposing'
+                    !contributing
+                      ? 'An observer cannot propose: the room is read-only for you'
+                      : bindingStatus(binding, data.revisions).state === 'bound'
+                        ? "File a proposal as this room's agent, against the bound revision"
+                        : 'Bind a revision before proposing'
                   }
                   className="w-full rounded-md border border-ink bg-ink px-2.5 py-1 text-[10.5px] font-semibold text-paper disabled:opacity-40"
                 >

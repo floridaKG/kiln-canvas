@@ -6,17 +6,17 @@
   "description": "Kiln scoped MCP server: sponsor-bound agent tools over stdio and Streamable HTTP.",
   "main": "./dist/src/index.js",
   "bin": {
-    "kiln-mcp": "./dist/src/index.js",
-    "kiln-mcp-http": "./dist/src/http.js"
+    "kiln-mcp": "./dist/src/bin/stdio.js",
+    "kiln-mcp-http": "./dist/src/bin/http.js"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "build": "tsc -p tsconfig.build.json",
-    "start": "node --import tsx src/index.ts",
-    "start:http": "node --import tsx src/http.ts",
-    "demo": "node --import tsx scripts/demo-session.ts"
+    "start": "node dist/src/bin/stdio.js",
+    "start:http": "node dist/src/bin/http.js",
+    "demo": "pnpm build && node dist/scripts/demo-session.js"
   },
   "dependencies": {
     "@kiln/protocol": "workspace:*",
@@ -25,8 +25,33 @@
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
-    "tsx": "^4.23.16",
     "typescript": "5.9.3",
     "vitest": "^5.1.2"
-  }
+  },
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    },
+    "./server": {
+      "types": "./dist/src/server.d.ts",
+      "import": "./dist/src/server.js",
+      "default": "./dist/src/server.js"
+    },
+    "./http": {
+      "types": "./dist/src/http.d.ts",
+      "import": "./dist/src/http.js",
+      "default": "./dist/src/http.js"
+    },
+    "./mount": {
+      "types": "./dist/src/mount.d.ts",
+      "import": "./dist/src/mount.js",
+      "default": "./dist/src/mount.js"
+    }
+  },
+  "files": [
+    "dist"
+  ]
 }

@@ -118,6 +118,26 @@ CREATE TABLE IF NOT EXISTS proposals (
   updated_at        TEXT NOT NULL
 ) STRICT;
 
+-- One row per re-base: an append-only record of what a proposal was, what it became and
+-- the run that measured it, so replay can reconstruct a proposal as it stood at a seq.
+CREATE TABLE IF NOT EXISTS proposal_rebases (
+  id            TEXT PRIMARY KEY,
+  room_id       TEXT NOT NULL REFERENCES rooms(id),
+  proposal_id   TEXT NOT NULL REFERENCES proposals(id),
+  object_id     TEXT NOT NULL REFERENCES cards(id),
+  from_base_id  TEXT NOT NULL,
+  -- Both sides of the rewrite: the draft as it stood and the draft as it became. A
+  -- row that kept only the result could not tell replay what the draft was before.
+  from_payload_json TEXT NOT NULL,
+  to_base_id    TEXT NOT NULL,
+  payload_json  TEXT NOT NULL,
+  run_id        TEXT REFERENCES check_runs(id),
+  -- The room sequence the re-base was broadcast at, stamped right after the publish:
+  -- it is what makes replay exact instead of millisecond-approximate.
+  seq           INTEGER,
+  created_at    TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS comments (
   id                 TEXT PRIMARY KEY,
   room_id            TEXT NOT NULL REFERENCES rooms(id),
@@ -244,7 +264,7 @@ CREATE TABLE IF NOT EXISTS trials (
   room_id       TEXT NOT NULL REFERENCES rooms(id),
   loop_id       TEXT NOT NULL REFERENCES loops(id),
   variant_id    TEXT NOT NULL REFERENCES variants(id),
-  run_id        TEXT NOT NULL REFERENCES check_runs(id),
+  run_id        TEXT REFERENCES check_runs(id),
   score         REAL NOT NULL,
   score_delta   REAL NOT NULL,
   outcome_json  TEXT NOT NULL,
@@ -290,6 +310,7 @@ CREATE INDEX IF NOT EXISTS cards_by_room ON cards(room_id);
 CREATE INDEX IF NOT EXISTS revisions_by_room ON revisions(room_id);
 CREATE INDEX IF NOT EXISTS revisions_by_object ON revisions(object_id, seq);
 CREATE INDEX IF NOT EXISTS proposals_by_room ON proposals(room_id);
+CREATE INDEX IF NOT EXISTS proposal_rebases_by_proposal ON proposal_rebases(proposal_id, created_at);
 CREATE INDEX IF NOT EXISTS comments_by_room ON comments(room_id);
 CREATE INDEX IF NOT EXISTS edges_by_room ON edges(room_id);
 CREATE INDEX IF NOT EXISTS decisions_by_room ON decisions(room_id);
@@ -325,4 +346,5 @@ export const COLUMN_MIGRATIONS: readonly {
   // collections to. Rows written before this column exists read as null, and replay
   // falls back to the room's own creation time.
   { table: 'room_events', column: 'created_at', definition: 'TEXT' },
+  { table: 'proposal_rebases', column: 'seq', definition: 'INTEGER' },
 ];

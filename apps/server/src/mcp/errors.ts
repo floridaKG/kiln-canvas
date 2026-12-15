@@ -31,6 +31,7 @@ function codeFor(error: ApiError): McpErrorCode {
     case 'not-found':
       return 'not-found';
     case 'stale-base-revision':
+    case 'rebase-conflict':
     case 'conflict':
     case 'stale-sequence':
       return 'stale';

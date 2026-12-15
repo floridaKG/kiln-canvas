@@ -17,10 +17,13 @@ import {
   ObjectId,
   PinComment,
   Proposal,
+  ProposalId,
   ProposalOrigin,
   ProposalStatus,
   PrototypeCard,
   PrototypeSource,
+  RebaseId,
+  RunId,
   RunStatus,
   ReviewFinding,
   ReviewRequest,
@@ -446,6 +449,39 @@ export type StoredInvite = {
   readonly usedBy: SponsorId | null;
   readonly revokedAt: IsoDateTime | null;
 };
+
+/** One append-only re-base record: what the proposal became and the run that measured it. */
+export type StoredProposalRebase = {
+  readonly id: RebaseId;
+  readonly roomId: RoomId;
+  readonly proposalId: ProposalId;
+  readonly objectId: ObjectId;
+  readonly fromBaseRevisionId: RevisionId;
+  readonly fromPayload: unknown;
+  readonly toBaseRevisionId: RevisionId;
+  readonly payload: unknown;
+  /** Null when the card has no check bar to re-run (a brief or a tasks card). */
+  readonly runId: RunId | null;
+  /** The room sequence it was broadcast at; null only if the process died before stamping. */
+  readonly seq: number | null;
+  readonly createdAt: IsoDateTime;
+};
+
+export function proposalRebaseFrom(row: Row): StoredProposalRebase {
+  return {
+    id: RebaseId.parse(text(row, 'id')),
+    roomId: RoomId.parse(text(row, 'room_id')),
+    proposalId: ProposalId.parse(text(row, 'proposal_id')),
+    objectId: ObjectId.parse(text(row, 'object_id')),
+    fromBaseRevisionId: RevisionId.parse(text(row, 'from_base_id')),
+    fromPayload: json(row, 'from_payload_json'),
+    toBaseRevisionId: RevisionId.parse(text(row, 'to_base_id')),
+    payload: json(row, 'payload_json'),
+    runId: optionalText(row, 'run_id') === null ? null : RunId.parse(optionalText(row, 'run_id')),
+    seq: optionalNumeric(row, 'seq'),
+    createdAt: text(row, 'created_at'),
+  };
+}
 
 /** One room-scoped provider row. `apiKey` is read only to build the outbound client. */
 export function roomProviderFrom(row: Row): RoomProvider {

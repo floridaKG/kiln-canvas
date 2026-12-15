@@ -3,7 +3,9 @@ import {
   LoopId,
   ObjectId,
   RevisionId,
+  RebaseId,
   RoomMembership,
+  SharedRevisionPayload,
   type AgentSession,
   type AutoresearchLoop,
   type Branch,
@@ -57,6 +59,7 @@ import {
   optionalNumeric,
   optionalText,
   proposalFrom,
+  proposalRebaseFrom,
   reviewFrom,
   revisionFrom,
   roomFrom,
@@ -73,6 +76,7 @@ import {
   type Row,
   type StoredAgentSession,
   type StoredInvite,
+  type StoredProposalRebase,
   type StoredToken,
 } from './rows.ts';
 
@@ -604,6 +608,71 @@ export class Repository {
     const proposal = this.proposal(proposalId);
     if (proposal === null) throw new Error(`proposal ${proposalId} vanished during an update`);
     return proposal;
+  }
+
+  /**
+   * A re-base rewrites the draft's base and payload and nothing else: the id, the
+   * author, the origin and the creation time stay, because it is the same proposal.
+   */
+  updateProposalRebase(
+    proposalId: ProposalId,
+    baseRevisionId: RevisionId,
+    payload: SharedRevisionPayload,
+    updatedAt: IsoDateTime,
+  ): Proposal {
+    this.run(
+      'UPDATE proposals SET base_revision_id = ?, payload_json = ?, updated_at = ? WHERE id = ?',
+      baseRevisionId,
+      JSON.stringify(payload),
+      updatedAt,
+      proposalId,
+    );
+    const proposal = this.proposal(proposalId);
+    if (proposal === null) throw new Error(`proposal ${proposalId} vanished during a re-base`);
+    return proposal;
+  }
+
+  // --- proposal re-bases ----------------------------------------------------
+
+  insertProposalRebase(rebase: StoredProposalRebase): void {
+    this.run(
+      `INSERT INTO proposal_rebases (id, room_id, proposal_id, object_id, from_base_id,
+                                     from_payload_json, to_base_id, payload_json, run_id, seq,
+                                     created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+      rebase.id,
+      rebase.roomId,
+      rebase.proposalId,
+      rebase.objectId,
+      rebase.fromBaseRevisionId,
+      JSON.stringify(rebase.fromPayload),
+      rebase.toBaseRevisionId,
+      JSON.stringify(rebase.payload),
+      rebase.runId,
+      rebase.createdAt,
+    );
+  }
+
+  /** Stamps the broadcast sequence once the publish has assigned it. */
+  markProposalRebaseSeq(rebaseId: RebaseId, seq: number): void {
+    this.run('UPDATE proposal_rebases SET seq = ? WHERE id = ?', seq, rebaseId);
+  }
+
+  /** Every re-base in the room, oldest first: the replay index for proposal content. */
+  proposalRebases(roomId: RoomId): StoredProposalRebase[] {
+    return this.select(
+      'SELECT * FROM proposal_rebases WHERE room_id = ? ORDER BY created_at, id',
+      roomId,
+    ).map(proposalRebaseFrom);
+  }
+
+  /** The newest suite pinned for an object, which a re-base re-runs its checks against. */
+  latestSuiteForObject(objectId: ObjectId): CheckSuite | null {
+    const row = this.selectOne(
+      'SELECT * FROM check_suites WHERE object_id = ? ORDER BY created_at DESC, id DESC LIMIT 1',
+      objectId,
+    );
+    return row === null ? null : checkSuiteFrom(row);
   }
 
   // --- pin comments ---------------------------------------------------------

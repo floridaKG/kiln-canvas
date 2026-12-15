@@ -10,6 +10,7 @@ export const ErrorCode = z.enum([
   'not-found',
   'conflict',
   'stale-base-revision',
+  'rebase-conflict',
   'stale-sequence',
   'invalid',
   'internal',

@@ -57,7 +57,6 @@ import {
 import type { RoomHub } from './realtime/hub.ts';
 import {
   DEFAULT_ROOM_SETTINGS,
-  type AcceptMergeBody,
   type AddMemberBody,
   type AddedMemberResponse,
   type CreateBranchBody,
@@ -264,6 +263,9 @@ export class Authority {
       variants: this.repository.variants(roomId),
       trials: this.repository.trials(roomId),
       checkRuns: this.repository.checkRuns(roomId),
+      loopScores: this.repository.loopScores(roomId),
+      trialScores: this.repository.trialRecords(roomId),
+      variantDirections: this.repository.variantDirections(roomId),
     };
   }
 
@@ -640,12 +642,12 @@ export class Authority {
     return merge;
   }
 
-  acceptMerge(
-    session: Session,
-    roomId: RoomId,
-    mergeId: MergeRequestId,
-    input: AcceptMergeBody,
-  ): CherryPickRequest {
+  /**
+   * Promotion. The candidate content is the one the server composed and stored in
+   * `synthesize`; nothing a client sends can become the accepted revision, and only a
+   * human may accept. A target that has moved past the merge's own work is a 409.
+   */
+  acceptMerge(session: Session, roomId: RoomId, mergeId: MergeRequestId): CherryPickRequest {
     const merge = this.repository.merge(mergeId);
     if (merge === null || merge.roomId !== roomId) {
       throw notFound(`merge ${mergeId} is not in room ${roomId}`);
@@ -655,12 +657,28 @@ export class Authority {
     this.permit(session, 'merge.approve', roomId, targetCard.ownerSponsorId);
     if (merge.status === 'accepted') throw invalid(`merge ${mergeId} is already accepted`);
     if (merge.status === 'rejected') throw invalid(`merge ${mergeId} was rejected`);
-    if (input.candidate.type !== targetCard.type) {
-      throw invalid(`candidate type ${input.candidate.type} does not match card type ${targetCard.type}`);
+    if (merge.candidateRevisionId === null) {
+      throw invalid(
+        `merge ${mergeId} has no synthesized candidate; run POST /rooms/${roomId}/merges/${mergeId}/synthesize first`,
+      );
+    }
+    const composed = this.repository.revision(merge.candidateRevisionId);
+    if (composed === null) {
+      throw new Error(`merge ${mergeId} names a missing candidate ${merge.candidateRevisionId}`);
+    }
+    if (composed.payload.type !== targetCard.type) {
+      throw invalid(
+        `candidate type ${composed.payload.type} does not match card type ${targetCard.type}`,
+      );
     }
     const head = this.repository.headRevision(merge.targetObjectId);
     if (head === null) throw invalid(`card ${merge.targetObjectId} has no revisions`);
-    if (head.revisionId !== merge.targetRevisionId) {
+    const attempt = this.repository.mergeAttempt(mergeId);
+    // The merge's own synthesized candidate (or its last attempt) is this merge's
+    // work, not someone else's: it does not supersede the base. Any other head does.
+    const superseded =
+      head.revisionId !== merge.targetRevisionId && head.revisionId !== attempt.attemptRevisionId;
+    if (superseded) {
       throw staleBaseConflict({
         objectId: merge.targetObjectId,
         baseRevisionId: merge.targetRevisionId,
@@ -669,20 +687,25 @@ export class Authority {
     }
     const acceptedBy = requireHuman(session, 'accepting a cherry-pick merge');
     const acceptedAt = now();
-    // The accepting human lands the candidate, so the revision is theirs; the
-    // merge row keeps who requested it and which parts were taken.
+    // The accepting human lands the composed candidate, so the revision is theirs;
+    // its parent is the synthesized candidate, which keeps the trail intact.
     const candidate = Revision.parse({
       revisionId: newRevisionId(),
       objectId: merge.targetObjectId,
       parentRevisionId: head.revisionId,
       seq: head.seq + 1,
       author: acceptedBy,
-      payload: input.candidate,
+      payload: composed.payload,
       createdAt: acceptedAt,
     });
     const accepted = this.repository.transaction(() => {
       this.repository.insertRevision(candidate, roomId);
-      this.repository.updateCardContent(merge.targetObjectId, input.candidate, acceptedAt);
+      this.repository.updateCardContent(merge.targetObjectId, composed.payload, acceptedAt);
+      if (attempt.mergeBranchId !== null) {
+        // The merge branch carries the accepted revision, so the branch that was
+        // compared is also the branch that landed.
+        this.repository.updateBranchHead(attempt.mergeBranchId, candidate.revisionId);
+      }
       return this.repository.acceptMerge(mergeId, acceptedBy, candidate.revisionId, acceptedAt);
     });
     this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision: candidate }));

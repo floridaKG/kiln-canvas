@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WsServerEvent, type Card, type Room } from '@kiln/protocol';
 import { WebSocket, type RawData } from 'ws';
+import type { VariantGenerator } from '../src/generation/seam.ts';
 import { createKilnServer } from '../src/index.ts';
 import type { AddedMemberResponse, CreatedRoomResponse, IssuedTokenResponse } from '../src/schemas.ts';
 
@@ -19,10 +20,31 @@ export type TestServer = {
 };
 
 /** Real server, real port, real SQLite file: no transport is mocked anywhere. */
-export async function startServer(): Promise<TestServer> {
+export type ServerOptions = {
+  /** Reuse an existing database file, which is how a restart is simulated. */
+  readonly databasePath?: string;
+  /** Called by `close()`, so a temp directory can outlive one server instance. */
+  readonly cleanup?: () => void;
+  /** Injected so a test never depends on, or reaches for, the network. */
+  readonly variantGenerator?: VariantGenerator;
+};
+
+export function tempDatabasePath(): { readonly databasePath: string; readonly cleanup: () => void } {
   const directory = mkdtempSync(join(tmpdir(), 'kiln-room-'));
-  const databasePath = join(directory, 'room.sqlite');
-  const kiln = createKilnServer({ databasePath });
+  return {
+    databasePath: join(directory, 'room.sqlite'),
+    cleanup: () => rmSync(directory, { recursive: true, force: true }),
+  };
+}
+
+export async function startServer(options: ServerOptions = {}): Promise<TestServer> {
+  const owned = options.databasePath === undefined ? tempDatabasePath() : null;
+  const databasePath = options.databasePath ?? owned?.databasePath ?? '';
+  const cleanup = options.cleanup ?? owned?.cleanup;
+  const kiln = createKilnServer({
+    databasePath,
+    ...(options.variantGenerator === undefined ? {} : { variantGenerator: options.variantGenerator }),
+  });
   const bound = await kiln.listen(0);
   return {
     url: bound.url,
@@ -30,7 +52,7 @@ export async function startServer(): Promise<TestServer> {
     databasePath,
     close: async () => {
       await kiln.close();
-      rmSync(directory, { recursive: true, force: true });
+      cleanup?.();
     },
   };
 }

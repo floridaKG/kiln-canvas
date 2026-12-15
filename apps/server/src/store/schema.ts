@@ -152,6 +152,8 @@ CREATE TABLE IF NOT EXISTS merges (
   target_revision_id    TEXT NOT NULL,
   parts_json            TEXT NOT NULL,
   candidate_revision_id TEXT,
+  merge_branch_id       TEXT,
+  attempt_revision_id   TEXT,
   conflict              TEXT NOT NULL,
   status                TEXT NOT NULL,
   requested_by_json     TEXT NOT NULL,
@@ -202,17 +204,26 @@ CREATE TABLE IF NOT EXISTS loops (
   iteration_budget  INTEGER NOT NULL,
   iterations_used   INTEGER NOT NULL,
   status            TEXT NOT NULL,
+  best_score        REAL,
+  best_variant_id   TEXT,
   created_at        TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS variants (
-  id           TEXT PRIMARY KEY,
-  loop_id      TEXT NOT NULL REFERENCES loops(id),
-  branch_id    TEXT NOT NULL REFERENCES branches(id),
-  label        TEXT NOT NULL,
-  params_json  TEXT NOT NULL,
-  revision_id  TEXT NOT NULL,
-  created_at   TEXT NOT NULL
+  id                 TEXT PRIMARY KEY,
+  loop_id            TEXT NOT NULL REFERENCES loops(id),
+  branch_id          TEXT NOT NULL REFERENCES branches(id),
+  label              TEXT NOT NULL,
+  params_json        TEXT NOT NULL,
+  revision_id        TEXT NOT NULL,
+  parent_variant_id  TEXT,
+  rationale          TEXT,
+  created_at         TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS variant_sources (
+  variant_id   TEXT PRIMARY KEY REFERENCES variants(id),
+  source_json  TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS trials (
@@ -222,6 +233,7 @@ CREATE TABLE IF NOT EXISTS trials (
   variant_id    TEXT NOT NULL REFERENCES variants(id),
   run_id        TEXT NOT NULL REFERENCES check_runs(id),
   score         REAL NOT NULL,
+  score_delta   REAL NOT NULL,
   outcome_json  TEXT NOT NULL,
   measured_at   TEXT NOT NULL
 ) STRICT;
@@ -243,3 +255,27 @@ CREATE INDEX IF NOT EXISTS decisions_by_room ON decisions(room_id);
 CREATE INDEX IF NOT EXISTS reviews_by_room ON reviews(room_id);
 CREATE INDEX IF NOT EXISTS merges_by_room ON merges(room_id);
 `;
+
+/**
+ * Columns added after a table first shipped. `CREATE TABLE IF NOT EXISTS` leaves an
+ * existing database untouched, so a live room would otherwise keep the old shape;
+ * each entry is applied only when `PRAGMA table_info` says the column is missing,
+ * which keeps opening a database idempotent.
+ *
+ * `variants.parent_variant_id` carries no foreign key on purpose: the parent is a
+ * self-reference validated by the loop surface, and a self-referencing FK makes the
+ * additive migration path harder to reason about for no extra guarantee.
+ */
+export const COLUMN_MIGRATIONS: readonly {
+  readonly table: string;
+  readonly column: string;
+  readonly definition: string;
+}[] = [
+  { table: 'variants', column: 'parent_variant_id', definition: 'TEXT' },
+  { table: 'variants', column: 'rationale', definition: 'TEXT' },
+  { table: 'trials', column: 'score_delta', definition: 'REAL NOT NULL DEFAULT 0' },
+  { table: 'loops', column: 'best_score', definition: 'REAL' },
+  { table: 'loops', column: 'best_variant_id', definition: 'TEXT' },
+  { table: 'merges', column: 'merge_branch_id', definition: 'TEXT' },
+  { table: 'merges', column: 'attempt_revision_id', definition: 'TEXT' },
+];

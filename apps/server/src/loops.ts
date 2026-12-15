@@ -1,5 +1,6 @@
 import {
   AutoresearchLoop,
+  Branch,
   CheckRun,
   CheckResult,
   CheckSuite,
@@ -7,8 +8,12 @@ import {
   Trial,
   Variant,
   LoopId,
+  VariantId,
+  type BranchId,
   type CheckStatus,
-  type PrototypeSource,
+  type MetricDirection,
+  type ObjectId,
+  type RevisionId,
   type RoomId,
   type RunStatus,
   type TrialOutcome,
@@ -17,8 +22,12 @@ import type { Authority } from './authority.ts';
 import type { Session } from './auth.ts';
 import { staticCheckEvaluator, type CheckEvaluator } from './checks/evaluator.ts';
 import { now } from './clock.ts';
-import { invalid, notFound } from './errors.ts';
+import { invalid, notFound, upstream } from './errors.ts';
+import { asApiError } from './generation/failure.ts';
+import { renderSource } from './generation/render.ts';
+import type { ProposedVariant, VariantGenerator, VariantRequest } from './generation/seam.ts';
 import {
+  newBranchId,
   newLoopId,
   newRunId,
   newRevisionId,
@@ -27,30 +36,35 @@ import {
   newVariantId,
 } from './ids.ts';
 import type { RoomHub } from './realtime/hub.ts';
-import type { CreateLoopBody, CreatedLoopResponse, RecordTrialBody, TrialResponse } from './schemas.ts';
+import type {
+  CreatedLoopResponse,
+  CreateLoopBody,
+  CreateVariantBody,
+  CreatedVariantResponse,
+  LoopTreeResponse,
+  RaceBody,
+  RaceCandidate,
+  RaceResponse,
+  RecordTrialBody,
+  TrialRecord,
+  TrialResponse,
+  VariantNode,
+} from './schemas.ts';
 import type { Repository } from './store/repository.ts';
-
-/**
- * Variant parameters are substituted into `{{name}}` placeholders in the prototype
- * source. That is the whole contract between a racing parameter set and the source
- * it produces: no template engine, no evaluation of caller-supplied code.
- */
-export function renderVariantSource(
-  source: PrototypeSource,
-  params: Readonly<Record<string, string | number | boolean>>,
-): PrototypeSource {
-  const render = (text: string): string =>
-    text.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (placeholder: string, name: string) => {
-      const value = params[name];
-      return value === undefined ? placeholder : String(value);
-    });
-  return { html: render(source.html), css: render(source.css), js: render(source.js) };
-}
 
 function exitCode(status: CheckStatus): number | null {
   if (status === 'passed') return 0;
   if (status === 'failed') return 1;
   return null;
+}
+
+/** A measured race candidate plus the one thing the wire shape does not carry. */
+type ScoredCandidate = RaceCandidate & { readonly passes: boolean };
+
+/** The best of a set of measurements, in the loop's own direction. */
+function bestOf(scores: readonly number[], direction: MetricDirection): number | null {
+  if (scores.length === 0) return null;
+  return direction === 'maximize' ? Math.max(...scores) : Math.min(...scores);
 }
 
 /**
@@ -63,17 +77,20 @@ export class LoopRunner {
   private readonly repository: Repository;
   private readonly hub: RoomHub;
   private readonly authority: Authority;
+  private readonly generator: VariantGenerator;
   private readonly evaluator: CheckEvaluator;
 
   constructor(
     repository: Repository,
     hub: RoomHub,
     authority: Authority,
+    generator: VariantGenerator,
     evaluator: CheckEvaluator = staticCheckEvaluator,
   ) {
     this.repository = repository;
     this.hub = hub;
     this.authority = authority;
+    this.generator = generator;
     this.evaluator = evaluator;
   }
 
@@ -111,16 +128,337 @@ export class LoopRunner {
     return { loop, suite };
   }
 
+  /**
+   * Enters one direction into the race. A variant is bound to a branch and a
+   * revision, may name a parent variant (a direction derived from an earlier kept
+   * variant), and carries no measurement yet: `recordTrial` measures it.
+   */
+  createVariant(
+    session: Session,
+    roomId: RoomId,
+    loopId: LoopId,
+    input: CreateVariantBody,
+  ): CreatedVariantResponse {
+    const loop = this.requireLoop(roomId, loopId);
+    const card = this.authority.requireCard(roomId, loop.objectId);
+    this.authority.permit(session, 'revision.propose', roomId, card.ownerSponsorId);
+    if (loop.status === 'converged' || loop.status === 'abandoned') {
+      throw invalid(`loop ${loop.id} is ${loop.status}`);
+    }
+    const branch = this.requireBranch(roomId, loop.objectId, input.branchId);
+    const revision = this.requireBoundRevision(loop.objectId, branch, input.revisionId);
+    const parent =
+      input.parentVariantId === undefined
+        ? null
+        : this.requireParentVariant(loop, input.parentVariantId);
+    const createdAt = now();
+    const variant = Variant.parse({
+      id: newVariantId(),
+      loopId: loop.id,
+      branchId: branch.id,
+      label: input.direction.label,
+      params: input.params,
+      revisionId: revision.revisionId,
+      createdAt,
+    });
+    const rationale = input.direction.rationale ?? null;
+    this.repository.insertVariant(variant, {
+      rationale,
+      parentVariantId: parent === null ? null : parent.id,
+    });
+    // A created direction has no dedicated v1 wire event: the locked `WsServerEvent`
+    // union has none for a variant. Publishing the authoritative snapshot is this
+    // server's convention for such a change, so a live client gets a sequence to
+    // resync the tree from (`GET /rooms/:roomId/loops/:loopId`).
+    this.authority.publishSnapshot(roomId);
+    const score = this.repository.loopScore(loop.id);
+    return {
+      variant,
+      direction: {
+        variantId: variant.id,
+        label: variant.label,
+        rationale,
+        parentVariantId: parent === null ? null : parent.id,
+      },
+      branch,
+      revision,
+      score,
+    };
+  }
+
+  /**
+   * The variant tree: roots plus every descendant, each with the branch and revision
+   * it is bound to, its trials with their deltas, its best score and whether it was
+   * kept or discarded. One read rebuilds the whole race.
+   */
+  loopTree(session: Session, roomId: RoomId, loopId: LoopId): LoopTreeResponse {
+    const loop = this.requireLoop(roomId, loopId);
+    const card = this.authority.requireCard(roomId, loop.objectId);
+    this.authority.permit(session, 'room.read', roomId, card.ownerSponsorId);
+    const suite = this.repository.checkSuite(loop.suiteId);
+    if (suite === null) throw new Error(`loop ${loop.id} references a missing suite ${loop.suiteId}`);
+    const variants = this.repository.variantsForLoop(loop.id);
+    const directions = new Map(
+      this.repository.variantDirectionsForLoop(loop.id).map((entry) => [entry.variantId, entry]),
+    );
+    const records = this.repository.trialsForLoop(loop.id);
+    const branches = new Map(
+      this.repository.branchesForObject(loop.objectId).map((branch) => [branch.id, branch]),
+    );
+    const sources = this.repository.variantSourcesForLoop(loop.id);
+    const nodes: VariantNode[] = [];
+    for (const variant of variants) {
+      const direction = directions.get(variant.id);
+      if (direction === undefined) throw new Error(`variant ${variant.id} vanished during a read`);
+      const branch = branches.get(variant.branchId);
+      if (branch === undefined) {
+        throw new Error(`variant ${variant.id} is bound to a missing branch ${variant.branchId}`);
+      }
+      const revision = this.repository.revision(variant.revisionId);
+      if (revision === null) {
+        throw new Error(`variant ${variant.id} is bound to a missing revision ${variant.revisionId}`);
+      }
+      const trials: TrialRecord[] = records
+        .filter((record) => record.trial.variantId === variant.id)
+        .map((record) => ({ trial: record.trial, scoreDelta: record.scoreDelta }));
+      nodes.push({
+        variant,
+        direction,
+        branch,
+        revision,
+        source: sources.get(variant.id) ?? null,
+        trials,
+        bestScore: bestOf(
+          trials.map((record) => record.trial.score),
+          loop.direction,
+        ),
+        state: this.variantState(trials),
+        childVariantIds: variants
+          .filter((candidate) => directions.get(candidate.id)?.parentVariantId === variant.id)
+          .map((candidate) => candidate.id),
+      });
+    }
+    const known = new Set(nodes.map((node) => node.variant.id));
+    return {
+      loop,
+      suite,
+      score: this.repository.loopScore(loop.id),
+      roots: nodes
+        .filter(
+          (node) =>
+            node.direction.parentVariantId === null || !known.has(node.direction.parentVariantId),
+        )
+        .map((node) => node.variant.id),
+      variants: nodes,
+    };
+  }
+
+  /**
+   * Race Directions: ask the generator for `count` candidates, measure every one with
+   * the loop's pinned suite, persist a variant, a run and a trial per candidate, and
+   * keep only the best passing one. A race is one step for the human and `count`
+   * iterations for the loop, so the budget is checked up front.
+   */
+  async race(
+    session: Session,
+    roomId: RoomId,
+    loopId: LoopId,
+    input: RaceBody,
+  ): Promise<RaceResponse> {
+    const loop = this.requireLoop(roomId, loopId);
+    const card = this.authority.requireCard(roomId, loop.objectId);
+    this.authority.permit(session, 'revision.propose', roomId, card.ownerSponsorId);
+    if (loop.status === 'converged' || loop.status === 'abandoned') {
+      throw invalid(`loop ${loop.id} is ${loop.status}`);
+    }
+    const remaining = loop.iterationBudget - loop.iterationsUsed;
+    if (input.count > remaining) {
+      throw invalid(
+        `loop ${loop.id} has ${remaining} iteration(s) left and the race asks for ${input.count}`,
+      );
+    }
+    if (card.type !== 'prototype') {
+      throw invalid(`a race measures a prototype; ${card.id} is a ${card.type} card`);
+    }
+    const suite = this.repository.checkSuite(loop.suiteId);
+    if (suite === null) throw new Error(`loop ${loop.id} references a missing suite ${loop.suiteId}`);
+    const head = this.repository.headRevision(loop.objectId);
+    if (head === null) throw invalid(`card ${loop.objectId} has no revisions`);
+    if (head.payload.type !== 'prototype') {
+      throw invalid(`revision ${head.revisionId} carries no prototype source to measure`);
+    }
+    const proposed = await this.generate({
+      card,
+      baseRevision: { revisionId: head.revisionId, source: head.payload.source },
+      suite,
+      count: input.count,
+      ...(input.direction === undefined ? {} : { direction: input.direction }),
+    });
+    const branch = this.raceBranch(roomId, loop, head, session);
+    const prior = this.repository.trialsForLoop(loop.id);
+    const baseline = prior[0] === undefined ? 0 : prior[0].trial.score;
+
+    const candidates: ScoredCandidate[] = [];
+    for (const candidate of proposed) {
+      const startedAt = now();
+      const startedAtMs = performance.now();
+      const outcomes = this.evaluator.evaluate(candidate.source, suite.checks);
+      const durationMs = Math.max(0, Math.round(performance.now() - startedAtMs));
+      const finishedAt = now();
+      const results: CheckResult[] = outcomes.map((outcome) => ({
+        checkId: outcome.checkId,
+        status: outcome.status,
+        exitCode: exitCode(outcome.status),
+        detail: outcome.detail.slice(0, 1000),
+        durationMs,
+      }));
+      const passed = outcomes.filter((outcome) => outcome.status === 'passed').length;
+      const failed = outcomes.filter((outcome) => outcome.status === 'failed').length;
+      const skipped = outcomes.filter((outcome) => outcome.status === 'skipped').length;
+      const total = outcomes.length;
+      const score = total === 0 ? 0 : passed / total;
+      const run = CheckRun.parse({
+        id: newRunId(),
+        suiteId: suite.id,
+        roomId,
+        objectId: loop.objectId,
+        revisionId: head.revisionId,
+        status: failed === 0 ? 'passed' : 'failed',
+        results,
+        startedAt,
+        finishedAt,
+      });
+      const variant = Variant.parse({
+        id: newVariantId(),
+        loopId: loop.id,
+        branchId: branch.id,
+        label: candidate.direction.label,
+        params: {},
+        revisionId: head.revisionId,
+        createdAt: startedAt,
+      });
+      const trial = Trial.parse({
+        id: newTrialId(),
+        loopId: loop.id,
+        variantId: variant.id,
+        runId: run.id,
+        score,
+        outcome: { outcome: 'discard' },
+        measuredAt: finishedAt,
+      });
+      candidates.push({
+        variant,
+        direction: {
+          variantId: variant.id,
+          label: candidate.direction.label,
+          rationale: candidate.direction.rationale,
+          parentVariantId: null,
+        },
+        run,
+        trial,
+        scoreDelta: score - baseline,
+        source: candidate.source,
+        // A skipped check is not evidence, so only a clean candidate can be kept.
+        passes: total > 0 && failed === 0 && skipped === 0,
+      });
+    }
+
+    const winner = this.winnerOf(candidates, loop.direction);
+    const produced: Revision | null =
+      winner === null
+        ? null
+        : Revision.parse({
+            revisionId: newRevisionId(),
+            objectId: loop.objectId,
+            parentRevisionId: head.revisionId,
+            seq: head.seq + 1,
+            author: session.actor,
+            payload: { ...head.payload, source: winner.source },
+            createdAt: now(),
+          });
+    // One decision per candidate: only the winner carries the revision it landed.
+    const decided = candidates.map((candidate) => ({
+      candidate,
+      trial:
+        produced !== null && candidate.variant.id === winner?.variant.id
+          ? Trial.parse({
+              ...candidate.trial,
+              outcome: { outcome: 'keep', producedRevisionId: produced.revisionId },
+            })
+          : candidate.trial,
+    }));
+    const measured = [...prior.map((record) => record.trial), ...decided.map((entry) => entry.trial)];
+    const bestScore = bestOf(
+      measured.map((entry) => entry.score),
+      loop.direction,
+    );
+    const bestVariantId = this.bestVariantOf(measured, loop.direction);
+    const iterationsUsed = loop.iterationsUsed + decided.length;
+    const nextStatus = iterationsUsed >= loop.iterationBudget ? 'converged' : 'running';
+
+    const updated = this.repository.transaction(() => {
+      for (const { candidate, trial } of decided) {
+        this.repository.insertVariant(candidate.variant, {
+          rationale: candidate.direction.rationale,
+          parentVariantId: null,
+        });
+        this.repository.insertVariantSource(candidate.variant.id, candidate.source);
+        this.repository.insertCheckRun(candidate.run);
+        this.repository.insertTrial(trial, roomId, candidate.scoreDelta);
+      }
+      if (produced !== null) {
+        this.repository.insertRevision(produced, roomId);
+        this.repository.updateCardContent(loop.objectId, produced.payload, produced.createdAt);
+        this.repository.updateBranchHead(branch.id, produced.revisionId);
+      }
+      this.repository.updateLoopBest(loop.id, bestScore, bestVariantId);
+      const progressed = this.repository.updateLoopProgress(loop.id, iterationsUsed, nextStatus);
+      const raced = this.repository.branch(branch.id);
+      if (raced === null) throw new Error(`race branch ${branch.id} vanished during a race`);
+      return { loop: progressed, branch: raced };
+    });
+
+    for (const { candidate, trial } of decided) {
+      this.hub.publish(roomId, (seq) => ({ type: 'server.checkRunRecorded', seq, run: candidate.run }));
+      this.hub.publish(roomId, (seq) => ({ type: 'server.trialRecorded', seq, trial }));
+    }
+    if (produced !== null) {
+      this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision: produced }));
+      this.hub.publish(roomId, (seq) => ({
+        type: 'server.cardDelta',
+        seq,
+        delta: { op: 'upsert', card: this.authority.requireCard(roomId, loop.objectId) },
+      }));
+      this.authority.publishStaleness(roomId, loop.objectId);
+    }
+    // `variant.created` has no member in the locked `WsServerEvent` union, so the
+    // race ends with the authoritative snapshot: a live client gets one sequence to
+    // resync the tree from instead of an event it could not parse.
+    this.authority.publishSnapshot(roomId);
+    return {
+      loop: updated.loop,
+      score: { bestScore, bestVariantId },
+      branch: updated.branch,
+      variants: decided.map(({ candidate, trial }) => ({
+        variant: candidate.variant,
+        direction: candidate.direction,
+        run: candidate.run,
+        trial,
+        scoreDelta: candidate.scoreDelta,
+        source: candidate.source,
+      })),
+      keptVariantId: winner === null ? null : winner.variant.id,
+      keptRevisionId: produced === null ? null : produced.revisionId,
+    };
+  }
+
   recordTrial(
     session: Session,
     roomId: RoomId,
     loopId: LoopId,
     input: RecordTrialBody,
   ): TrialResponse {
-    const loop = this.repository.loop(loopId);
-    if (loop === null || loop.roomId !== roomId) {
-      throw notFound(`loop ${loopId} is not in room ${roomId}`);
-    }
+    const loop = this.requireLoop(roomId, loopId);
     const card = this.authority.requireCard(roomId, loop.objectId);
     this.authority.permit(session, 'revision.propose', roomId, card.ownerSponsorId);
     if (loop.status === 'converged' || loop.status === 'abandoned') {
@@ -145,8 +483,9 @@ export class LoopRunner {
     const head = this.repository.headRevision(loop.objectId);
     if (head === null) throw invalid(`card ${loop.objectId} has no revisions`);
 
+    const raced = this.resolveRacedVariant(loop, input, branch, baseRevision);
     const startedAt = now();
-    const rendered = renderVariantSource(baseRevision.payload.source, input.params);
+    const rendered = renderSource(baseRevision.payload.source, raced.params);
     const startedAtMs = performance.now();
     const outcomes = this.evaluator.evaluate(rendered, suite.checks);
     const durationMs = Math.max(0, Math.round(performance.now() - startedAtMs));
@@ -168,15 +507,17 @@ export class LoopRunner {
     const runStatus: RunStatus = failed === 0 ? 'passed' : 'failed';
     const score = total === 0 ? 0 : passed / total;
 
-    const variant = Variant.parse({
-      id: newVariantId(),
-      loopId: loop.id,
-      branchId: branch.id,
-      label: input.label,
-      params: input.params,
-      revisionId: baseRevision.revisionId,
-      createdAt: startedAt,
-    });
+    const variant =
+      raced.variant ??
+      Variant.parse({
+        id: newVariantId(),
+        loopId: loop.id,
+        branchId: branch.id,
+        label: input.label,
+        params: input.params,
+        revisionId: baseRevision.revisionId,
+        createdAt: startedAt,
+      });
     const run = CheckRun.parse({
       id: newRunId(),
       suiteId: suite.id,
@@ -213,17 +554,33 @@ export class LoopRunner {
       measuredAt: finishedAt,
     });
 
+    // The delta is measured against the direction this variant descends from: its
+    // parent variant's best, or the loop's baseline (its first trial) when it is a
+    // root. A root's first trial therefore deltas against 0.
+    const prior = this.repository.trialsForLoop(loop.id);
+    const reference = this.referenceScore(loop, raced.parentVariantId, prior);
+    const scoreDelta = score - reference;
+    const measured = [...prior.map((record) => record.trial), trial];
+    const bestScore = bestOf(
+      measured.map((entry) => entry.score),
+      loop.direction,
+    );
+    const bestVariantId = this.bestVariantOf(measured, loop.direction);
+
     const iterationsUsed = loop.iterationsUsed + 1;
     const nextStatus = iterationsUsed >= loop.iterationBudget ? 'converged' : 'running';
     const updatedLoop = this.repository.transaction(() => {
-      this.repository.insertVariant(variant);
+      if (raced.variant === null) {
+        this.repository.insertVariant(variant, { rationale: null, parentVariantId: null });
+      }
       this.repository.insertCheckRun(run);
-      this.repository.insertTrial(trial, roomId);
+      this.repository.insertTrial(trial, roomId, scoreDelta);
       if (produced !== null) {
         this.repository.insertRevision(produced, roomId);
         this.repository.updateCardContent(loop.objectId, produced.payload, finishedAt);
         this.repository.updateBranchHead(branch.id, produced.revisionId);
       }
+      this.repository.updateLoopBest(loop.id, bestScore, bestVariantId);
       return this.repository.updateLoopProgress(loop.id, iterationsUsed, nextStatus);
     });
 
@@ -238,6 +595,208 @@ export class LoopRunner {
       }));
       this.authority.publishStaleness(roomId, loop.objectId);
     }
-    return { variant, run, trial, loop: updatedLoop };
+    return {
+      variant,
+      run,
+      trial,
+      loop: updatedLoop,
+      scoreDelta,
+      score: { bestScore, bestVariantId },
+    };
+  }
+
+  /** One generator call, with its failures mapped onto the room's error surface. */
+  private async generate(request: VariantRequest): Promise<readonly ProposedVariant[]> {
+    let proposed: readonly ProposedVariant[];
+    try {
+      proposed = await this.generator.generate(request);
+    } catch (error) {
+      const mapped = asApiError(error);
+      if (mapped !== null) throw mapped;
+      throw error;
+    }
+    if (proposed.length === 0) {
+      throw upstream(`the variant generator proposed no candidates for loop ${request.suite.objectId}`);
+    }
+    return proposed;
+  }
+
+  /**
+   * A race needs a branch to bind its variants to, and reusing one named after the
+   * loop keeps a second race in the same place instead of minting a branch per run.
+   * The race branch follows the card's head, so a variant is always bound to a
+   * revision the branch actually has.
+   */
+  private raceBranch(
+    roomId: RoomId,
+    loop: AutoresearchLoop,
+    head: Revision,
+    session: Session,
+  ): Branch {
+    const name = `race ${loop.id}`;
+    const existing = this.repository
+      .branchesForObject(loop.objectId)
+      .find((branch) => branch.name === name);
+    if (existing !== undefined) {
+      if (existing.headRevisionId !== head.revisionId) {
+        this.repository.updateBranchHead(existing.id, head.revisionId);
+      }
+      const updated = this.repository.branch(existing.id);
+      if (updated === null) throw new Error(`race branch ${existing.id} vanished during a race`);
+      return updated;
+    }
+    const branch = Branch.parse({
+      id: newBranchId(),
+      roomId,
+      objectId: loop.objectId,
+      name,
+      parentRevisionId: head.revisionId,
+      headRevisionId: head.revisionId,
+      createdBy: session.actor,
+      createdAt: now(),
+    });
+    this.repository.insertBranch(branch);
+    return branch;
+  }
+
+  /** The best passing candidate; a tie keeps the earlier one. */
+  private winnerOf(
+    candidates: readonly ScoredCandidate[],
+    direction: MetricDirection,
+  ): ScoredCandidate | null {
+    let winner: ScoredCandidate | null = null;
+    for (const candidate of candidates) {
+      if (!candidate.passes) continue;
+      if (winner === null) {
+        winner = candidate;
+        continue;
+      }
+      const improves =
+        direction === 'maximize'
+          ? candidate.trial.score > winner.trial.score
+          : candidate.trial.score < winner.trial.score;
+      if (improves) winner = candidate;
+    }
+    return winner;
+  }
+
+  private requireLoop(roomId: RoomId, loopId: LoopId): AutoresearchLoop {
+    const loop = this.repository.loop(loopId);
+    if (loop === null || loop.roomId !== roomId) {
+      throw notFound(`loop ${loopId} is not in room ${roomId}`);
+    }
+    return loop;
+  }
+
+  private requireBranch(roomId: RoomId, objectId: ObjectId, branchId: BranchId): Branch {
+    const branch = this.repository.branch(branchId);
+    if (branch === null || branch.roomId !== roomId || branch.objectId !== objectId) {
+      throw invalid(`branch ${branchId} is not a branch of ${objectId}`);
+    }
+    return branch;
+  }
+
+  /**
+   * A variant is bound to a revision on its branch: the branch's parent revision
+   * (the fork point) or its head (what the branch has landed since). Anything else
+   * is a revision the branch never had, so the binding would be a fiction.
+   */
+  private requireBoundRevision(
+    objectId: ObjectId,
+    branch: Branch,
+    revisionId: RevisionId,
+  ): Revision {
+    const revision = this.repository.revision(revisionId);
+    if (revision === null || revision.objectId !== objectId) {
+      throw invalid(`revision ${revisionId} does not belong to ${objectId}`);
+    }
+    if (
+      revision.revisionId !== branch.parentRevisionId &&
+      revision.revisionId !== branch.headRevisionId
+    ) {
+      throw invalid(
+        `revision ${revisionId} is not bound to branch ${branch.id} (parent ${branch.parentRevisionId}, head ${branch.headRevisionId})`,
+      );
+    }
+    return revision;
+  }
+
+  private requireParentVariant(loop: AutoresearchLoop, variantId: VariantId): Variant {
+    const parent = this.repository.variant(variantId);
+    if (parent === null || parent.loopId !== loop.id) {
+      throw invalid(`parent variant ${variantId} is not a variant of loop ${loop.id}`);
+    }
+    return parent;
+  }
+
+
+  private variantState(trials: readonly TrialRecord[]): VariantNode['state'] {
+    if (trials.length === 0) return 'pending';
+    return trials.some((record) => record.trial.outcome.outcome === 'keep') ? 'kept' : 'discarded';
+  }
+
+  /**
+   * A trial either measures a variant the caller already entered into the race, or
+   * mints one on the spot (the v1 shape). The raced variant supplies its own params,
+   * branch and revision, so a measurement can never be attributed to a direction it
+   * did not come from.
+   */
+  private resolveRacedVariant(
+    loop: AutoresearchLoop,
+    input: RecordTrialBody,
+    branch: Branch,
+    baseRevision: Revision,
+  ): {
+    readonly variant: Variant | null;
+    readonly params: Readonly<Record<string, string | number | boolean>>;
+    readonly parentVariantId: VariantId | null;
+  } {
+    if (input.variantId === undefined) {
+      return { variant: null, params: input.params, parentVariantId: null };
+    }
+    const variant = this.repository.variant(input.variantId);
+    if (variant === null || variant.loopId !== loop.id) {
+      throw invalid(`variant ${input.variantId} is not a variant of loop ${loop.id}`);
+    }
+    if (variant.branchId !== branch.id) {
+      throw invalid(`variant ${variant.id} is bound to branch ${variant.branchId}, not ${branch.id}`);
+    }
+    if (variant.revisionId !== baseRevision.revisionId) {
+      throw invalid(
+        `variant ${variant.id} is bound to revision ${variant.revisionId}, not ${baseRevision.revisionId}`,
+      );
+    }
+    const direction = this.repository.variantDirection(variant.id);
+    if (direction === null) throw new Error(`variant ${variant.id} vanished during a read`);
+    return { variant, params: variant.params, parentVariantId: direction.parentVariantId };
+  }
+
+  private referenceScore(
+    loop: AutoresearchLoop,
+    parentVariantId: VariantId | null,
+    prior: readonly { readonly trial: Trial }[],
+  ): number {
+    if (parentVariantId !== null) {
+      const parentScores = prior
+        .filter((record) => record.trial.variantId === parentVariantId)
+        .map((record) => record.trial.score);
+      const parentBest = bestOf(parentScores, loop.direction);
+      if (parentBest !== null) return parentBest;
+    }
+    const baseline = prior[0];
+    return baseline === undefined ? 0 : baseline.trial.score;
+  }
+
+  private bestVariantOf(measured: readonly Trial[], direction: MetricDirection): VariantId | null {
+    let best: Trial | null = null;
+    for (const trial of measured) {
+      if (best === null) {
+        best = trial;
+        continue;
+      }
+      const improves = direction === 'maximize' ? trial.score > best.score : trial.score < best.score;
+      if (improves) best = trial;
+    }
+    return best === null ? null : best.variantId;
   }
 }

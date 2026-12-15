@@ -18,6 +18,7 @@ import {
   MetricDirection,
   ObjectId,
   ProposalDraft,
+  PrototypeSource,
   ProposalOrigin,
   ReviewFinding,
   Revision,
@@ -33,11 +34,14 @@ import {
   SponsorColor,
   SponsorId,
   CausalEdge,
+  CherryPickRequest,
   Decision,
   RevisionId,
   RoomId,
+  LoopId,
   Trial,
   Variant,
+  VariantId,
   boundedString,
 } from '@kiln/protocol';
 import { z } from 'zod';
@@ -166,12 +170,11 @@ export const CreateMergeBody = z.strictObject({
 export type CreateMergeBody = z.infer<typeof CreateMergeBody>;
 
 /**
- * The synthesized candidate is supplied by whoever ran the cherry-pick (canvas or
- * agent); the server lands it as a revision only when a human accepts.
+ * Accept carries no content: the candidate is the one `synthesize` composed and
+ * stored server-side. A body that tries to supply `candidate` is refused rather than
+ * silently ignored, so a client can never believe it promoted its own payload.
  */
-export const AcceptMergeBody = z.strictObject({
-  candidate: SharedRevisionPayload,
-});
+export const AcceptMergeBody = z.strictObject({});
 export type AcceptMergeBody = z.infer<typeof AcceptMergeBody>;
 
 export const CreateBranchBody = z.strictObject({
@@ -202,16 +205,158 @@ export const RecordTrialBody = z.strictObject({
   revisionId: RevisionId,
   label: boundedString(80),
   params: z.record(z.string(), z.union([z.string(), FiniteNumber, z.boolean()])),
+  // A racing variant is created first (`POST .../variants`) and measured by naming
+  // it here; without it the trial mints its own variant, as v1 did.
+  variantId: VariantId.optional(),
 });
 export type RecordTrialBody = z.infer<typeof RecordTrialBody>;
+
+/**
+ * The direction a variant races in. `Variant` is a locked protocol shape with no
+ * room for a rationale or a parent, so the direction and the tree edge travel in
+ * this server-owned schema and are persisted beside the variant row.
+ */
+export const VariantDirection = z.strictObject({
+  variantId: VariantId,
+  label: boundedString(80),
+  rationale: boundedString(300).nullable(),
+  parentVariantId: VariantId.nullable(),
+});
+export type VariantDirection = z.infer<typeof VariantDirection>;
+
+/** One direction entered into a race, bound to a branch and a revision. */
+export const CreateVariantBody = z.strictObject({
+  branchId: BranchId,
+  revisionId: RevisionId,
+  direction: z.strictObject({
+    label: boundedString(80),
+    rationale: boundedString(300).optional(),
+  }),
+  params: z.record(z.string(), z.union([z.string(), FiniteNumber, z.boolean()])),
+  parentVariantId: VariantId.optional(),
+});
+export type CreateVariantBody = z.infer<typeof CreateVariantBody>;
+
+/** Where a loop stands: the best score so far and the variant that produced it. */
+export const LoopScore = z.strictObject({
+  bestScore: FiniteNumber.nullable(),
+  bestVariantId: VariantId.nullable(),
+});
+export type LoopScore = z.infer<typeof LoopScore>;
+
+export const LoopScoreEntry = z.strictObject({
+  loopId: LoopId,
+  bestScore: FiniteNumber.nullable(),
+  bestVariantId: VariantId.nullable(),
+});
+export type LoopScoreEntry = z.infer<typeof LoopScoreEntry>;
+
+/** A trial and the delta the loop measured it against. */
+export const TrialRecord = z.strictObject({
+  trial: Trial,
+  scoreDelta: FiniteNumber,
+});
+export type TrialRecord = z.infer<typeof TrialRecord>;
+
+/**
+ * One node of the variant tree. `kept` means a trial on this variant landed a
+ * revision, `discarded` means it was measured and rejected, `pending` means the
+ * direction is entered but not yet measured.
+ */
+export const VariantNode = z.strictObject({
+  variant: Variant,
+  direction: VariantDirection,
+  branch: Branch,
+  revision: Revision,
+  // The source a generator proposed for this variant; null for a direction a client
+  // entered by hand, whose source is the revision it is bound to.
+  source: PrototypeSource.nullable(),
+  trials: z.array(TrialRecord),
+  bestScore: FiniteNumber.nullable(),
+  state: z.enum(['kept', 'discarded', 'pending']),
+  childVariantIds: z.array(VariantId),
+});
+export type VariantNode = z.infer<typeof VariantNode>;
+
+/** Roots plus every descendant, so a client can rebuild the tree from one read. */
+export const LoopTreeResponse = z.strictObject({
+  loop: AutoresearchLoop,
+  suite: CheckSuite,
+  score: LoopScore,
+  roots: z.array(VariantId),
+  variants: z.array(VariantNode),
+});
+export type LoopTreeResponse = z.infer<typeof LoopTreeResponse>;
+
+export const CreatedVariantResponse = z.strictObject({
+  variant: Variant,
+  direction: VariantDirection,
+  branch: Branch,
+  revision: Revision,
+  score: LoopScore,
+});
+export type CreatedVariantResponse = z.infer<typeof CreatedVariantResponse>;
 
 export const TrialResponse = z.strictObject({
   variant: Variant,
   run: CheckRun,
   trial: Trial,
   loop: AutoresearchLoop,
+  scoreDelta: FiniteNumber,
+  score: LoopScore,
 });
 export type TrialResponse = z.infer<typeof TrialResponse>;
+
+/**
+ * A race fans out through the variant generator: `count` candidates are measured in
+ * one step, and only the best passing one is kept.
+ */
+export const RaceBody = z.strictObject({
+  count: z.number().int().min(1).max(8),
+  direction: z
+    .strictObject({
+      label: boundedString(80),
+      rationale: boundedString(300).optional(),
+    })
+    .optional(),
+});
+export type RaceBody = z.infer<typeof RaceBody>;
+
+/** One candidate of a race: what was proposed, what it measured, what it scored. */
+export const RaceCandidate = z.strictObject({
+  variant: Variant,
+  direction: VariantDirection,
+  run: CheckRun,
+  trial: Trial,
+  scoreDelta: FiniteNumber,
+  source: PrototypeSource,
+});
+export type RaceCandidate = z.infer<typeof RaceCandidate>;
+
+export const RaceResponse = z.strictObject({
+  loop: AutoresearchLoop,
+  score: LoopScore,
+  branch: Branch,
+  variants: z.array(RaceCandidate),
+  keptVariantId: VariantId.nullable(),
+  keptRevisionId: RevisionId.nullable(),
+});
+export type RaceResponse = z.infer<typeof RaceResponse>;
+
+/** The synthesized candidate is measured against this loop's suite. */
+export const SynthesizeBody = z.strictObject({
+  loopId: LoopId.optional(),
+});
+export type SynthesizeBody = z.infer<typeof SynthesizeBody>;
+
+export const SynthesizeResponse = z.strictObject({
+  merge: CherryPickRequest,
+  branch: Branch,
+  candidateRevisionId: RevisionId.nullable(),
+  revision: Revision,
+  run: CheckRun,
+});
+export type SynthesizeResponse = z.infer<typeof SynthesizeResponse>;
 
 /**
  * The mcp lane's single tool-call route. `actor` is a claim about who is calling;
@@ -272,5 +417,10 @@ export const RoomHistoryResponse = z.strictObject({
   variants: z.array(Variant),
   trials: z.array(Trial),
   checkRuns: z.array(CheckRun),
+  // The sparkline series and the tree edges: the two things a locked `Trial` and a
+  // locked `Variant` cannot carry themselves.
+  loopScores: z.array(LoopScoreEntry),
+  trialScores: z.array(TrialRecord),
+  variantDirections: z.array(VariantDirection),
 });
 export type RoomHistoryResponse = z.infer<typeof RoomHistoryResponse>;

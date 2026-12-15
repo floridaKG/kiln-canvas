@@ -1,6 +1,7 @@
 import {
   ErrorEnvelope,
   StaleBaseConflict,
+  type AutoresearchLoop,
   type CausalEdge,
   type CherryPickRequest,
   type Decision,
@@ -267,47 +268,85 @@ describe('cherry-pick merges', () => {
     );
   }
 
-  it('refuses an agent acceptance and lets a human land the candidate revision', async () => {
+  it('refuses an agent acceptance without writing a row', async () => {
     const merge = await readyMerge();
     expect(merge.status).toBe('ready');
     expect(merge.acceptedBy).toBeNull();
+    const before = await snapshot();
 
     const refused = await api(server, 'POST', `/rooms/${fixture.roomId}/merges/${merge.id}/accept`, {
       token: fixture.agentToken,
-      body: { candidate: tasksContent },
+      body: {},
     });
     const error = asError(refused.body);
     expect(refused.status).toBe(403);
     expect(error.type === 'error' && error.message).toContain('human-only-action');
 
-    const accepted = expectStatus(
-      await api<CherryPickRequest>(server, 'POST', `/rooms/${fixture.roomId}/merges/${merge.id}/accept`, {
-        token: fixture.memberToken,
-        body: { candidate: { ...tasksContent, title: 'Onboarding tasks (merged)' } },
-      }),
-      200,
+    const after = await snapshot();
+    expect(after.revisions).toEqual(before.revisions);
+    const unchanged = (await history()).revisions.filter(
+      (entry) => entry.objectId === merge.targetObjectId,
     );
-    expect(accepted.status).toBe('accepted');
-    expect(accepted.acceptedBy).toEqual({ kind: 'human', sponsorId: fixture.memberSponsorId });
-    expect(accepted.candidateRevisionId).not.toBeNull();
+    expect(unchanged).toHaveLength(1);
+  });
 
-    const room = await snapshot();
-    const target = room.cards.find((entry) => entry.id === merge.targetObjectId);
-    expect(target?.type === 'tasks' && target.title).toBe('Onboarding tasks (merged)');
-    expect(room.revisions.filter((entry) => entry.objectId === merge.targetObjectId)).toHaveLength(2);
+  it('refuses an acceptance that has no synthesized candidate', async () => {
+    const merge = await readyMerge();
+    const response = await api(server, 'POST', `/rooms/${fixture.roomId}/merges/${merge.id}/accept`, {
+      token: fixture.memberToken,
+      body: {},
+    });
+    expect(response.status).toBe(400);
+    expect(JSON.stringify(response.body)).toContain('no synthesized candidate');
   });
 
   it('refuses an acceptance whose target revision has moved on with 409', async () => {
-    const merge = await readyMerge();
-    await landRevision(
-      merge.targetObjectId,
-      { ...tasksContent, title: 'Onboarding tasks v2' },
-      merge.targetRevisionId,
+    const source = await createCard(server, fixture, prototypeContent);
+    const target = await createCard(server, fixture, prototypeContent, { x: 520, y: 80, zIndex: 2 });
+    const sourceRevision = await firstRevisionOf(source.id);
+    const targetRevision = await firstRevisionOf(target.id);
+    const loop = expectStatus(
+      await api<{ loop: AutoresearchLoop }>(server, 'POST', `/rooms/${fixture.roomId}/loops`, {
+        token: fixture.ownerToken,
+        body: {
+          objectId: target.id,
+          metricName: 'check-pass-rate',
+          direction: 'maximize',
+          iterationBudget: 3,
+        },
+      }),
+      201,
     );
+    const merge = expectStatus(
+      await api<CherryPickRequest>(server, 'POST', `/rooms/${fixture.roomId}/merges`, {
+        token: fixture.ownerToken,
+        body: {
+          sourceObjectId: source.id,
+          sourceRevisionId: sourceRevision.revisionId,
+          targetObjectId: target.id,
+          targetRevisionId: targetRevision.revisionId,
+          parts: [{ selector: '#app', granularity: 'element', label: 'the app shell' }],
+        },
+      }),
+      201,
+    );
+    const synthesized = expectStatus(
+      await api<{ candidateRevisionId: string | null }>(
+        server,
+        'POST',
+        `/rooms/${fixture.roomId}/merges/${merge.id}/synthesize`,
+        { token: fixture.ownerToken, body: { loopId: loop.loop.id } },
+      ),
+      200,
+    );
+    expect(synthesized.candidateRevisionId).not.toBeNull();
+
+    // Someone lands work of their own on the target after the candidate was composed.
+    await landRevision(target.id, { ...prototypeContent, title: 'Moved on' }, synthesized.candidateRevisionId as string);
 
     const response = await api(server, 'POST', `/rooms/${fixture.roomId}/merges/${merge.id}/accept`, {
       token: fixture.memberToken,
-      body: { candidate: tasksContent },
+      body: {},
     });
     expect(response.status).toBe(409);
     const conflict = StaleBaseConflict.parse(response.body);

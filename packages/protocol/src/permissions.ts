@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { type ActorIdentity, type ScopedToken, isHumanActor } from './identity.js';
 import { RoomId, SponsorId } from './ids.js';
 import { IsoDateTime } from './primitives.js';
+import { RoomRole } from './rooms.js';
 import { Scope } from './scopes.js';
 
 export const CapabilityAction = z.enum([
@@ -44,6 +45,49 @@ const ACTION_SCOPE: Record<CapabilityAction, Scope> = {
   'revision.restore': 'revision:restore',
   'merge.approve': 'merge:approve',
 };
+
+/** The scope one action needs; the single mapping both the guard and a client read. */
+export function requiredScopeForAction(action: CapabilityAction): Scope {
+  return ACTION_SCOPE[action];
+}
+
+/**
+ * What a membership role may carry. This is the only place a role becomes a scope
+ * list: a member is added with these scopes, an agent token may not exceed them, and
+ * the server's gate re-reads the role, so an observer stays read-only whatever its
+ * token happens to carry.
+ */
+const READ_SCOPES: readonly Scope[] = ['room:read', 'object:read'];
+
+const CONTRIBUTOR_SCOPES: readonly Scope[] = [
+  ...READ_SCOPES,
+  'object:write',
+  'revision:propose',
+  'review:request',
+  'revision:approve',
+  'revision:decline',
+  'revision:restore',
+  'merge:approve',
+];
+
+export const ROLE_SCOPES: Readonly<Record<RoomRole, readonly Scope[]>> = {
+  owner: CONTRIBUTOR_SCOPES,
+  member: CONTRIBUTOR_SCOPES,
+  observer: READ_SCOPES,
+};
+
+export function scopesForRole(role: RoomRole): readonly Scope[] {
+  return ROLE_SCOPES[role];
+}
+
+/**
+ * Whether the role may attempt the action at all. Membership is room state and the
+ * token is not its source, so this is asked separately from the token's scopes: a
+ * read-only role is refused a write even when its token carries the scope.
+ */
+export function roleAllowsAction(role: RoomRole, action: CapabilityAction): boolean {
+  return scopesForRole(role).includes(ACTION_SCOPE[action]);
+}
 
 /** The card a capability question is asked about. */
 export const CapabilityTarget = z.strictObject({

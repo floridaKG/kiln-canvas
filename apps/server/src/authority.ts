@@ -3107,7 +3107,17 @@ export class Authority {
   }
 
   private validateAnchor(roomId: RoomId, anchor: CommentAnchor): void {
-    if (anchor.objectId !== null) this.requireCard(roomId, anchor.objectId);
+    const card = anchor.objectId === null ? null : this.requireCard(roomId, anchor.objectId);
+    if (anchor.selector !== null && anchor.selector !== undefined) {
+      if (card === null) {
+        throw invalid('anchor selector names an element, but the pin is not on any card');
+      }
+      if (card.type !== 'prototype') {
+        throw invalid(
+          `anchor selector names an element of a ${card.type}; only a prototype has DOM elements to anchor to`,
+        );
+      }
+    }
     if (anchor.objectId === null || anchor.revisionId === null) return;
     const revision = this.repository.revision(anchor.revisionId);
     if (revision === null || revision.objectId !== anchor.objectId) {

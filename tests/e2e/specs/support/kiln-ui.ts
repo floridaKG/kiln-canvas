@@ -1,4 +1,4 @@
-import { expect, type APIRequestContext, type BrowserContext, type Page } from "@playwright/test";
+import { expect, type APIRequestContext, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { ROOM_URL, issueAgentToken } from "./kiln.js";
 
 /**
@@ -55,6 +55,35 @@ export async function waitForBoard(page: Page): Promise<string[]> {
   return (await nodes.evaluateAll((elements) =>
     elements.map((element) => element.getAttribute("data-id") ?? ""),
   )) as string[];
+}
+
+/**
+ * Clicks a control inside a prototype frame until the control answers.
+ *
+ * The sandbox paints the card's own markup before the frame is interactive: the
+ * loader first asks the app to compile the card, and only when that answers does the
+ * legacy renderer inject the prototype's own script and attach its listeners. A
+ * click inside that window lands on an inert button and is silently lost, and the
+ * frame reports the same `mode`/`rendered` flags either way, so there is nothing
+ * earlier to wait on than the effect itself. Poll the effect: an inert click
+ * changes nothing and the next one lands, and the first live click is the only one
+ * that can move the value.
+ */
+export async function clickPrototypeControl(
+  control: Locator,
+  read: () => Promise<string>,
+  expected: string,
+  timeout = 20_000,
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        await control.click({ force: true }).catch(() => undefined);
+        return (await read().catch(() => "")).trim();
+      },
+      { timeout, intervals: [250, 500, 1_000, 2_000] },
+    )
+    .toBe(expected);
 }
 
 /**

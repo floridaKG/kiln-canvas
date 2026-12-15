@@ -106,6 +106,48 @@ export const InviteResponse = z.strictObject({
 });
 export type InviteResponse = z.infer<typeof InviteResponse>;
 
+/**
+ * The room's own generation endpoint. The key is optional on an update: omitted means
+ * "keep the stored one", so changing the model or the URL does not require pasting the
+ * secret again.
+ */
+export const SetProviderBody = z.strictObject({
+  baseUrl: z
+    .string()
+    .max(400)
+    .refine(
+      (value) => {
+        try {
+          const url = new URL(value);
+          return url.protocol === 'http:' || url.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      { message: 'baseUrl must be an http(s) URL' },
+    ),
+  model: boundedString(120),
+  apiKey: z.string().min(1).max(400).optional(),
+});
+export type SetProviderBody = z.infer<typeof SetProviderBody>;
+
+/** What the owner may read back: everything about the provider except the key itself. */
+export const RoomProviderResponse = z.strictObject({
+  roomId: RoomId,
+  baseUrl: boundedString(400),
+  model: boundedString(120),
+  keySet: z.boolean(),
+  updatedAt: IsoDateTime,
+  updatedBy: SponsorId,
+});
+export type RoomProviderResponse = z.infer<typeof RoomProviderResponse>;
+
+/** `?seq=N` for a replay: the sequence to reconstruct, never a timestamp or a delta. */
+export const ReplayQuery = z.strictObject({
+  seq: z.coerce.number().int().min(0),
+});
+export type ReplayQuery = z.infer<typeof ReplayQuery>;
+
 /** The owner's kill switch receipt: the code and when it stopped being redeemable. */
 export const InviteRevocationResponse = z.strictObject({
   code: boundedString(120),

@@ -43,6 +43,7 @@ import {
   type IsoDateTime,
 } from '@kiln/protocol';
 import type { SQLOutputValue } from 'node:sqlite';
+import type { RoomProvider } from '../generation/room-provider.ts';
 
 /**
  * `node:sqlite` hands back untyped rows. These readers are the only place a column
@@ -70,14 +71,14 @@ export function numeric(row: Row, name: string): number {
   return value;
 }
 
-function optionalText(row: Row, name: string): string | null {
+export function optionalText(row: Row, name: string): string | null {
   const value = column(row, name);
   if (value === null) return null;
   if (typeof value !== 'string') throw new Error(`column "${name}" is not text or null`);
   return value;
 }
 
-function optionalNumeric(row: Row, name: string): number | null {
+export function optionalNumeric(row: Row, name: string): number | null {
   const value = column(row, name);
   if (value === null) return null;
   if (typeof value !== 'number') throw new Error(`column "${name}" is not numeric or null`);
@@ -445,6 +446,18 @@ export type StoredInvite = {
   readonly usedBy: SponsorId | null;
   readonly revokedAt: IsoDateTime | null;
 };
+
+/** One room-scoped provider row. `apiKey` is read only to build the outbound client. */
+export function roomProviderFrom(row: Row): RoomProvider {
+  return {
+    roomId: RoomId.parse(text(row, 'room_id')),
+    baseUrl: text(row, 'base_url'),
+    model: text(row, 'model'),
+    apiKey: text(row, 'api_key'),
+    updatedAt: text(row, 'updated_at'),
+    updatedBy: text(row, 'updated_by'),
+  };
+}
 
 export function inviteFrom(row: Row): StoredInvite {
   return {

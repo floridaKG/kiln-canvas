@@ -86,6 +86,7 @@ import {
   InviteRevocationResponse,
   JoinedInviteResponse,
   RestoreResponse,
+  RoomProviderResponse,
   RevokedAgentResponse,
   type AddMemberBody,
   type AddedMemberResponse,
@@ -110,6 +111,7 @@ import {
   type RestoreRevisionBody,
   type ReverseRippleBody,
   type RoomHistoryResponse,
+  type SetProviderBody,
   type UpdateCardBody,
 } from './schemas.ts';
 import type { CardPlacement, Repository } from './store/repository.ts';
@@ -463,6 +465,159 @@ export class Authority {
       (peer) => peer.actor.kind === 'agent' && peer.actor.agentSessionId === agentSessionId,
     );
     return RevokedAgentResponse.parse({ agentSessionId, revokedAt, revokedTokens });
+  }
+
+  // --- room provider --------------------------------------------------------
+
+  /**
+   * The room's own generation endpoint, owner-set. The key is write-only: it goes into
+   * the row and comes back out only as an Authorization header on this room's own
+   * outbound request, never as part of an answer.
+   */
+  setProvider(session: Session, roomId: RoomId, input: SetProviderBody): RoomProviderResponse {
+    const room = this.requireRoom(roomId);
+    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    const human = this.requireOwner(session, room, 'set the room provider');
+    const existing = this.repository.roomProvider(roomId);
+    const apiKey = input.apiKey ?? existing?.apiKey ?? null;
+    if (apiKey === null) {
+      throw invalid(
+        `room ${roomId} has no provider key yet: the first PUT must carry apiKey`,
+      );
+    }
+    const updatedAt = now();
+    this.repository.upsertRoomProvider({
+      roomId,
+      baseUrl: input.baseUrl,
+      model: input.model,
+      apiKey,
+      updatedAt,
+      updatedBy: human.sponsorId,
+    });
+    return RoomProviderResponse.parse({
+      roomId,
+      baseUrl: input.baseUrl,
+      model: input.model,
+      keySet: true,
+      updatedAt,
+      updatedBy: human.sponsorId,
+    });
+  }
+
+  /**
+   * The provider as the owner may see it. A room that never set one has no provider
+   * resource, so this is a 404 and the room keeps the process default.
+   */
+  provider(session: Session, roomId: RoomId): RoomProviderResponse {
+    const room = this.requireRoom(roomId);
+    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    this.requireOwner(session, room, 'read the room provider');
+    const stored = this.repository.roomProvider(roomId);
+    if (stored === null) {
+      throw notFound(`room ${roomId} has no provider of its own`);
+    }
+    return RoomProviderResponse.parse({
+      roomId,
+      baseUrl: stored.baseUrl,
+      model: stored.model,
+      keySet: stored.apiKey.length > 0,
+      updatedAt: stored.updatedAt,
+      updatedBy: stored.updatedBy,
+    });
+  }
+
+  // --- replay ---------------------------------------------------------------
+
+  /**
+   * The room as of sequence `seq`, for a scrubber.
+   *
+   * Card existence and content are exact: the event log says which objects existed by
+   * that sequence and how many revisions had landed on each, so the head revision at
+   * `seq` is the object's revision with that chain position. The room's audit
+   * collections are immutable rows, so they are scoped to the moment the boundary event
+   * happened. Placement is the card's current placement: the log records that a card
+   * moved, not where it was, so a historical position would have to be invented.
+   */
+  replay(session: Session, roomId: RoomId, seq: number): RoomSnapshot {
+    const room = this.requireRoom(roomId);
+    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    const head = this.repository.seq(roomId);
+    if (seq > head) {
+      throw invalid(`replay seq ${seq} is beyond the room head ${head}`);
+    }
+    const at = this.repository.roomEventAt(roomId, seq) ?? room.createdAt;
+    const events = this.repository.roomEventsUpTo(roomId, seq);
+    const existed = new Set<ObjectId>();
+    const landings = new Map<ObjectId, number>();
+    for (const event of events) {
+      if (event.objectId === null) continue;
+      existed.add(event.objectId);
+      if (event.type === 'server.revisionLanded') {
+        landings.set(event.objectId, (landings.get(event.objectId) ?? 0) + 1);
+      }
+    }
+
+    const allRevisions = this.repository.revisions(roomId);
+    const revisions = allRevisions.filter((revision) => {
+      const landed = landings.get(revision.objectId) ?? 0;
+      return revision.seq <= landed;
+    });
+    const heads = new Map<ObjectId, Revision>();
+    for (const revision of revisions) heads.set(revision.objectId, revision);
+
+    const createdBy = (value: string): boolean => Date.parse(value) <= Date.parse(at);
+    const cards = this.repository
+      .cards(roomId)
+      .filter((card) => existed.has(card.id))
+      .map((card) => {
+        const headRevision = heads.get(card.id);
+        if (headRevision === undefined) return card;
+        // Content is the revision that was head then; placement and `updatedAt` are the
+        // live row's, because the log records that a card moved without recording where.
+        return assembleCard(
+          headRevision.payload,
+          {
+            id: card.id,
+            roomId: card.roomId,
+            ownerSponsorId: card.ownerSponsorId,
+            x: card.x,
+            y: card.y,
+            width: card.width,
+            height: card.height,
+            zIndex: card.zIndex,
+            createdAt: card.createdAt,
+            updatedAt: card.updatedAt,
+          },
+          card.type === 'prototype' ? card.lastCheckRunId : null,
+        );
+      });
+    const memberships = this.repository
+      .sponsorsForRoom(room.id)
+      .filter((sponsor) => {
+        const membership = this.repository.membership(room.id, sponsor.id);
+        return membership !== null && createdBy(membership.joinedAt);
+      });
+    const edges = this.repository.edges(roomId).filter((edge) => createdBy(edge.createdAt));
+    return RoomSnapshot.parse({
+      roomId,
+      seq,
+      room: Room.parse({ ...room, memberSponsorIds: memberships.map((sponsor) => sponsor.id) }),
+      sponsors: memberships,
+      cards,
+      revisions,
+      proposals: this.repository.proposals(roomId).filter((row) => createdBy(row.createdAt)),
+      comments: this.repository.comments(roomId).filter((row) => createdBy(row.createdAt)),
+      edges,
+      stale: evaluateStaleness(
+        edges,
+        new Map([...heads].map(([objectId, revision]) => [objectId, revision.revisionId])),
+        at,
+      ),
+      decisions: this.repository.decisions(roomId).filter((row) => createdBy(row.createdAt)),
+      loops: this.repository.loops(roomId).filter((row) => createdBy(row.createdAt)),
+      variants: this.repository.variants(roomId).filter((row) => createdBy(row.createdAt)),
+      trials: this.repository.trials(roomId).filter((row) => createdBy(row.measuredAt)),
+    });
   }
 
   // --- reads ----------------------------------------------------------------

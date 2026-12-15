@@ -263,7 +263,19 @@ CREATE TABLE IF NOT EXISTS room_events (
   seq        INTEGER NOT NULL,
   object_id  TEXT,
   type       TEXT NOT NULL,
+  created_at TEXT,
   PRIMARY KEY (room_id, seq)
+) STRICT;
+
+-- The endpoint a room generates against. One row per room, so a deployment can host
+-- rooms that talk to different vendors and a room can move vendors without a restart.
+CREATE TABLE IF NOT EXISTS room_providers (
+  room_id     TEXT PRIMARY KEY REFERENCES rooms(id),
+  base_url    TEXT NOT NULL,
+  model       TEXT NOT NULL,
+  api_key     TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  updated_by  TEXT NOT NULL REFERENCES sponsors(id)
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS branches_by_room ON branches(room_id);
@@ -309,4 +321,8 @@ export const COLUMN_MIGRATIONS: readonly {
   { table: 'merges', column: 'attempt_revision_id', definition: 'TEXT' },
   { table: 'agent_sessions', column: 'revoked_at', definition: 'TEXT' },
   { table: 'invites', column: 'revoked_at', definition: 'TEXT' },
+  // Added for replay: the boundary sequence needs a moment to scope the audit
+  // collections to. Rows written before this column exists read as null, and replay
+  // falls back to the room's own creation time.
+  { table: 'room_events', column: 'created_at', definition: 'TEXT' },
 ];

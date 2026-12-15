@@ -20,6 +20,12 @@ export interface SandboxDocumentInput {
   /** Static markup and styles from the prototype's source, shown before React mounts. */
   readonly html: string;
   readonly css: string;
+  /**
+   * The prototype's own script, run only in legacy mode. A prototype written before
+   * the compiled loader existed is HTML/CSS/JS: its `js` is the mockup's behavior, so
+   * the document carries it and the loader runs it when no component compiles.
+   */
+  readonly js: string;
 }
 
 /**
@@ -117,11 +123,27 @@ const BRIDGE_SOURCE = `(function () {
     host.replaceChildren(panel);
   }
   var React = null;
+  // Both render modes share this object. A legacy HTML/CSS/JS prototype has no
+  // hooks, so the same two requests are also exposed as promises: state.get resolves
+  // from the snapshot the app holds, and state.set is the same request the compiled
+  // hook makes, refusals included.
+  var kiln = {
+    state: {
+      get: function (key) {
+        return request({ type: 'kiln.state.get', key: key }).then(function (reply) {
+          return reply.found ? reply.value : undefined;
+        });
+      },
+      set: function (key, value) {
+        return request({ type: 'kiln.state.set', key: key, value: value === undefined ? null : value });
+      }
+    }
+  };
+  window.kiln = kiln;
   function defineKiln(react) {
     React = react;
-    window.kiln = {
-      React: react,
-      useRoomState: function (key, initial) {
+    kiln.React = react;
+    kiln.useRoomState = function (key, initial) {
         var stateRef = React.useRef(knownValues[key] === undefined ? initial : knownValues[key]);
         var force = React.useState(0)[1];
         React.useEffect(function () {
@@ -150,8 +172,8 @@ const BRIDGE_SOURCE = `(function () {
           });
         }, [key]);
         return [stateRef.current, setValue];
-      },
-      useMockupState: function () {
+    };
+    kiln.useMockupState = function () {
         var force = React.useState(0)[1];
         React.useEffect(function () {
           var listener = function () { force(function (n) { return n + 1; }); };
@@ -161,13 +183,74 @@ const BRIDGE_SOURCE = `(function () {
           };
         }, []);
         return currentMode;
-      }
     };
   }
   window.addEventListener('error', function (event) {
-    fail(['the prototype threw at runtime', '', String(event.message)]);
+    var message = String(event && event.message ? event.message : event);
+    // A legacy document is running its own script right now: record the failure for
+    // the runner, which reports it with the compile reason beside it.
+    if (window.__kilnLegacyRunning === true) {
+      if (!window.__kilnLegacyError) window.__kilnLegacyError = message;
+      return;
+    }
+    // Only a document with nothing to show reports its throw. A prototype that already
+    // rendered is left alone: one bad listener must not replace a working mockup.
+    if (window.__kilnRendered !== true) {
+      fail(['the prototype threw at runtime', '', message]);
+    }
   });
   window.kilnSandbox = { defineKiln: defineKiln, fail: fail, request: request, post: post };
+})();`;
+
+/**
+ * The legacy renderer, in its own plain script so it exists before the async loader
+ * needs it.
+ *
+ * A prototype is not required to be a component: the protocol's source is `html`,
+ * `css` and `js`, and every card written before the compiled loader existed is
+ * exactly that. This restores that document and runs its script, which is the path
+ * the sandbox had before L14a. It is a separate script rather than part of the loader
+ * so its behavior can be exercised directly, and it is synchronous so a throw in the
+ * prototype's own script lands before `kilnRunLegacy` returns.
+ */
+const LEGACY_RUNNER_SOURCE = `(function () {
+  'use strict';
+  window.kilnRunLegacy = function (compiledReason, html) {
+    var sandbox = window.kilnSandbox;
+    var root = document.getElementById('kiln-root');
+    if (!sandbox || !root) return false;
+    window.__kilnMode = null;
+    window.__kilnRendered = false;
+    root.innerHTML = html;
+    window.__kilnLegacyError = null;
+    window.__kilnLegacyRunning = true;
+    try {
+      var script = document.createElement('script');
+      script.textContent = window.__kilnLegacyJs || '';
+      document.body.appendChild(script);
+    } catch (error) {
+      // A browser reports a script's exception to window.onerror instead of throwing
+      // here; a host that does throw is handled the same way.
+      if (!window.__kilnLegacyError) {
+        window.__kilnLegacyError = String(error && error.message ? error.message : error);
+      }
+    }
+    window.__kilnLegacyRunning = false;
+    if (window.__kilnLegacyError) {
+      // Both ways failed, and the panel says which: a human cannot tell whether to
+      // fix the module or the script behind one generic line.
+      sandbox.fail([
+        'this prototype did not render',
+        '',
+        'as a compiled component: ' + compiledReason,
+        'as an HTML/CSS/JS document: ' + window.__kilnLegacyError
+      ]);
+      return false;
+    }
+    window.__kilnMode = 'legacy';
+    window.__kilnRendered = true;
+    return true;
+  };
 })();`;
 
 /**
@@ -180,56 +263,72 @@ const LOADER_SOURCE = `(async function () {
   var sandbox = window.kilnSandbox;
   var root = document.getElementById('kiln-root');
   if (!sandbox || !root) { return; }
-  var fail = sandbox.fail;
-  try {
-    // 1. Ask the app for the compiled module and the runtime it may import.
-    var reply = await sandbox.request({ type: 'kiln.ready' });
-    if (reply.type === 'kiln.diagnostic') {
-      fail([].concat(reply.lines || ['the app could not compile this prototype']));
-      return;
-    }
-    if (reply.type !== 'kiln.compiled') {
-      fail(['the app did not send the compiled module', '', String(reply.reason || reply.type || '')]);
-      return;
-    }
-    // 2. One blob for the whole runtime. The frame is opaque-origin and cannot fetch
-    //    it, so the app posts the source in; every specifier maps to this one URL, so
-    //    a prototype's hooks and its renderer are guaranteed the same React.
+  // The markup the document carried. A legacy render restores it, so a compiled
+  // attempt that cleared the root before failing cannot leave the fallback blank.
+  var legacyHtml = root.innerHTML;
+
+  function reasonOf(error) {
+    return String(error && error.message ? error.message : error);
+  }
+
+  async function mountCompiled(reply) {
+    // One blob for the whole runtime. The frame is opaque-origin and cannot fetch
+    // it, so the app posts the source in; every specifier maps to this one URL, so
+    // a prototype's hooks and its renderer are guaranteed the same React.
     var runtimeUrl = URL.createObjectURL(new Blob([reply.runtimeSource], { type: 'text/javascript' }));
     var map = document.createElement('script');
     map.type = 'importmap';
     map.textContent = JSON.stringify({ imports: window.__kilnImportMap(runtimeUrl) });
     document.head.appendChild(map);
-    // 3. The runtime, from that blob. It publishes itself on window.__kilnRuntime
-    //    because a bundled chunk's exports are tree-shaken away when nothing in the
-    //    app imports them; the prototype's module imports the same URL, so its hooks
-    //    share this React instance.
+    // The runtime, from that blob. It publishes itself on window.__kilnRuntime
+    // because a bundled chunk's exports are tree-shaken away when nothing in the
+    // app imports them; the prototype's module imports the same URL, so its hooks
+    // share this React instance.
     await import(runtimeUrl);
     var shared = window.__kilnRuntime;
     if (!shared || typeof shared.createRoot !== 'function') {
-      fail(['the vendored runtime did not expose createRoot', '', 'got: ' + Object.keys(shared || {}).join(', ')]);
-      return;
+      throw new Error('the vendored runtime did not expose createRoot; got: ' + Object.keys(shared || {}).join(', '));
     }
     var React = shared.React;
     var createRoot = shared.createRoot;
     sandbox.defineKiln(React);
-    // 4. The compiled module itself, then render whatever it exported as default.
+    // The compiled module itself. Its default export is the component; anything
+    // else means this prototype is not compiled mode, and the document is.
     var moduleUrl = URL.createObjectURL(new Blob([reply.module], { type: 'text/javascript' }));
     var mod = await import(moduleUrl);
     URL.revokeObjectURL(moduleUrl);
     var Component = mod.default;
     if (typeof Component !== 'function') {
-      fail(['this prototype does not export a component', '', 'exported: ' + Object.keys(mod).join(', ')]);
-      return;
+      throw new Error('this prototype does not export a component; exported: ' + Object.keys(mod).join(', '));
     }
     root.replaceChildren();
+    window.__kilnMode = 'compiled';
+    window.__kilnRendered = true;
     createRoot(root).render(React.createElement(Component));
-  } catch (error) {
-    var lines = ['this prototype did not load', '', String(error && error.message ? error.message : error)];
-    if (error && error.errors) {
-      error.errors.forEach(function (e) { lines.push(String(e.text || e)); });
+  }
+
+  try {
+    // 1. Ask the app what it can give this frame: a compiled module, or a refusal.
+    var reply = await sandbox.request({ type: 'kiln.ready' });
+    if (reply.type === 'kiln.compiled') {
+      try {
+        await mountCompiled(reply);
+        return;
+      } catch (error) {
+        window.kilnRunLegacy(reasonOf(error), legacyHtml);
+        return;
+      }
     }
-    fail(lines);
+    // A refusal is not a dead end: the document the card carries is still a
+    // prototype, so it renders the way every HTML/CSS/JS card always has.
+    var refused = reply.type === 'kiln.diagnostic'
+      ? [].concat(reply.lines || ['the app could not compile this prototype']).join(' ')
+      : 'the app did not send the compiled module (' + String(reply.type || 'no reply') + ')';
+    window.kilnRunLegacy(refused, legacyHtml);
+  } catch (error) {
+    // The channel itself failed. The legacy path needs nothing from the app to
+    // render, so a prototype is not held hostage to a compile round-trip.
+    window.kilnRunLegacy('this prototype did not load: ' + reasonOf(error), legacyHtml);
   }
 })();`;
 
@@ -254,17 +353,24 @@ export function sandboxDocument(input: SandboxDocumentInput): string {
     '}',
   ].join(' ');
   const bridge = BRIDGE_SOURCE.replace(/<\/script/g, '<\\/script');
+  const runner = LEGACY_RUNNER_SOURCE.replace(/<\/script/g, '<\\/script');
   const loader = LOADER_SOURCE.replace(/<\/script/g, '<\\/script');
+  // The prototype's own script travels as a JS string, not as a live tag: it is run by
+  // the legacy renderer, after the root holds the card's markup, so its selectors find
+  // the document it was written against.
+  const legacyJs = jsString(input.js);
   const card = input.cardId.replace(/"/g, '&quot;');
   return [
     '<!doctype html><html><head><meta charset="utf-8" />',
     '<meta name="viewport" content="width=device-width, initial-scale=1" />',
     `<style>${input.css}</style>`,
     `<script>window.__kilnSandbox = ${config};</script>`,
+    `<script>window.__kilnLegacyJs = ${legacyJs};</script>`,
     // The map builder is a separate plain script: the module loader runs after the
     // import map exists, and a module cannot create the map it will be resolved by.
     `<script>window.__kilnImportMap = ${importMapBuilderSource()};</script>`,
     `<script>${bridge}</script>`,
+    `<script>${runner}</script>`,
     `<script type="module">${loader}</script>`,
     `</head><body data-kiln-card="${card}">`,
     `<div id="kiln-root" data-kiln-card="${card}">${input.html}</div>`,

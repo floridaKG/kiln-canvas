@@ -9,6 +9,13 @@ export const CommentAnchor = z.strictObject({
   y: FiniteNumber,
   objectId: ObjectId.nullable(),
   revisionId: RevisionId.nullable(),
+  /**
+   * A CSS selector into the anchored prototype's DOM, so a pin survives reload by
+   * re-attaching to the element instead of only the x/y point. Omitted (or null) on
+   * every anchor written before the field existed, and meaningless anywhere a
+   * selector cannot resolve, which the authority refuses at creation time.
+   */
+  selector: boundedString(500).nullable().optional(),
 });
 export type CommentAnchor = z.infer<typeof CommentAnchor>;
 

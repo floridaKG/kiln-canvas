@@ -240,6 +240,7 @@ export function decisionFrom(row: Row): Decision {
     kind: text(row, 'kind'),
     decidedBy: json(row, 'decided_by_json'),
     rationale: text(row, 'rationale'),
+    ...(optionalText(row, 'origin') === null ? {} : { origin: optionalText(row, 'origin') }),
     createdAt: text(row, 'created_at'),
   });
 }

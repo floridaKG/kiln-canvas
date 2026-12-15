@@ -83,9 +83,14 @@ import {
   unauthorized,
   alreadyImported,
   importLimit,
+  manifestForeignRoom,
+  manifestInvalid,
+  manifestUnknownRevision,
 } from './errors.ts';
 import { inviteSponsorIdentity, newInviteCode } from './invites.ts';
 import { compileTsx } from './runtime/compile.ts';
+import { sectionIndexOf } from './merge/sections.ts';
+import { buildKitDelta, buildKitManifest, buildProjectKit } from './export/kit.ts';
 import {
   newAgentSessionId,
   newBranchId,
@@ -146,7 +151,9 @@ import {
   AcceptApprovalsResponse,
   CardPreviewResponse,
   CardDelegateResponse,
+  PrototypeSectionIndex,
   type ClaimTaskBody,
+  PullAcceptedOutput,
   type CreateShareBody,
   type CreatedRoomResponse,
   ImportResponse,
@@ -1994,6 +2001,79 @@ export class Authority {
     return comment;
   }
 
+  // --- sections --------------------------------------------------------------
+
+  /**
+   * The sections a prototype revision is made of, read out of its TSX by the same parser
+   * a compose uses. The rule is the protocol's (`PrototypeSection`): the JSX elements
+   * directly inside the root the default export returns, keyed by `id`, then
+   * `data-section`, then `<tag>#<n>`.
+   */
+  sections(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    revisionId: RevisionId,
+  ): PrototypeSectionIndex {
+    const card = this.requireCard(roomId, objectId);
+    this.permit(session, 'room.read', roomId, card.ownerSponsorId);
+    const revision = this.repository.revision(revisionId);
+    if (revision === null || revision.objectId !== objectId) {
+      throw notFound(`revision ${revisionId} does not belong to ${objectId}`);
+    }
+    if (revision.payload.type !== 'prototype') {
+      throw invalid(`revision ${revisionId} is a ${revision.payload.type}, which has no sections`);
+    }
+    return PrototypeSectionIndex.parse({
+      objectId,
+      revisionId,
+      sections: sectionIndexOf(revision.payload.source.js),
+    });
+  }
+
+  // --- the kit, and the kit after a kit --------------------------------------
+
+  /**
+   * `kiln_pull_accepted`, and the export route behind it. Without `since` it is the whole
+   * kit plus the manifest of the revisions it represents. With `since` it is only the
+   * cards whose accepted revision moved, a changelog saying from what to what and who
+   * accepted it, and the new manifest — and a `since` that cannot be honoured is a named
+   * refusal rather than a full pull, because a full pull where a delta was asked for
+   * would overwrite the work the caller already has.
+   */
+  pullAccepted(
+    session: Session,
+    roomId: RoomId,
+    input: { readonly objectIds?: readonly ObjectId[]; readonly since?: unknown },
+  ): PullAcceptedOutput {
+    const snapshot = this.snapshot(session, roomId);
+    const scope = input.objectIds === undefined ? {} : { objectIds: input.objectIds };
+    if (input.since === undefined) {
+      return PullAcceptedOutput.parse({
+        kit: buildProjectKit(snapshot, scope),
+        manifest: buildKitManifest(snapshot),
+        changelog: [],
+      });
+    }
+    const delta = buildKitDelta(snapshot, input.since, scope);
+    if (!delta.ok) {
+      const reason = delta.refusal.reason;
+      switch (delta.refusal.kind) {
+        case 'invalid':
+          throw manifestInvalid(reason);
+        case 'unknown-revision':
+          throw manifestUnknownRevision(reason);
+        case 'foreign-room':
+          throw manifestForeignRoom(reason);
+      }
+    }
+    return PullAcceptedOutput.parse({
+      kit: delta.kit,
+      manifest: delta.manifest,
+      changelog: delta.changelog,
+    });
+  }
+
   // --- the approval queue ----------------------------------------------------
 
   /**
@@ -2163,6 +2243,7 @@ export class Authority {
           kind: 'approve',
           decidedBy: human,
           rationale: `accepted from the approval queue: ${landing.proposal.id}`,
+          origin: 'approval-queue',
           createdAt,
         });
         this.repository.insertRevision(revision, roomId);
@@ -2698,6 +2779,7 @@ export class Authority {
       kind: input.kind,
       decidedBy,
       rationale: input.rationale,
+      origin: input.kind === 'restore' ? 'restore' : 'revision-compare',
       createdAt,
     });
     const restored: Revision | null = this.repository.transaction(() => {
@@ -3025,7 +3107,17 @@ export class Authority {
   }
 
   private validateAnchor(roomId: RoomId, anchor: CommentAnchor): void {
-    if (anchor.objectId !== null) this.requireCard(roomId, anchor.objectId);
+    const card = anchor.objectId === null ? null : this.requireCard(roomId, anchor.objectId);
+    if (anchor.selector !== null && anchor.selector !== undefined) {
+      if (card === null) {
+        throw invalid('anchor selector names an element, but the pin is not on any card');
+      }
+      if (card.type !== 'prototype') {
+        throw invalid(
+          `anchor selector names an element of a ${card.type}; only a prototype has DOM elements to anchor to`,
+        );
+      }
+    }
     if (anchor.objectId === null || anchor.revisionId === null) return;
     const revision = this.repository.revision(anchor.revisionId);
     if (revision === null || revision.objectId !== anchor.objectId) {

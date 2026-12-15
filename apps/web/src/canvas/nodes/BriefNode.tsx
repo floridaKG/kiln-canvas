@@ -4,6 +4,7 @@ import type { NodeProps } from '@xyflow/react';
 import type { CardNode } from '../projection';
 import { CardTypeBadge, StaleBadge, StaleNotice } from '../badges';
 import { useRoomActions } from '../context';
+import { CardHandles } from './CardHandles';
 
 function Checklist({ title, items }: { title: string; items: readonly ChecklistItem[] }) {
   if (items.length === 0) return null;
@@ -105,6 +106,7 @@ export function BriefNode({ data, selected }: NodeProps<CardNode>) {
   if (card.type !== 'brief') return null;
   return (
     <article className={`card-frame${selected ? ' is-selected' : ''}${data.stale ? ' is-stale' : ''}`}>
+      <CardHandles />
       <header className="card-header">
         <CardTypeBadge type="brief" />
         <h2 className="min-w-0 flex-1 truncate font-display text-[16px] font-semibold leading-tight">

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type { PinComment, PrototypeCard, RoomState, Sponsor, ViewportMode } from '@kiln/protocol';
 import type { NodeProps } from '@xyflow/react';
-import type { CardNode } from '../projection';
+import { prototypeStageHeight, type CardNode } from '../projection';
 import { CardTypeBadge, CheckPill, CheckSummary, StaleBadge, StaleNotice } from '../badges';
 import { attributionOf, attributionText } from '../attribution';
 import { useRoomActions, useSemanticZoom } from '../context';
@@ -11,6 +11,7 @@ import {
   handlePrototypeRequest,
   isPrototypeFrameMessage,
   parsePrototypeRequest,
+  postOutcomeToPrototypeFrame,
   postToPrototypeFrame,
   SANDBOX_STATES,
   stateChangedFor,
@@ -19,6 +20,7 @@ import {
 } from '../sandboxBridge';
 import { sandboxDocument } from '../sandboxDocument';
 import { cn } from '../../lib/cn';
+import { CardHandles } from './CardHandles';
 
 const MOBILE_WIDTH = 390;
 /** Tablet is the middle viewport the brief asks for, between desktop and 390px. */
@@ -236,7 +238,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
         if (outcome.message.type === 'kiln.state.refused' && outcome.message.reason !== 'ready') {
           setStateError(outcome.message.reason);
         }
-        postToPrototypeFrame(frameRef.current?.contentWindow ?? null, outcome.message);
+        postOutcomeToPrototypeFrame(frameRef.current?.contentWindow ?? null, outcome);
       });
     };
     window.addEventListener('message', onMessage);
@@ -287,6 +289,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
 
   return (
     <article className={`card-frame${selected ? ' is-selected' : ''}${data.stale ? ' is-stale' : ''}`}>
+      <CardHandles />
       <header className="card-header">
         <CardTypeBadge type="prototype" />
         <h2 className="min-w-0 flex-1 truncate font-display text-[16px] font-semibold leading-tight">
@@ -375,7 +378,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
               // stays off, so the frame keeps an opaque origin and cannot touch the app.
               sandbox="allow-scripts allow-forms"
               className="block w-full bg-white"
-              style={{ height: tier === 'far' ? 240 : card.height - 190 }}
+              style={{ height: prototypeStageHeight(card, tier) }}
               loading="lazy"
             />
             {/* Wheel and drag events inside an iframe never reach the canvas, so the

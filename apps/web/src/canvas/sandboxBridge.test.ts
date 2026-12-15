@@ -9,6 +9,7 @@ import {
   isPrototypeFrameMessage,
   localKeyName,
   parsePrototypeRequest,
+  postOutcomeToPrototypeFrame,
   postToPrototypeFrame,
   stateChangedFor,
   stateKeyFor,
@@ -313,5 +314,84 @@ describe('the frame guard pins the window, not the opaque origin', () => {
     // And every post into the frame goes through the one helper.
     expect(node).not.toMatch(/contentWindow\??\.postMessage\(/);
     expect(node).toMatch(/postToPrototypeFrame\(/);
+  });
+});
+
+/**
+ * Defect H2: a frame mounted after a write never received the card's existing state,
+ * so an observer's mockup stayed at count: 0 until somebody wrote again.
+ */
+describe('a frame mounted after a write receives the card\'s existing slice', () => {
+  const frameWindow = (): { window: Window; posted: unknown[] } => {
+    const posted: unknown[] = [];
+    return {
+      posted,
+      window: { postMessage: (message: unknown) => posted.push(message) } as unknown as Window,
+    };
+  };
+
+  it('answers kiln.ready and then pushes every existing key of this card', async () => {
+    const bridge = host({
+      currentState: () => stateWith(String(CARD), 'count', 4),
+      compiled: async () => ({ ok: true, module: 'export default function App() { return null }', runtimeSource: 'runtime-bytes' }),
+    });
+    const outcome = await handlePrototypeRequest(bridge, { type: 'kiln.ready', requestId: 'r_ready' });
+    const frame = frameWindow();
+    expect(postOutcomeToPrototypeFrame(frame.window, outcome)).toBe(true);
+    // The reply comes first: the frame resolves its kiln.ready wait on that message
+    // and only then installs the listener the slice has to reach.
+    expect(frame.posted).toEqual([
+      { type: 'kiln.compiled', requestId: 'r_ready', module: expect.any(String), runtimeSource: 'runtime-bytes' },
+      { type: 'kiln.state.changed', key: 'count', value: 4, removed: false },
+    ]);
+  });
+
+  it('pushes the existing slice when the compile is refused too, because a legacy frame renders anyway', async () => {
+    const bridge = host({
+      currentState: () => stateWith(String(CARD), 'bumps', 1),
+      compiled: async () => ({ ok: false, message: 'does not compile', lines: ['line 1'] }),
+    });
+    const outcome = await handlePrototypeRequest(bridge, { type: 'kiln.ready', requestId: 'r_bad' });
+    const frame = frameWindow();
+    postOutcomeToPrototypeFrame(frame.window, outcome);
+    expect(frame.posted[0]).toMatchObject({ type: 'kiln.diagnostic', requestId: 'r_bad' });
+    expect(frame.posted[1]).toEqual({ type: 'kiln.state.changed', key: 'bumps', value: 1, removed: false });
+  });
+
+  it('leaves another card\'s keys out of the initial push', async () => {
+    const state = RoomState.parse({
+      stateSeq: 3,
+      entries: {
+        ...stateWith(String(CARD), 'count', 2).entries,
+        ...stateWith(String(OTHER), 'count', 99).entries,
+      },
+    });
+    const bridge = host({
+      currentState: () => state,
+      compiled: async () => ({ ok: true, module: 'export default function App() { return null }', runtimeSource: 'runtime-bytes' }),
+    });
+    const outcome = await handlePrototypeRequest(bridge, { type: 'kiln.ready', requestId: 'r_mix' });
+    const frame = frameWindow();
+    postOutcomeToPrototypeFrame(frame.window, outcome);
+    expect(frame.posted.slice(1)).toEqual([{ type: 'kiln.state.changed', key: 'count', value: 2, removed: false }]);
+  });
+
+  it('pushes nothing extra for a read or a write, so a control does not get a duplicate', async () => {
+    const bridge = host({ currentState: () => stateWith(String(CARD), 'count', 2) });
+    const outcome = await handlePrototypeRequest(bridge, {
+      type: 'kiln.state.get',
+      requestId: 'r_get',
+      key: 'count',
+    });
+    const frame = frameWindow();
+    postOutcomeToPrototypeFrame(frame.window, outcome);
+    expect(frame.posted).toHaveLength(1);
+    expect(frame.posted[0]).toMatchObject({ type: 'kiln.state.value', key: 'count', value: 2, found: true });
+  });
+
+  it('posts nothing when the frame has gone', async () => {
+    const bridge = host({ currentState: () => stateWith(String(CARD), 'count', 2) });
+    const outcome = await handlePrototypeRequest(bridge, { type: 'kiln.ready', requestId: 'r_gone' });
+    expect(postOutcomeToPrototypeFrame(null, outcome)).toBe(false);
   });
 });

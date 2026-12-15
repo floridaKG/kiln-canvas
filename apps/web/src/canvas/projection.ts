@@ -6,6 +6,7 @@ import type {
   CheckRun,
   EdgeRelation,
   PinComment,
+  PrototypeCard,
   RoomState,
   StalenessRecord,
 } from '@kiln/protocol';
@@ -82,6 +83,32 @@ const NO_CAUSAL_STATE: CausalState = {
 
 export type CardNode = Node<CardNodeData, 'brief' | 'prototype' | 'tasks'>;
 
+/**
+ * A prototype's stage needs a height a human can actually click inside; an agent may
+ * place the card as small as 320x240, where the stage was 50px and a real click
+ * landed on the canvas pane. The card grows to hold the stage rather than clipping
+ * it, because `.card-frame` fills the node box and hides its own overflow.
+ */
+export const PROTOTYPE_STAGE_MIN_HEIGHT = 240;
+/** Header, state bar, stage padding, footer and check bar around the stage. */
+const PROTOTYPE_CHROME_HEIGHT = 190;
+
+/** The height a prototype node needs so its stage and controls are reachable. */
+export function prototypeNodeHeight(card: Pick<PrototypeCard, 'height'>): number {
+  return Math.max(card.height, PROTOTYPE_STAGE_MIN_HEIGHT + PROTOTYPE_CHROME_HEIGHT);
+}
+
+/** The iframe height for a prototype at this zoom tier. */
+export function prototypeStageHeight(
+  card: Pick<PrototypeCard, 'height'>,
+  tier: SemanticZoomTier,
+): number {
+  // At far zoom the stage is a fixed thumbnail: the card's own height is not the
+  // scale a judge reads there, so it does not grow the stage.
+  if (tier === 'far') return PROTOTYPE_STAGE_MIN_HEIGHT;
+  return Math.max(card.height - PROTOTYPE_CHROME_HEIGHT, PROTOTYPE_STAGE_MIN_HEIGHT);
+}
+
 /** Latest run per object, keyed by card id. */
 function latestRuns(checkRuns: readonly CheckRun[]): Map<string, CheckRun> {
   const latest = new Map<string, CheckRun>();
@@ -147,7 +174,11 @@ export function toNodes(
         // node never has to ask what kind of card it is holding.
         compile: card.type === 'prototype' && compileFor !== null ? compileFor(card) : null,
       },
-      style: { width: card.width, height: card.height, zIndex: card.zIndex },
+      style: {
+        width: card.width,
+        height: card.type === 'prototype' ? prototypeNodeHeight(card) : card.height,
+        zIndex: card.zIndex,
+      },
       draggable: true,
       selectable: true,
       // React Flow gives every node a tab stop; without a name a screen reader
@@ -181,6 +212,13 @@ export const EDGE_STROKE: Readonly<Record<EdgeRelation, string>> = {
 export type CausalEdgeFlow = Edge<{ relation: EdgeRelation; label: string }, 'causal'>;
 
 /**
+ * The handle ids every card node renders. React Flow places an edge by measuring
+ * the source and target handle elements inside each node, so the projection and
+ * the node components have to agree on these names or the edge is dropped.
+ */
+export const CARD_HANDLE_IDS = { source: 'card-out', target: 'card-in' } as const;
+
+/**
  * Projects the room's typed causal edges onto the canvas.
  *
  * The edge is the product's central visual claim: a `drives` edge from a brief to
@@ -208,8 +246,8 @@ export function toEdges(edges: readonly CausalEdge[], cards: readonly Card[]): C
       type: 'causal',
       // A card is one node whatever revision an endpoint names, so the edge lands on
       // the card; the revision it was pinned to is the stale base, not a second node.
-      sourceHandle: null,
-      targetHandle: null,
+      sourceHandle: CARD_HANDLE_IDS.source,
+      targetHandle: CARD_HANDLE_IDS.target,
       animated: false,
       data: { relation: edge.relation, label: meaning.label },
       style: { stroke: EDGE_STROKE[edge.relation] },

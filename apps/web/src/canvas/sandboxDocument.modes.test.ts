@@ -38,6 +38,8 @@ type App = (message: Record<string, unknown>) => Record<string, unknown> | undef
 interface RenderOptions {
   /** Answers `kiln.ready`; every other request gets a refusal unless `app` handles it. */
   readonly ready: Record<string, unknown>;
+  /** Messages the app posts immediately after the ready reply, in order. */
+  readonly readyFollowUps?: readonly Record<string, unknown>[];
   /** What the compiled module exports as default; `undefined` exports none. */
   readonly moduleDefault?: unknown;
   readonly app?: App;
@@ -110,6 +112,10 @@ async function render(documentInput: SandboxDocumentInput, options: RenderOption
       if (type === 'message') messageListener = listener;
       if (type === 'error') errorListener = listener;
     },
+    dispatchEvent: (event: { type?: string; origin?: string; data?: unknown }) => {
+      if (event.type === 'message') messageListener?.({ origin: event.origin ?? '', data: event.data });
+      return true;
+    },
     parent: {
       postMessage: (message: Record<string, unknown>) => {
         const requestId = message['requestId'];
@@ -118,6 +124,12 @@ async function render(documentInput: SandboxDocumentInput, options: RenderOption
             message['type'] === 'kiln.ready' ? options.ready : (options.app?.(message) ?? undefined);
           if (answer === undefined) return;
           messageListener?.({ origin: APP_ORIGIN, data: { ...answer, requestId } });
+          if (message['type'] !== 'kiln.ready') return;
+          // The app's initial slice rides right behind the ready answer, before the
+          // frame's loader has finished its async compile attempt.
+          for (const followUp of options.readyFollowUps ?? []) {
+            messageListener?.({ origin: APP_ORIGIN, data: followUp });
+          }
         }, 0);
       },
     },
@@ -143,6 +155,16 @@ async function render(documentInput: SandboxDocumentInput, options: RenderOption
     URL: { createObjectURL: () => `blob:kiln/${++blobs}`, revokeObjectURL: () => undefined },
     Blob: class {
       constructor(readonly parts: readonly string[]) {}
+    },
+    MessageEvent: class {
+      readonly type: string;
+      readonly origin: string;
+      readonly data: unknown;
+      constructor(type: string, init: { origin?: string; data?: unknown }) {
+        this.type = type;
+        this.origin = init.origin ?? '';
+        this.data = init.data;
+      }
     },
     setTimeout,
     console,
@@ -279,5 +301,55 @@ describe('the state API reaches a legacy document', () => {
     expect(run.dataset['seen']).toBe('4');
     expect(written).toEqual([{ key: 'bumps', value: 5 }]);
     expect(run.dataset['wrote']).toBe('1');
+  });
+});
+
+describe('a legacy document receives the slice that landed before its listener existed', () => {
+  it('replays the existing value into the script\'s own message listener', async () => {
+    // Defect H2: the app pushes the card's slice right after answering kiln.ready,
+    // but a legacy document installs its listener only after the loader's async
+    // compile attempt settles, so the push can land first. The replay hands the
+    // same message back once the script has run.
+    const run = await render(
+      {
+        ...input,
+        js: [
+          'window.addEventListener("message", (event) => {',
+          '  const message = event.data;',
+          '  if (message && message.type === "kiln.state.changed" && message.key === "bumps") {',
+          '    document.body.dataset.count = String(message.value);',
+          '  }',
+          '});',
+        ].join('\n'),
+      },
+      {
+        ready: COMPILED_REPLY,
+        moduleDefault: undefined,
+        readyFollowUps: [{ type: 'kiln.state.changed', key: 'bumps', value: 1, removed: false }],
+      },
+    );
+    expect(run.mode).toBe('legacy');
+    await settle();
+    // The slice landed while the loader was still waiting on the module import, so
+    // the script's listener did not exist yet; the replay reached it after the script.
+    expect(run.dataset['count']).toBe('1');
+  });
+
+  it('replays nothing when the room holds no keys for this card', async () => {
+    const run = await render(
+      {
+        ...input,
+        js: [
+          'window.addEventListener("message", (event) => {',
+          '  if (event.data && event.data.type === "kiln.state.changed") {',
+          '    document.body.dataset.count = String(event.data.value);',
+          '  }',
+          '});',
+        ].join('\n'),
+      },
+      { ready: COMPILED_REPLY, moduleDefault: undefined },
+    );
+    await settle();
+    expect(run.dataset['count']).toBeUndefined();
   });
 });

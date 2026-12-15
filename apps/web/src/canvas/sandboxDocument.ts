@@ -113,6 +113,27 @@ const BRIDGE_SOURCE = `(function () {
       modeListeners.slice().forEach(function (l) { l(data.state, data.viewport); });
     }
   });
+  // The app pushes the card's existing slice right after answering kiln.ready, but a
+  // legacy document runs its script later (after a compiled attempt that exported no
+  // component, the script installs its listener only after the blob imports settle),
+  // so the first push can land before that listener exists. Re-delivering the stored
+  // values after the script has run hands it the same message it missed.
+  function replayKnownValues() {
+    Object.keys(knownValues).forEach(function (key) {
+      var value = knownValues[key];
+      if (value === undefined) return;
+      var message = { type: 'kiln.state.changed', key: key, value: value, removed: false };
+      if (typeof window.dispatchEvent === 'function' && typeof MessageEvent === 'function') {
+        try {
+          window.dispatchEvent(new MessageEvent('message', { data: message, origin: appOrigin }));
+          return;
+        } catch (error) {
+          // A frame without a constructible MessageEvent falls back to its hooks.
+        }
+      }
+      changedListeners.slice().forEach(function (l) { l(key, value, false); });
+    });
+  }
   function fail(lines) {
     var host = document.getElementById('kiln-root') || document.body;
     var panel = document.createElement('pre');
@@ -154,6 +175,15 @@ const BRIDGE_SOURCE = `(function () {
             force(function (n) { return n + 1; });
           };
           changedListeners.push(listener);
+          // A value can land between render and this subscription, so the stored
+          // value is reconciled once the listener exists rather than left stale.
+          if (Object.prototype.hasOwnProperty.call(knownValues, key)) {
+            var latest = knownValues[key] === undefined ? initial : knownValues[key];
+            if (latest !== stateRef.current) {
+              stateRef.current = latest;
+              force(function (n) { return n + 1; });
+            }
+          }
           return function () {
             changedListeners = changedListeners.filter(function (l) { return l !== listener; });
           };
@@ -199,7 +229,7 @@ const BRIDGE_SOURCE = `(function () {
       fail(['the prototype threw at runtime', '', message]);
     }
   });
-  window.kilnSandbox = { defineKiln: defineKiln, fail: fail, request: request, post: post };
+  window.kilnSandbox = { defineKiln: defineKiln, fail: fail, request: request, post: post, replayKnownValues: replayKnownValues };
 })();`;
 
 /**
@@ -236,6 +266,8 @@ const LEGACY_RUNNER_SOURCE = `(function () {
       }
     }
     window.__kilnLegacyRunning = false;
+    // The card's script has run, so any listener it installed is in place now.
+    sandbox.replayKnownValues();
     if (window.__kilnLegacyError) {
       // Both ways failed, and the panel says which: a human cannot tell whether to
       // fix the module or the script behind one generic line.

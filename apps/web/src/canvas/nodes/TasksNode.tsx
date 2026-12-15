@@ -5,6 +5,7 @@ import { ActorChip, CardTypeBadge, StaleBadge, StaleNotice } from '../badges';
 import { useRoomActions } from '../context';
 import { EmptyState } from '../../ui/states';
 import { cn } from '../../lib/cn';
+import { CardHandles } from './CardHandles';
 
 const STATUS_STYLE: Record<TaskRow['status'], { label: string; pill: string; dot: string }> = {
   todo: { label: 'todo', pill: 'bg-paper-deep text-ink-faint', dot: 'bg-ink-faint' },
@@ -43,6 +44,7 @@ export function TasksNode({ data, selected }: NodeProps<CardNode>) {
   const done = card.rows.filter((row) => row.status === 'done').length;
   return (
     <article className={`card-frame${selected ? ' is-selected' : ''}${data.stale ? ' is-stale' : ''}`}>
+      <CardHandles />
       <header className="card-header">
         <CardTypeBadge type="tasks" />
         <h2 className="min-w-0 flex-1 truncate font-display text-[16px] font-semibold leading-tight">

@@ -175,7 +175,17 @@ export type CompiledReply =
   | { readonly ok: false; readonly message: string; readonly lines: readonly string[] };
 
 /** The result of handling one inbound message, for the caller to post. */
-export type BridgeOutcome = { readonly kind: 'reply'; readonly message: HostMessage };
+export type BridgeOutcome = {
+  readonly kind: 'reply';
+  readonly message: HostMessage;
+  /**
+   * Messages that must follow the reply, in order. A frame that mounts after a
+   * write has no way to learn values the room already holds, so the existing slice
+   * rides behind the `kiln.ready` answer: the reply is what the frame resolves its
+   * own listener on, and anything posted before it has nowhere to land.
+   */
+  readonly followUps?: readonly HostMessage[];
+};
 
 /**
  * Reads a message from a frame as a prototype request, or null if it is not one.
@@ -215,36 +225,35 @@ export async function handlePrototypeRequest(
     // The frame is asking what to render. Answering with the compiled module and the
     // runtime source is what lets a control inside a prototype exist at all; a
     // canvas that cannot compile says so instead of leaving the frame waiting.
+    // The existing slice follows the answer: a frame mounted after a write only
+    // hears about keys that change later, so without this it stays at its initial
+    // value until somebody writes again.
+    const ready = (message: HostMessage): BridgeOutcome => ({
+      kind: 'reply',
+      message,
+      followUps: initialStateMessagesFor(host.scope, host.currentState()),
+    });
     if (host.compiled === undefined) {
-      return {
-        kind: 'reply',
-        message: {
-          type: 'kiln.diagnostic',
-          requestId: request.requestId,
-          lines: ['this prototype cannot be compiled here', '', 'the canvas has no compile route for this room'],
-        },
-      };
+      return ready({
+        type: 'kiln.diagnostic',
+        requestId: request.requestId,
+        lines: ['this prototype cannot be compiled here', '', 'the canvas has no compile route for this room'],
+      });
     }
     const compiled = await host.compiled();
     if (!compiled.ok) {
-      return {
-        kind: 'reply',
-        message: {
-          type: 'kiln.diagnostic',
-          requestId: request.requestId,
-          lines: [compiled.message, '', ...compiled.lines],
-        },
-      };
-    }
-    return {
-      kind: 'reply',
-      message: {
-        type: 'kiln.compiled',
+      return ready({
+        type: 'kiln.diagnostic',
         requestId: request.requestId,
-        module: compiled.module,
-        runtimeSource: compiled.runtimeSource,
-      },
-    };
+        lines: [compiled.message, '', ...compiled.lines],
+      });
+    }
+    return ready({
+      type: 'kiln.compiled',
+      requestId: request.requestId,
+      module: compiled.module,
+      runtimeSource: compiled.runtimeSource,
+    });
   }
 
   if (request.type === 'kiln.state.get') {
@@ -321,6 +330,39 @@ export function stateChangedFor(
     value: entry?.value,
     removed: entry === undefined,
   };
+}
+
+/**
+ * The slice a frame needs to mount against the room's existing state.
+ *
+ * `changedKeysFor` only reports keys that moved, so a frame that mounts after a
+ * write hears nothing and shows its initial value until the next write. Every key
+ * this card already owns is pushed as a `kiln.state.changed`, exactly the message
+ * the frame's bridge and a legacy document's own listener already understand, and
+ * only this card's keys: another card's slice never leaves the app.
+ */
+export function initialStateMessagesFor(scope: SandboxScope, state: RoomState): HostMessage[] {
+  const slice = cardSlice(state, scope.cardId);
+  return Object.entries(slice).map(([key, value]) => ({
+    type: 'kiln.state.changed',
+    key,
+    value,
+    removed: false,
+  }));
+}
+
+/**
+ * Posts one outcome into the frame: the reply, then anything that has to follow it.
+ * The frame resolves a request on the reply and only then runs the prototype's own
+ * script, so a follow-up posted before the reply would reach nobody.
+ */
+export function postOutcomeToPrototypeFrame(
+  frameWindow: Window | null,
+  outcome: BridgeOutcome,
+): boolean {
+  if (!postToPrototypeFrame(frameWindow, outcome.message)) return false;
+  for (const followUp of outcome.followUps ?? []) postToPrototypeFrame(frameWindow, followUp);
+  return true;
 }
 
 /**

@@ -194,21 +194,10 @@ export function adoptJoinedIdentity(
 }
 
 /**
- * What an agent asks for. The server refuses a token that exceeds its sponsor's
- * role, so this is intersected with the human's own scopes before it is sent: an
- * observer's agent is read-only because the observer is, not because it asked.
+ * The scopes an agent may be granted are the dialog's presets, in `agentConnect.ts`:
+ * that module intersects each preset with this human's own scopes, so an observer's
+ * agent is read-only because the observer is, not because the agent asked.
  */
-const AGENT_SCOPES = [
-  'room:read',
-  'object:read',
-  'object:write',
-  'revision:propose',
-  'review:request',
-] as const;
-
-export function agentScopesFor(humanScopes: readonly string[]): string[] {
-  return AGENT_SCOPES.filter((scope) => humanScopes.includes(scope));
-}
 
 /** `Alex Rivera` -> `Alex's Agent`; the label names the human the agent acts for. */
 export function agentLabelFor(displayName: string): string {

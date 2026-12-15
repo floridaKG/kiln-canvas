@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import { semanticZoomTier, staleCardIds, toNodes } from './projection';
+import { fixtureSnapshot } from '../room/fixtures';
+
+describe('semanticZoomTier', () => {
+  it('shows titles at far zoom, detail when near', () => {
+    expect(semanticZoomTier(0.3)).toBe('far');
+    expect(semanticZoomTier(0.54)).toBe('far');
+    expect(semanticZoomTier(0.55)).toBe('mid');
+    expect(semanticZoomTier(0.94)).toBe('mid');
+    expect(semanticZoomTier(0.95)).toBe('near');
+    expect(semanticZoomTier(2)).toBe('near');
+  });
+});
+
+describe('toNodes', () => {
+  it('projects every protocol card to a node with its own type and geometry', () => {
+    const snapshot = fixtureSnapshot();
+    const nodes = toNodes(snapshot.cards, snapshot.comments, staleCardIds(snapshot.stale), []);
+    expect(nodes).toHaveLength(3);
+    expect(new Set(nodes.map((node) => node.type))).toEqual(new Set(['brief', 'prototype', 'tasks']));
+    for (const node of nodes) {
+      expect(node.style).toMatchObject({ width: node.data.card.width, height: node.data.card.height });
+      expect(node.position).toEqual({ x: node.data.card.x, y: node.data.card.y });
+    }
+  });
+
+  it('attaches comments to the card their anchor names', () => {
+    const snapshot = fixtureSnapshot();
+    const nodes = toNodes(snapshot.cards, snapshot.comments, staleCardIds(snapshot.stale), []);
+    const prototype = nodes.find((node) => node.type === 'prototype');
+    expect(prototype?.data.comments).toHaveLength(2);
+    const brief = nodes.find((node) => node.type === 'brief');
+    expect(brief?.data.comments).toHaveLength(0);
+  });
+
+  it('marks only the cards named by a staleness record', () => {
+    const snapshot = fixtureSnapshot();
+    const stale = staleCardIds(snapshot.stale);
+    const nodes = toNodes(snapshot.cards, snapshot.comments, stale, []);
+    expect(nodes.filter((node) => node.data.stale)).toHaveLength(1);
+  });
+
+  it('carries the latest check results onto the prototype', () => {
+    const snapshot = fixtureSnapshot();
+    const run = {
+      id: 'run_0001' as never,
+      suiteId: 'sut_0001' as never,
+      roomId: snapshot.roomId,
+      objectId: snapshot.cards[1]?.id ?? snapshot.cards[0]?.id ?? ('obj_x' as never),
+      revisionId: 'rev_0003' as never,
+      status: 'passed' as const,
+      results: [],
+      startedAt: '2026-12-14T20:00:00.000Z',
+      finishedAt: null,
+    };
+    const nodes = toNodes(snapshot.cards, snapshot.comments, staleCardIds(snapshot.stale), [run]);
+    const prototype = nodes.find((node) => node.type === 'prototype');
+    expect(prototype?.data.checkStatus).toBe('passed');
+  });
+});

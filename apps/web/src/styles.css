@@ -1,0 +1,287 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-paper: #f7f4ee;
+  --color-paper-deep: #efeae0;
+  --color-ink: #1b2330;
+  --color-ink-soft: #414b59;
+  --color-ink-faint: #5c6675;
+  --color-rule: #ddd6c8;
+  --color-rule-soft: #e8e2d6;
+  --color-accent: #a8471f;
+  --color-accent-soft: #f3e3d9;
+  --color-slate-deep: #232b38;
+  --color-ok: #146b40;
+  --color-ok-soft: #e2efe6;
+  --color-warn: #7a4f0c;
+  --color-warn-soft: #f6ecd6;
+  --color-danger: #a32d2d;
+  --color-danger-soft: #f7e3e1;
+  --font-display: 'Fraunces', 'Iowan Old Style', Georgia, serif;
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--color-accent-soft);
+  color: var(--color-ink);
+}
+
+/* React Flow theme: quiet dotted paper, editorial edges. */
+.react-flow {
+  --xy-background-color: var(--color-paper);
+  --xy-edge-stroke: #b9b1a1;
+  --xy-edge-stroke-width: 1.5;
+  --xy-edge-stroke-selected: var(--color-accent);
+  --xy-connectionline-stroke: var(--color-accent);
+  --xy-attribution-background-color: transparent;
+}
+
+.react-flow__background {
+  background-color: var(--color-paper);
+}
+
+.react-flow__attribution {
+  display: none;
+}
+
+.react-flow__node {
+  font-family: var(--font-sans);
+}
+
+.react-flow__handle {
+  opacity: 0;
+}
+
+.react-flow__controls {
+  box-shadow: 0 1px 2px rgb(27 35 48 / 0.08), 0 8px 24px rgb(27 35 48 / 0.08);
+  border: 1px solid var(--color-rule);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fffdf8;
+}
+
+.react-flow__controls-button {
+  background: #fffdf8;
+  border-bottom: 1px solid var(--color-rule-soft);
+  color: var(--color-ink-soft);
+  width: 30px;
+  height: 30px;
+}
+
+.react-flow__controls-button:hover {
+  background: var(--color-paper-deep);
+  color: var(--color-ink);
+}
+
+.react-flow__controls-button svg {
+  fill: currentColor;
+}
+
+.react-flow__minimap {
+  border: 1px solid var(--color-rule);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fffdf8;
+  box-shadow: 0 1px 2px rgb(27 35 48 / 0.08), 0 8px 24px rgb(27 35 48 / 0.08);
+}
+
+.react-flow__minimap-mask {
+  fill: rgb(239 234 224 / 0.72);
+}
+
+/* Card frame: paper stock with a hairline, no heavy chrome. */
+.card-frame {
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #fffdf8;
+  border: 1px solid var(--color-rule);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgb(27 35 48 / 0.06), 0 10px 30px rgb(27 35 48 / 0.07);
+  overflow: hidden;
+  transition: box-shadow 160ms ease, border-color 160ms ease, transform 160ms ease;
+}
+
+.card-frame.is-selected {
+  border-color: var(--color-ink);
+  box-shadow: 0 0 0 1px var(--color-ink), 0 14px 40px rgb(27 35 48 / 0.16);
+}
+
+.card-frame.is-stale {
+  border-color: var(--color-warn);
+}
+
+.card-frame.is-dragging {
+  box-shadow: 0 0 0 1px var(--color-accent), 0 22px 50px rgb(27 35 48 / 0.22);
+  cursor: grabbing;
+}
+
+.card-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--color-rule-soft);
+}
+
+.card-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.card-body::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.card-body::-webkit-scrollbar-thumb {
+  background: #d8d1c2;
+  border-radius: 999px;
+}
+
+.card-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--color-rule-soft);
+  background: #fbf8f1;
+}
+
+/* Pin comment overlay on the prototype stage. */
+.pin-marker {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  color: #fff8f2;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 2px solid #fffdf8;
+  box-shadow: 0 2px 6px rgb(27 35 48 / 0.25);
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+}
+
+.pin-marker:hover,
+.pin-marker:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgb(180 82 45 / 0.28), 0 2px 6px rgb(27 35 48 / 0.25);
+}
+
+.pin-marker.is-draft {
+  background: var(--color-slate-deep);
+}
+
+.pin-popover {
+  position: absolute;
+  z-index: 5;
+  width: 232px;
+  padding: 10px 12px;
+  background: #fffdf8;
+  border: 1px solid var(--color-rule);
+  border-radius: 10px;
+  box-shadow: 0 18px 44px rgb(27 35 48 / 0.2);
+  transform: translate(-50%, calc(-100% - 16px));
+}
+
+/* Modal shell */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(27 35 48 / 0.42);
+  backdrop-filter: blur(3px);
+  animation: fade-in 140ms ease-out;
+}
+
+.modal-panel {
+  width: min(620px, 100%);
+  max-height: min(86vh, 720px);
+  overflow: auto;
+  background: #fffdf8;
+  border: 1px solid var(--color-rule);
+  border-radius: 16px;
+  box-shadow: 0 30px 90px rgb(27 35 48 / 0.3);
+  animation: rise-in 180ms cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Live check bar pill */
+.check-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.check-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+}
+
+/* Keyboard hint */
+kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid var(--color-rule);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: #fffdf8;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-ink-soft);
+}

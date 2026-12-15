@@ -1,0 +1,103 @@
+import type { TaskRow } from '@kiln/protocol';
+import type { NodeProps } from '@xyflow/react';
+import type { CardNode } from '../projection';
+import { ActorChip, CardTypeBadge, StaleBadge } from '../badges';
+import { cn } from '../../lib/cn';
+
+const STATUS_STYLE: Record<TaskRow['status'], { label: string; pill: string; dot: string }> = {
+  todo: { label: 'todo', pill: 'bg-paper-deep text-ink-faint', dot: 'bg-ink-faint' },
+  in_progress: { label: 'in progress', pill: 'bg-accent-soft text-accent', dot: 'bg-accent' },
+  blocked: { label: 'blocked', pill: 'bg-danger-soft text-danger', dot: 'bg-danger' },
+  done: { label: 'done', pill: 'bg-ok-soft text-ok', dot: 'bg-ok' },
+};
+
+function OwnerChip({ row }: { row: TaskRow }) {
+  if (row.owner === null) {
+    return <span className="text-[11px] italic text-ink-faint">unassigned</span>;
+  }
+  const agent = row.owner.kind === 'agent';
+  return (
+    <ActorChip
+      actor={row.owner}
+      displayName={agent ? 'Agent' : 'Human'}
+      color={agent ? '#3b5b7a' : '#7a5b3b'}
+    />
+  );
+}
+
+export function TasksNode({ data, selected }: NodeProps<CardNode>) {
+  const { card } = data;
+  if (card.type !== 'tasks') return null;
+  const done = card.rows.filter((row) => row.status === 'done').length;
+  return (
+    <article className={`card-frame${selected ? ' is-selected' : ''}${data.stale ? ' is-stale' : ''}`}>
+      <header className="card-header">
+        <CardTypeBadge type="tasks" />
+        <h2 className="min-w-0 flex-1 truncate font-display text-[16px] font-semibold leading-tight">
+          {card.title}
+        </h2>
+        {data.stale ? <StaleBadge /> : null}
+        <span className="font-mono text-[10px] text-ink-faint">
+          {done}/{card.rows.length}
+        </span>
+      </header>
+      <div className="card-body">
+        <ul className="divide-y divide-rule-soft">
+          {card.rows.map((row) => {
+            const status = STATUS_STYLE[row.status];
+            const acceptanceDone = row.acceptanceCriteria.filter((item) => item.done).length;
+            return (
+              <li key={row.id} className="px-4 py-2.5">
+                <div className="flex items-start gap-2">
+                  <span
+                    className={cn(
+                      'mt-[3px] grid size-4 flex-none place-items-center rounded-full border',
+                      row.status === 'done'
+                        ? 'border-ok bg-ok text-white'
+                        : 'border-rule bg-white text-transparent',
+                    )}
+                    aria-hidden="true"
+                  >
+                    <span className="text-[8px]">✓</span>
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={cn(
+                        'text-[12.5px] leading-snug',
+                        row.status === 'done' ? 'text-ink-faint line-through decoration-rule' : 'text-ink',
+                      )}
+                    >
+                      {row.title}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[9.5px] font-semibold font-medium',
+                          status.pill,
+                        )}
+                      >
+                        <span className={cn('size-1 rounded-full', status.dot)} />
+                        {status.label}
+                      </span>
+                      <OwnerChip row={row} />
+                      {row.acceptanceCriteria.length > 0 ? (
+                        <span className="font-mono text-[9.5px] text-ink-faint">
+                          acc {acceptanceDone}/{row.acceptanceCriteria.length}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+      <footer className="card-footer">
+        <span className="font-mono text-[9.5px] uppercase tracking-[0.12em] text-ink-faint">
+          tasks · {card.rows.length} rows
+        </span>
+      </footer>
+    </article>
+  );
+}

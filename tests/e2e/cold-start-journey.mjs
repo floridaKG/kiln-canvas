@@ -306,9 +306,16 @@ async function main() {
       pulled.tests?.[0]?.path === "tests/kiln.spec.ts",
       "the kit carries no generated Playwright test",
     );
+    // The landed copy says "Welcome to the cold start", so the check that expects
+    // the original greeting no longer holds: the kit must name the assertions the
+    // accepted revision passes, and must not ship the one it fails.
     assert(
-      pulled.tests[0].content.includes("The hero greets the reader"),
-      "the generated test does not name the check it protects",
+      pulled.tests[0].content.includes("Loads without a console error"),
+      "the generated test does not name the checks it protects",
+    );
+    assert(
+      !pulled.tests[0].content.includes("The hero greets the reader"),
+      "the kit shipped a test for a check the accepted source fails",
     );
     return pulled;
   });

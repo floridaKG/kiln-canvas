@@ -21,9 +21,21 @@ export type RoomPeer = {
 export class RoomHub {
   private readonly repository: Repository;
   private readonly rooms = new Map<string, Set<RoomPeer>>();
+  private readonly lastSeq = new Map<string, RoomSeq>();
+  private closed = false;
 
   constructor(repository: Repository) {
     this.repository = repository;
+  }
+
+  /**
+   * Shutdown fence. A socket that closes while the process is stopping would
+   * otherwise publish a presence event into a store that is already closed; after
+   * this the hub answers with the last sequence it assigned and broadcasts nothing.
+   */
+  close(): void {
+    this.closed = true;
+    this.rooms.clear();
   }
 
   join(roomId: RoomId, peer: RoomPeer): void {
@@ -62,7 +74,9 @@ export class RoomHub {
    * event exists, so no client can see an event ahead of the state it describes.
    */
   publish(roomId: RoomId, build: (seq: RoomSeq) => WsServerEvent): RoomSeq {
+    if (this.closed) return this.lastSeq.get(roomId) ?? 0;
     const seq = this.repository.bumpSeq(roomId);
+    this.lastSeq.set(roomId, seq);
     this.broadcast(roomId, build(seq));
     return seq;
   }

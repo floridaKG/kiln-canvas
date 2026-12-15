@@ -7,8 +7,11 @@ import { Authority } from '../authority.ts';
 import { authenticate, authorize, bearerSecret, requireMembership } from '../auth.ts';
 import { invalid, notFound, toErrorEnvelope } from '../errors.ts';
 import { LoopRunner } from '../loops.ts';
+import { variantGeneratorFromEnv } from '../generation/select.ts';
+import type { VariantGenerator } from '../generation/seam.ts';
 import { createRoomToolClient } from '../mcp/room-client.ts';
 import { createStoreTokenVerifier } from '../mcp/verifier.ts';
+import { MergeSynthesizer } from '../merge/synthesize.ts';
 import { RoomHub } from '../realtime/hub.ts';
 import { attachRoomSocket } from '../realtime/session.ts';
 import { Repository } from '../store/repository.ts';
@@ -16,6 +19,12 @@ import { createRoutes, matchRoute } from './routes.ts';
 
 export type KilnServerOptions = {
   readonly databasePath: string;
+  /**
+   * The variant generator. Left out, it is selected from the environment
+   * (`KILN_VARIANT_GENERATOR`, else a Fireworks key decides); tests inject one so no
+   * request ever leaves the process.
+   */
+  readonly variantGenerator?: VariantGenerator;
 };
 
 export type BoundAddress = {
@@ -84,9 +93,11 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
   const repository = new Repository(options.databasePath);
   const hub = new RoomHub(repository);
   const authority = new Authority(repository, hub);
-  const loops = new LoopRunner(repository, hub, authority);
+  const generator = options.variantGenerator ?? variantGeneratorFromEnv();
+  const loops = new LoopRunner(repository, hub, authority, generator);
+  const merges = new MergeSynthesizer(repository, hub, authority, generator);
   const tools = createRoomToolClient({ authority, repository });
-  const routes = createRoutes({ authority, loops, tools, repository });
+  const routes = createRoutes({ authority, loops, merges, tools, repository });
   // Decision D3: the MCP transport runs inside this process, so tool calls reach
   // the same `Authority` the REST routes do and no second authorization path exists.
   const mcp = createStreamableHttpHandler({
@@ -177,6 +188,9 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
   }
 
   async function close(): Promise<void> {
+    // Fence the hub first: terminating a client fires its close handler, which
+    // would otherwise try to publish a presence event into a closing store.
+    hub.close();
     for (const client of sockets.clients) client.terminate();
     await new Promise<void>((resolve, reject) => {
       sockets.close((error) => (error === undefined ? resolve() : reject(error)));

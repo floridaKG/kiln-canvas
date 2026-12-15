@@ -2,6 +2,7 @@ import {
   AgentSessionId,
   AutoresearchLoop,
   Branch,
+  VariantId,
   BriefCard,
   CheckRun,
   CheckResult,
@@ -18,6 +19,7 @@ import {
   ProposalOrigin,
   ProposalStatus,
   PrototypeCard,
+  PrototypeSource,
   RunStatus,
   ReviewFinding,
   ReviewRequest,
@@ -32,6 +34,8 @@ import {
   Trial,
   TrialOutcome,
   Variant,
+  BranchId,
+  RevisionId,
   type ActorIdentity,
   type Card,
   type IsoDateTime,
@@ -68,6 +72,13 @@ function optionalText(row: Row, name: string): string | null {
   const value = column(row, name);
   if (value === null) return null;
   if (typeof value !== 'string') throw new Error(`column "${name}" is not text or null`);
+  return value;
+}
+
+function optionalNumeric(row: Row, name: string): number | null {
+  const value = column(row, name);
+  if (value === null) return null;
+  if (typeof value !== 'number') throw new Error(`column "${name}" is not numeric or null`);
   return value;
 }
 
@@ -361,4 +372,70 @@ export function trialFrom(row: Row): Trial {
     outcome: TrialOutcome.parse(json(row, 'outcome_json')),
     measuredAt: text(row, 'measured_at'),
   });
+}
+
+/**
+ * The direction a racing variant was created with. `Variant` itself is the locked
+ * protocol shape, so the label, the rationale and the tree edge live beside it and
+ * travel in the loop surface's own response schemas.
+ */
+export type VariantDirectionRow = {
+  readonly variantId: VariantId;
+  readonly label: string;
+  readonly rationale: string | null;
+  readonly parentVariantId: VariantId | null;
+};
+
+export function variantDirectionFrom(row: Row): VariantDirectionRow {
+  const parentVariantId = optionalText(row, 'parent_variant_id');
+  return {
+    variantId: VariantId.parse(text(row, 'id')),
+    label: text(row, 'label'),
+    rationale: optionalText(row, 'rationale'),
+    parentVariantId: parentVariantId === null ? null : VariantId.parse(parentVariantId),
+  };
+}
+
+/** The source a generated variant proposed, kept so a race is inspectable later. */
+export function variantSourceFrom(row: Row): PrototypeSource {
+  return PrototypeSource.parse(json(row, 'source_json'));
+}
+
+/** A measured trial plus the delta the loop computed against its reference score. */
+export type TrialRecordRow = {
+  readonly trial: Trial;
+  readonly scoreDelta: number;
+};
+
+export function trialRecordFrom(row: Row): TrialRecordRow {
+  return { trial: trialFrom(row), scoreDelta: numeric(row, 'score_delta') };
+}
+
+/** The best measurement a loop has taken, kept on the loop row. */
+export type LoopScoreRow = {
+  readonly bestScore: number | null;
+  readonly bestVariantId: VariantId | null;
+};
+
+export function loopScoreFrom(row: Row): LoopScoreRow {
+  const bestVariantId = optionalText(row, 'best_variant_id');
+  return {
+    bestScore: optionalNumeric(row, 'best_score'),
+    bestVariantId: bestVariantId === null ? null : VariantId.parse(bestVariantId),
+  };
+}
+
+/** Where the last cherry-pick synthesis landed, and the branch it was built on. */
+export type MergeAttemptRow = {
+  readonly mergeBranchId: BranchId | null;
+  readonly attemptRevisionId: RevisionId | null;
+};
+
+export function mergeAttemptFrom(row: Row): MergeAttemptRow {
+  const mergeBranchId = optionalText(row, 'merge_branch_id');
+  const attemptRevisionId = optionalText(row, 'attempt_revision_id');
+  return {
+    mergeBranchId: mergeBranchId === null ? null : BranchId.parse(mergeBranchId),
+    attemptRevisionId: attemptRevisionId === null ? null : RevisionId.parse(attemptRevisionId),
+  };
 }

@@ -28,12 +28,13 @@ export class ApiError extends Error {
     message: string,
     conflict: StaleBaseConflict | null = null,
     requiredScope: Scope | null = null,
+    retryable = false,
   ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
-    this.retryable = false;
+    this.retryable = retryable;
     this.conflict = conflict;
     this.requiredScope = requiredScope;
   }
@@ -56,6 +57,14 @@ export function unauthorized(message: string): ApiError {
 
 export function forbidden(message: string, requiredScope: Scope | null = null): ApiError {
   return new ApiError(403, 'forbidden', message, null, requiredScope);
+}
+
+/**
+ * 502 for a dependency that could not answer (the variant generator's provider). It
+ * is the one retryable refusal: the same request may succeed later.
+ */
+export function upstream(message: string): ApiError {
+  return new ApiError(502, 'internal', message, null, null, true);
 }
 
 export function notFound(message: string): ApiError {

@@ -14,6 +14,7 @@ import { buildProjectKit } from '../export/kit.ts';
 import type { LoopRunner } from '../loops.ts';
 import { toMcpFailure } from '../mcp/errors.ts';
 import type { RoomToolClient } from '../mcp/room-client.ts';
+import type { MergeSynthesizer } from '../merge/synthesize.ts';
 import {
   AcceptMergeBody,
   AddMemberBody,
@@ -24,14 +25,17 @@ import {
   CreateMergeBody,
   CreateProposalBody,
   CreateRoomBody,
+  CreateVariantBody,
   IssueTokenBody,
   LandRevisionBody,
   McpToolCallBody,
   PinCommentBody,
   RecordDecisionBody,
   RecordReviewVerdictBody,
+  RaceBody,
   RecordTrialBody,
   RequestReviewBody,
+  SynthesizeBody,
   TokenIntrospectionResponse,
   UpdateCardBody,
 } from '../schemas.ts';
@@ -76,6 +80,7 @@ export type Route = AuthedRoute | PublicRoute;
 export type RouteDeps = {
   readonly authority: Authority;
   readonly loops: LoopRunner;
+  readonly merges: MergeSynthesizer;
   readonly tools: RoomToolClient;
   readonly repository: Repository;
 };
@@ -106,7 +111,7 @@ function parseToolName(value: string): McpToolName {
  * its boundary schema before the authority sees it.
  */
 export function createRoutes(deps: RouteDeps): readonly Route[] {
-  const { authority, loops, tools, repository } = deps;
+  const { authority, loops, merges, tools, repository } = deps;
 
   return [
     {
@@ -368,15 +373,18 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
       method: 'POST',
       segments: ['rooms', ':roomId', 'merges', ':mergeId', 'accept'],
       auth: 'required',
-      handler: ({ params, body, session }) =>
-        ok(
+      handler: ({ params, body, session }) => {
+        // Parsed even though it carries nothing: a body with content is a 400, so an
+        // agent or a client cannot mistake its own payload for the promoted candidate.
+        AcceptMergeBody.parse(body ?? {});
+        return ok(
           authority.acceptMerge(
             session,
             RoomId.parse(param(params, 'roomId')),
             MergeRequestId.parse(param(params, 'mergeId')),
-            AcceptMergeBody.parse(body),
           ),
-        ),
+        );
+      },
     },
     {
       method: 'POST',
@@ -402,6 +410,61 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
             RoomId.parse(param(params, 'roomId')),
             LoopId.parse(param(params, 'loopId')),
             RecordTrialBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'loops', ':loopId', 'variants'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          loops.createVariant(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            LoopId.parse(param(params, 'loopId')),
+            CreateVariantBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'loops', ':loopId'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          loops.loopTree(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            LoopId.parse(param(params, 'loopId')),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'merges', ':mergeId', 'synthesize'],
+      auth: 'required',
+      handler: async ({ params, body, session }) =>
+        ok(
+          await merges.synthesize(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            MergeRequestId.parse(param(params, 'mergeId')),
+            SynthesizeBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'loops', ':loopId', 'race'],
+      auth: 'required',
+      handler: async ({ params, body, session }) =>
+        created(
+          await loops.race(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            LoopId.parse(param(params, 'loopId')),
+            RaceBody.parse(body),
           ),
         ),
     },

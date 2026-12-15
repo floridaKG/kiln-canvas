@@ -1,0 +1,444 @@
+import {
+  LoopId,
+  MCP_TOOL_NAMES,
+  MergeRequestId,
+  ObjectId,
+  ReviewId,
+  RoomId,
+  type McpToolName,
+} from '@kiln/protocol';
+import type { Authority } from '../authority.ts';
+import { authenticate, identify, type Session } from '../auth.ts';
+import { forbidden, invalid, notFound } from '../errors.ts';
+import { buildProjectKit } from '../export/kit.ts';
+import type { LoopRunner } from '../loops.ts';
+import { toMcpFailure } from '../mcp/errors.ts';
+import type { RoomToolClient } from '../mcp/room-client.ts';
+import {
+  AcceptMergeBody,
+  AddMemberBody,
+  CreateBranchBody,
+  CreateCardBody,
+  CreateEdgeBody,
+  CreateLoopBody,
+  CreateMergeBody,
+  CreateProposalBody,
+  CreateRoomBody,
+  IssueTokenBody,
+  LandRevisionBody,
+  McpToolCallBody,
+  PinCommentBody,
+  RecordDecisionBody,
+  RecordReviewVerdictBody,
+  RecordTrialBody,
+  RequestReviewBody,
+  TokenIntrospectionResponse,
+  UpdateCardBody,
+} from '../schemas.ts';
+import type { Repository } from '../store/repository.ts';
+
+export type HttpMethod = 'GET' | 'POST' | 'PATCH';
+
+export type HandlerResult = {
+  readonly status: number;
+  readonly body: unknown;
+};
+
+export type AuthedRequest = {
+  readonly params: Readonly<Record<string, string>>;
+  readonly body: unknown;
+  readonly session: Session;
+  readonly bearer: string | null;
+};
+
+export type PublicRequest = {
+  readonly params: Readonly<Record<string, string>>;
+  readonly body: unknown;
+  readonly bearer: string | null;
+};
+
+export type AuthedRoute = {
+  readonly method: HttpMethod;
+  readonly segments: readonly string[];
+  readonly auth: 'required';
+  readonly handler: (request: AuthedRequest) => HandlerResult | Promise<HandlerResult>;
+};
+
+export type PublicRoute = {
+  readonly method: HttpMethod;
+  readonly segments: readonly string[];
+  readonly auth: 'public';
+  readonly handler: (request: PublicRequest) => HandlerResult | Promise<HandlerResult>;
+};
+
+export type Route = AuthedRoute | PublicRoute;
+
+export type RouteDeps = {
+  readonly authority: Authority;
+  readonly loops: LoopRunner;
+  readonly tools: RoomToolClient;
+  readonly repository: Repository;
+};
+
+function ok(body: unknown): HandlerResult {
+  return { status: 200, body };
+}
+
+function created(body: unknown): HandlerResult {
+  return { status: 201, body };
+}
+
+function param(params: Readonly<Record<string, string>>, name: string): string {
+  const value = params[name];
+  if (value === undefined) throw invalid(`route parameter ${name} is missing`);
+  return value;
+}
+
+function parseToolName(value: string): McpToolName {
+  const known = MCP_TOOL_NAMES.find((name) => name === value);
+  if (known === undefined) throw notFound(`unknown MCP tool "${value}"`);
+  return known;
+}
+
+/**
+ * The REST surface. Path parameters are parsed with the protocol id schemas, so a
+ * malformed id is a 400 like any other invalid input, and each body is parsed with
+ * its boundary schema before the authority sees it.
+ */
+export function createRoutes(deps: RouteDeps): readonly Route[] {
+  const { authority, loops, tools, repository } = deps;
+
+  return [
+    {
+      method: 'POST',
+      segments: ['rooms'],
+      auth: 'public',
+      handler: ({ body }) => created(authority.createRoom(CreateRoomBody.parse(body))),
+    },
+    {
+      method: 'POST',
+      segments: ['api', 'tokens', 'introspect'],
+      auth: 'public',
+      handler: ({ bearer }) => {
+        const session = identify(repository, bearer);
+        if (session === null) {
+          return ok(
+            TokenIntrospectionResponse.parse({
+              active: false,
+              token: null,
+              actor: null,
+              sponsor: null,
+            }),
+          );
+        }
+        return ok(
+          TokenIntrospectionResponse.parse({
+            active: true,
+            token: session.token,
+            actor: session.actor,
+            sponsor: session.sponsor,
+          }),
+        );
+      },
+    },
+    {
+      // The mcp lane's single adaptation point: one route for every tool.
+      //
+      // Authentication happens inside the handler rather than in the router,
+      // because a tool failure must be reported as the protocol's `McpError`
+      // (with its own code and required scope), not as a REST `ErrorEnvelope`.
+      method: 'POST',
+      segments: ['api', 'rooms', ':roomId', 'mcp', 'tools', ':toolName'],
+      auth: 'public',
+      handler: async ({ params, body, bearer }) => {
+        try {
+          const session = authenticate(repository, bearer);
+          const roomId = RoomId.parse(param(params, 'roomId'));
+          if (roomId !== session.token.roomId) {
+            throw forbidden(`this token is bound to room ${session.token.roomId}`);
+          }
+          const parsed = McpToolCallBody.parse(body);
+          if (parsed.actor !== undefined && parsed.actor.sponsorId !== session.actor.sponsorId) {
+            throw forbidden('the acting actor does not match the token sponsor');
+          }
+          const name = parseToolName(param(params, 'toolName'));
+          return ok(await tools.callTool(name, parsed.input, { token: session.token, actor: session.actor }));
+        } catch (error) {
+          const failure = toMcpFailure(error);
+          return { status: failure.status, body: failure.error };
+        }
+      },
+    },
+    {
+      method: 'GET',
+      segments: ['rooms', ':roomId'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(authority.snapshot(session, RoomId.parse(param(params, 'roomId')))),
+    },
+    {
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'history'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(authority.history(session, RoomId.parse(param(params, 'roomId')))),
+    },
+    {
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'export'],
+      auth: 'required',
+      handler: ({ params, session }) => {
+        const snapshot = authority.snapshot(session, RoomId.parse(param(params, 'roomId')));
+        return ok(buildProjectKit(snapshot));
+      },
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'members'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.addMember(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            AddMemberBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'tokens'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.issueAgentToken(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            IssueTokenBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.createCard(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            CreateCardBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'PATCH',
+      segments: ['rooms', ':roomId', 'cards', ':objectId'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          authority.updateCard(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            UpdateCardBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'revisions'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.landRevision(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            LandRevisionBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'branches'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.createBranch(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            CreateBranchBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'edges'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.createEdge(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            CreateEdgeBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'proposals'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.createProposal(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            CreateProposalBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'comments'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.pinComment(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            PinCommentBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'reviews'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.requestReview(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            RequestReviewBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'PATCH',
+      segments: ['rooms', ':roomId', 'reviews', ':reviewId'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          authority.recordReviewVerdict(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ReviewId.parse(param(params, 'reviewId')),
+            RecordReviewVerdictBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'decisions'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.recordDecision(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            RecordDecisionBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'merges'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.createMerge(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            CreateMergeBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'merges', ':mergeId', 'accept'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          authority.acceptMerge(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            MergeRequestId.parse(param(params, 'mergeId')),
+            AcceptMergeBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'loops'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          loops.createLoop(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            CreateLoopBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'loops', ':loopId', 'trials'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          loops.recordTrial(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            LoopId.parse(param(params, 'loopId')),
+            RecordTrialBody.parse(body),
+          ),
+        ),
+    },
+  ];
+}
+
+export type RouteMatch = {
+  readonly route: Route;
+  readonly params: Readonly<Record<string, string>>;
+};
+
+export function matchRoute(
+  routes: readonly Route[],
+  method: string,
+  segments: readonly string[],
+): RouteMatch | null {
+  for (const route of routes) {
+    if (route.method !== method) continue;
+    if (route.segments.length !== segments.length) continue;
+    const params: Record<string, string> = {};
+    let matched = true;
+    for (const [index, pattern] of route.segments.entries()) {
+      const actual = segments[index];
+      if (actual === undefined) {
+        matched = false;
+        break;
+      }
+      if (pattern.startsWith(':')) {
+        params[pattern.slice(1)] = actual;
+        continue;
+      }
+      if (pattern !== actual) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return { route, params };
+  }
+  return null;
+}

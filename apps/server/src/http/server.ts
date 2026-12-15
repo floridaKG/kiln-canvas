@@ -1,0 +1,172 @@
+import { STATUS_CODES, createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { RoomId, type ErrorEnvelope } from '@kiln/protocol';
+import { WebSocketServer } from 'ws';
+import { Authority } from '../authority.ts';
+import { authenticate, authorize, bearerSecret, requireMembership } from '../auth.ts';
+import { invalid, notFound, toErrorEnvelope } from '../errors.ts';
+import { LoopRunner } from '../loops.ts';
+import { createRoomToolClient } from '../mcp/room-client.ts';
+import { RoomHub } from '../realtime/hub.ts';
+import { attachRoomSocket } from '../realtime/session.ts';
+import { Repository } from '../store/repository.ts';
+import { createRoutes, matchRoute } from './routes.ts';
+
+export type KilnServerOptions = {
+  readonly databasePath: string;
+};
+
+export type BoundAddress = {
+  readonly port: number;
+  readonly url: string;
+};
+
+export type KilnServer = {
+  readonly server: Server;
+  listen(port?: number, host?: string): Promise<BoundAddress>;
+  close(): Promise<void>;
+};
+
+/** A card can carry 500 KB of prototype source, so the body cap is generous. */
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+function writeJson(response: ServerResponse, status: number, body: unknown): void {
+  const payload = body === undefined ? '' : JSON.stringify(body);
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+  });
+  response.end(payload);
+}
+
+function rejectUpgrade(socket: Duplex, status: number, envelope: ErrorEnvelope): void {
+  const payload = JSON.stringify(envelope);
+  const reason = STATUS_CODES[status] ?? 'Error';
+  socket.write(
+    `HTTP/1.1 ${status} ${reason}\r\n` +
+      'connection: close\r\n' +
+      'content-type: application/json; charset=utf-8\r\n' +
+      `content-length: ${Buffer.byteLength(payload)}\r\n\r\n` +
+      payload,
+  );
+  socket.destroy();
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+    total += buffer.byteLength;
+    if (total > MAX_BODY_BYTES) throw invalid(`request body exceeds ${MAX_BODY_BYTES} bytes`);
+    chunks.push(buffer);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (raw.trim().length === 0) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw invalid('request body is not valid JSON');
+  }
+}
+
+/**
+ * The room authority process: one HTTP surface, one WebSocket surface, one SQLite
+ * file. Both transports share the same `Authority`, so an outsider is refused the
+ * same way on either, and every REST write reaches connected sockets.
+ */
+export function createKilnServer(options: KilnServerOptions): KilnServer {
+  const repository = new Repository(options.databasePath);
+  const hub = new RoomHub(repository);
+  const authority = new Authority(repository, hub);
+  const loops = new LoopRunner(repository, hub, authority);
+  const tools = createRoomToolClient({ authority, repository });
+  const routes = createRoutes({ authority, loops, tools, repository });
+  const sockets = new WebSocketServer({ noServer: true });
+
+  async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    try {
+      const url = new URL(request.url ?? '/', 'http://localhost');
+      const segments = url.pathname.split('/').filter((segment) => segment.length > 0);
+      const method = request.method ?? 'GET';
+      const match = matchRoute(routes, method, segments);
+      if (match === null) throw notFound(`no route for ${method} ${url.pathname}`);
+      const body = await readJsonBody(request);
+      const bearer = bearerSecret(request.headers.authorization);
+      const result =
+        match.route.auth === 'required'
+          ? await match.route.handler({
+              params: match.params,
+              body,
+              bearer,
+              session: authenticate(repository, bearer),
+            })
+          : await match.route.handler({ params: match.params, body, bearer });
+      writeJson(response, result.status, result.body);
+    } catch (error) {
+      const mapped = toErrorEnvelope(error);
+      if (mapped.status >= 500) console.error('[kiln] request failed', error);
+      writeJson(response, mapped.status, mapped.envelope);
+    }
+  }
+
+  const server = createServer((request, response) => {
+    void handleRequest(request, response);
+  });
+
+  server.on('upgrade', (request, socket, head) => {
+    try {
+      const url = new URL(request.url ?? '/', 'http://localhost');
+      const segments = url.pathname.split('/').filter((segment) => segment.length > 0);
+      if (segments.length !== 3 || segments[0] !== 'rooms' || segments[2] !== 'ws') {
+        throw notFound(`no websocket endpoint at ${url.pathname}`);
+      }
+      const roomId = RoomId.parse(segments[1]);
+      // Browsers cannot set an Authorization header on a WebSocket, so the query
+      // parameter is accepted as the same bearer secret.
+      const secret = bearerSecret(request.headers.authorization) ?? url.searchParams.get('token');
+      const session = authenticate(repository, secret);
+      const room = repository.room(roomId);
+      if (room === null) throw notFound(`room ${roomId} does not exist`);
+      authorize(session, 'room.read', { roomId, ownerSponsorId: room.ownerSponsorId });
+      requireMembership(repository, roomId, session.actor.sponsorId);
+      sockets.handleUpgrade(request, socket, head, (ws) => {
+        attachRoomSocket({ socket: ws, session, roomId, authority, hub });
+      });
+    } catch (error) {
+      const mapped = toErrorEnvelope(error);
+      if (mapped.status >= 500) console.error('[kiln] upgrade failed', error);
+      rejectUpgrade(socket, mapped.status, mapped.envelope);
+    }
+  });
+
+  function listen(port = 0, host = '127.0.0.1'): Promise<BoundAddress> {
+    return new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => {
+        server.off('error', reject);
+        const address = server.address();
+        if (address === null || typeof address === 'string') {
+          reject(new Error('server did not bind a TCP port'));
+          return;
+        }
+        resolve({ port: address.port, url: `http://${host}:${address.port}` });
+      });
+    });
+  }
+
+  async function close(): Promise<void> {
+    for (const client of sockets.clients) client.terminate();
+    await new Promise<void>((resolve, reject) => {
+      sockets.close((error) => (error === undefined ? resolve() : reject(error)));
+    });
+    if (server.listening) {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error === undefined ? resolve() : reject(error)));
+      });
+    }
+    repository.close();
+  }
+
+  return { server, listen, close };
+}

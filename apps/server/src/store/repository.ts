@@ -1,0 +1,792 @@
+import {
+  ObjectId,
+  RevisionId,
+  RoomMembership,
+  type AgentSession,
+  type AutoresearchLoop,
+  type Branch,
+  type BranchId,
+  type Card,
+  type CardContent,
+  type CausalEdge,
+  type CherryPickRequest,
+  type CheckRun,
+  type CheckSuite,
+  type CommentId,
+  type Decision,
+  type EdgeId,
+  type HumanActor,
+  type IsoDateTime,
+  type LoopId,
+  type MergeRequestId,
+  type PinComment,
+  type Proposal,
+  type ReviewFinding,
+  type ReviewId,
+  type ReviewRequest,
+  type ReviewVerdict,
+  type Revision,
+  type Room,
+  type RoomId,
+  type Sponsor,
+  type SponsorId,
+  type SuiteId,
+  type Trial,
+  type Variant,
+} from '@kiln/protocol';
+import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
+import { SCHEMA_SQL } from './schema.ts';
+import {
+  branchFrom,
+  cardFrom,
+  checkRunFrom,
+  checkSuiteFrom,
+  commentFrom,
+  decisionFrom,
+  edgeFrom,
+  loopFrom,
+  mergeFrom,
+  numeric,
+  proposalFrom,
+  reviewFrom,
+  revisionFrom,
+  roomFrom,
+  sponsorFrom,
+  storedTokenFrom,
+  text,
+  trialFrom,
+  variantFrom,
+  type Row,
+  type StoredToken,
+} from './rows.ts';
+
+export type CardPlacement = {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly zIndex: number;
+};
+
+function cardContent(card: Card): CardContent {
+  switch (card.type) {
+    case 'brief':
+      return {
+        type: card.type,
+        title: card.title,
+        bodyMarkdown: card.bodyMarkdown,
+        goals: card.goals,
+        constraints: card.constraints,
+        openQuestions: card.openQuestions,
+      };
+    case 'prototype':
+      return {
+        type: card.type,
+        title: card.title,
+        source: card.source,
+        viewport: card.viewport,
+        checkBar: card.checkBar,
+      };
+    case 'tasks':
+      return { type: card.type, title: card.title, rows: card.rows };
+  }
+}
+
+/**
+ * The only database access in the server. Each SQL string is prepared once and
+ * reused, and every read is mapped through the protocol parsers in `rows.ts`, so
+ * callers above this layer never see a raw row.
+ */
+export class Repository {
+  private readonly db: DatabaseSync;
+  private readonly statements = new Map<string, StatementSync>();
+
+  constructor(databasePath: string) {
+    this.db = new DatabaseSync(databasePath);
+    this.db.exec(SCHEMA_SQL);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private statement(sql: string): StatementSync {
+    const cached = this.statements.get(sql);
+    if (cached !== undefined) return cached;
+    const prepared = this.db.prepare(sql);
+    this.statements.set(sql, prepared);
+    return prepared;
+  }
+
+  private run(sql: string, ...parameters: SQLInputValue[]): void {
+    this.statement(sql).run(...parameters);
+  }
+
+  private select(sql: string, ...parameters: SQLInputValue[]): Row[] {
+    return this.statement(sql).all(...parameters);
+  }
+
+  private selectOne(sql: string, ...parameters: SQLInputValue[]): Row | null {
+    const row = this.statement(sql).get(...parameters);
+    return row === undefined ? null : row;
+  }
+
+  transaction<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  // --- sponsors, rooms, membership -------------------------------------------
+
+  insertSponsor(sponsor: Sponsor): void {
+    this.run(
+      'INSERT INTO sponsors (id, display_name, color, badge) VALUES (?, ?, ?, ?)',
+      sponsor.id,
+      sponsor.displayName,
+      sponsor.color,
+      sponsor.badge,
+    );
+  }
+
+  sponsor(sponsorId: SponsorId): Sponsor | null {
+    const row = this.selectOne(
+      'SELECT id, display_name, color, badge FROM sponsors WHERE id = ?',
+      sponsorId,
+    );
+    return row === null ? null : sponsorFrom(row);
+  }
+
+  insertRoom(room: Room): void {
+    this.run(
+      `INSERT INTO rooms (id, name, owner_sponsor_id, privacy_mode, settings_json, created_at, seq)
+       VALUES (?, ?, ?, ?, ?, ?, 0)`,
+      room.id,
+      room.name,
+      room.ownerSponsorId,
+      room.privacyMode,
+      JSON.stringify(room.settings),
+      room.createdAt,
+    );
+  }
+
+  room(roomId: RoomId): Room | null {
+    const row = this.selectOne(
+      `SELECT id, name, owner_sponsor_id, privacy_mode, settings_json, created_at
+       FROM rooms WHERE id = ?`,
+      roomId,
+    );
+    if (row === null) return null;
+    const members = this.select(
+      'SELECT sponsor_id FROM room_members WHERE room_id = ? ORDER BY joined_at, sponsor_id',
+      roomId,
+    );
+    return roomFrom(
+      row,
+      members.map((member) => text(member, 'sponsor_id')),
+    );
+  }
+
+  insertMember(membership: RoomMembership): void {
+    this.run(
+      'INSERT INTO room_members (room_id, sponsor_id, role, joined_at) VALUES (?, ?, ?, ?)',
+      membership.roomId,
+      membership.sponsorId,
+      membership.role,
+      membership.joinedAt,
+    );
+  }
+
+  membership(roomId: RoomId, sponsorId: SponsorId): RoomMembership | null {
+    const row = this.selectOne(
+      'SELECT room_id, sponsor_id, role, joined_at FROM room_members WHERE room_id = ? AND sponsor_id = ?',
+      roomId,
+      sponsorId,
+    );
+    if (row === null) return null;
+    return RoomMembership.parse({
+      roomId: text(row, 'room_id'),
+      sponsorId: text(row, 'sponsor_id'),
+      role: text(row, 'role'),
+      joinedAt: text(row, 'joined_at'),
+    });
+  }
+
+  sponsorsForRoom(roomId: RoomId): Sponsor[] {
+    return this.select(
+      `SELECT s.id, s.display_name, s.color, s.badge
+       FROM sponsors s JOIN room_members m ON m.sponsor_id = s.id
+       WHERE m.room_id = ?
+       ORDER BY m.joined_at, s.id`,
+      roomId,
+    ).map(sponsorFrom);
+  }
+
+  // --- tokens and the room sequence -----------------------------------------
+
+  insertToken(secretHash: string, stored: StoredToken): void {
+    const agentSessionId = stored.actor.kind === 'agent' ? stored.actor.agentSessionId : null;
+    this.run(
+      `INSERT INTO tokens (token_hash, token_id, sponsor_id, room_id, scopes_json, actor_kind,
+                           agent_session_id, issued_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      secretHash,
+      stored.token.tokenId,
+      stored.token.sponsorId,
+      stored.token.roomId,
+      JSON.stringify(stored.token.scopes),
+      stored.actor.kind,
+      agentSessionId,
+      stored.token.issuedAt,
+      stored.token.expiresAt,
+    );
+  }
+
+  tokenByHash(secretHash: string): StoredToken | null {
+    const row = this.selectOne(
+      `SELECT token_id, sponsor_id, room_id, scopes_json, actor_kind, agent_session_id,
+              issued_at, expires_at
+       FROM tokens WHERE token_hash = ?`,
+      secretHash,
+    );
+    return row === null ? null : storedTokenFrom(row);
+  }
+
+  seq(roomId: RoomId): number {
+    const row = this.selectOne('SELECT seq FROM rooms WHERE id = ?', roomId);
+    if (row === null) throw new Error(`room ${roomId} does not exist`);
+    return numeric(row, 'seq');
+  }
+
+  /** Room-wide event counter: one increment per broadcast event. */
+  bumpSeq(roomId: RoomId): number {
+    this.run('UPDATE rooms SET seq = seq + 1 WHERE id = ?', roomId);
+    return this.seq(roomId);
+  }
+
+  insertAgentSession(session: AgentSession): void {
+    this.run(
+      `INSERT INTO agent_sessions (id, room_id, sponsor_id, agent_label, started_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      session.id,
+      session.roomId,
+      session.sponsorId,
+      session.agentLabel,
+      session.startedAt,
+    );
+  }
+
+  // --- cards ----------------------------------------------------------------
+
+  insertCard(card: Card): void {
+    this.run(
+      `INSERT INTO cards (id, room_id, owner_sponsor_id, card_type, content_json, x, y, width,
+                          height, z_index, last_check_run_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      card.id,
+      card.roomId,
+      card.ownerSponsorId,
+      card.type,
+      JSON.stringify(cardContent(card)),
+      card.x,
+      card.y,
+      card.width,
+      card.height,
+      card.zIndex,
+      card.type === 'prototype' ? card.lastCheckRunId : null,
+      card.createdAt,
+      card.updatedAt,
+    );
+  }
+
+  card(objectId: ObjectId): Card | null {
+    const row = this.selectOne('SELECT * FROM cards WHERE id = ?', objectId);
+    return row === null ? null : cardFrom(row);
+  }
+
+  cards(roomId: RoomId): Card[] {
+    return this.select('SELECT * FROM cards WHERE room_id = ? ORDER BY created_at, id', roomId).map(
+      cardFrom,
+    );
+  }
+
+  updateCardPlacement(
+    objectId: ObjectId,
+    placement: CardPlacement,
+    updatedAt: IsoDateTime,
+  ): Card {
+    this.run(
+      `UPDATE cards SET x = ?, y = ?, width = ?, height = ?, z_index = ?, updated_at = ?
+       WHERE id = ?`,
+      placement.x,
+      placement.y,
+      placement.width,
+      placement.height,
+      placement.zIndex,
+      updatedAt,
+      objectId,
+    );
+    return this.requireCard(objectId);
+  }
+
+  updateCardContent(objectId: ObjectId, content: CardContent, updatedAt: IsoDateTime): Card {
+    this.run(
+      'UPDATE cards SET content_json = ?, updated_at = ? WHERE id = ?',
+      JSON.stringify(content),
+      updatedAt,
+      objectId,
+    );
+    return this.requireCard(objectId);
+  }
+
+  private requireCard(objectId: ObjectId): Card {
+    const card = this.card(objectId);
+    if (card === null) throw new Error(`card ${objectId} vanished during an update`);
+    return card;
+  }
+
+  // --- revisions ------------------------------------------------------------
+
+  insertRevision(revision: Revision, roomId: RoomId): void {
+    this.run(
+      `INSERT INTO revisions (revision_id, room_id, object_id, parent_revision_id, seq,
+                              author_json, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      revision.revisionId,
+      roomId,
+      revision.objectId,
+      revision.parentRevisionId,
+      revision.seq,
+      JSON.stringify(revision.author),
+      JSON.stringify(revision.payload),
+      revision.createdAt,
+    );
+  }
+
+  revision(revisionId: RevisionId): Revision | null {
+    const row = this.selectOne('SELECT * FROM revisions WHERE revision_id = ?', revisionId);
+    return row === null ? null : revisionFrom(row);
+  }
+
+  revisions(roomId: RoomId): Revision[] {
+    return this.select(
+      'SELECT * FROM revisions WHERE room_id = ? ORDER BY object_id, seq',
+      roomId,
+    ).map(revisionFrom);
+  }
+
+  revisionsForObject(objectId: ObjectId): Revision[] {
+    return this.select('SELECT * FROM revisions WHERE object_id = ? ORDER BY seq', objectId).map(
+      revisionFrom,
+    );
+  }
+
+  headRevision(objectId: ObjectId): Revision | null {
+    const row = this.selectOne(
+      'SELECT * FROM revisions WHERE object_id = ? ORDER BY seq DESC LIMIT 1',
+      objectId,
+    );
+    return row === null ? null : revisionFrom(row);
+  }
+
+  /** Head revision per card, the input `evaluateStaleness` needs. */
+  headsForRoom(roomId: RoomId): Map<ObjectId, RevisionId> {
+    const heads = new Map<ObjectId, RevisionId>();
+    const rows = this.select(
+      'SELECT object_id, revision_id, MAX(seq) FROM revisions WHERE room_id = ? GROUP BY object_id',
+      roomId,
+    );
+    for (const row of rows) {
+      heads.set(ObjectId.parse(text(row, 'object_id')), RevisionId.parse(text(row, 'revision_id')));
+    }
+    return heads;
+  }
+
+  // --- edges ----------------------------------------------------------------
+
+  insertEdge(edge: CausalEdge): void {
+    this.run(
+      `INSERT INTO edges (id, room_id, relation, from_json, to_json, rationale, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      edge.id,
+      edge.roomId,
+      edge.relation,
+      JSON.stringify(edge.from),
+      JSON.stringify(edge.to),
+      edge.rationale ?? null,
+      edge.createdAt,
+    );
+  }
+
+  edge(edgeId: EdgeId): CausalEdge | null {
+    const row = this.selectOne('SELECT * FROM edges WHERE id = ?', edgeId);
+    return row === null ? null : edgeFrom(row);
+  }
+
+  edges(roomId: RoomId): CausalEdge[] {
+    return this.select('SELECT * FROM edges WHERE room_id = ? ORDER BY created_at, id', roomId).map(
+      edgeFrom,
+    );
+  }
+
+  // --- proposals ------------------------------------------------------------
+
+  insertProposal(proposal: Proposal): void {
+    this.run(
+      `INSERT INTO proposals (id, room_id, object_id, base_revision_id, payload_json, author_json,
+                              origin_json, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      proposal.id,
+      proposal.roomId,
+      proposal.objectId,
+      proposal.baseRevisionId,
+      JSON.stringify(proposal.payload),
+      JSON.stringify(proposal.author),
+      JSON.stringify(proposal.origin),
+      proposal.status,
+      proposal.createdAt,
+      proposal.updatedAt,
+    );
+  }
+
+  proposals(roomId: RoomId): Proposal[] {
+    return this.select(
+      'SELECT * FROM proposals WHERE room_id = ? ORDER BY created_at, id',
+      roomId,
+    ).map(proposalFrom);
+  }
+
+  // --- pin comments ---------------------------------------------------------
+
+  insertComment(comment: PinComment): void {
+    this.run(
+      `INSERT INTO comments (id, room_id, anchor_json, author_json, body, parent_comment_id,
+                             resolved, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      comment.id,
+      comment.roomId,
+      JSON.stringify(comment.anchor),
+      JSON.stringify(comment.author),
+      comment.body,
+      comment.parentCommentId,
+      comment.resolved ? 1 : 0,
+      comment.createdAt,
+      comment.updatedAt,
+    );
+  }
+
+  comment(commentId: CommentId): PinComment | null {
+    const row = this.selectOne('SELECT * FROM comments WHERE id = ?', commentId);
+    return row === null ? null : commentFrom(row);
+  }
+
+  comments(roomId: RoomId): PinComment[] {
+    return this.select(
+      'SELECT * FROM comments WHERE room_id = ? ORDER BY created_at, id',
+      roomId,
+    ).map(commentFrom);
+  }
+
+  // --- reviews --------------------------------------------------------------
+
+  insertReview(review: ReviewRequest): void {
+    this.run(
+      `INSERT INTO reviews (id, room_id, object_id, revision_id, requested_by_json,
+                            reviewer_sponsor_id, verdict, findings_json, created_at, decided_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      review.id,
+      review.roomId,
+      review.objectId,
+      review.revisionId,
+      JSON.stringify(review.requestedBy),
+      review.reviewerSponsorId,
+      review.verdict,
+      JSON.stringify(review.findings),
+      review.createdAt,
+      review.decidedAt,
+    );
+  }
+
+  reviews(roomId: RoomId): ReviewRequest[] {
+    return this.select(
+      'SELECT * FROM reviews WHERE room_id = ? ORDER BY created_at, id',
+      roomId,
+    ).map(reviewFrom);
+  }
+
+  review(reviewId: ReviewId): ReviewRequest | null {
+    const row = this.selectOne('SELECT * FROM reviews WHERE id = ?', reviewId);
+    return row === null ? null : reviewFrom(row);
+  }
+
+  recordReviewVerdict(
+    reviewId: ReviewId,
+    verdict: ReviewVerdict,
+    findings: readonly ReviewFinding[],
+    decidedAt: IsoDateTime | null,
+  ): ReviewRequest {
+    this.run(
+      'UPDATE reviews SET verdict = ?, findings_json = ?, decided_at = ? WHERE id = ?',
+      verdict,
+      JSON.stringify(findings),
+      decidedAt,
+      reviewId,
+    );
+    const review = this.review(reviewId);
+    if (review === null) throw new Error(`review ${reviewId} vanished during an update`);
+    return review;
+  }
+
+  // --- decisions ------------------------------------------------------------
+
+  insertDecision(decision: Decision, roomId: RoomId): void {
+    this.run(
+      `INSERT INTO decisions (id, room_id, object_id, revision_id, base_revision_id, kind,
+                              decided_by_json, rationale, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      decision.id,
+      roomId,
+      decision.objectId,
+      decision.revisionId,
+      decision.baseRevisionId,
+      decision.kind,
+      JSON.stringify(decision.decidedBy),
+      decision.rationale,
+      decision.createdAt,
+    );
+  }
+
+  decisions(roomId: RoomId): Decision[] {
+    return this.select(
+      'SELECT * FROM decisions WHERE room_id = ? ORDER BY created_at, id',
+      roomId,
+    ).map(decisionFrom);
+  }
+
+  // --- branches -------------------------------------------------------------
+
+  insertBranch(branch: Branch): void {
+    this.run(
+      `INSERT INTO branches (id, room_id, object_id, name, parent_revision_id, head_revision_id,
+                             created_by_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      branch.id,
+      branch.roomId,
+      branch.objectId,
+      branch.name,
+      branch.parentRevisionId,
+      branch.headRevisionId,
+      JSON.stringify(branch.createdBy),
+      branch.createdAt,
+    );
+  }
+
+  branch(branchId: BranchId): Branch | null {
+    const row = this.selectOne('SELECT * FROM branches WHERE id = ?', branchId);
+    return row === null ? null : branchFrom(row);
+  }
+
+  branches(roomId: RoomId): Branch[] {
+    return this.select(
+      'SELECT * FROM branches WHERE room_id = ? ORDER BY created_at, id',
+      roomId,
+    ).map(branchFrom);
+  }
+
+  updateBranchHead(branchId: BranchId, headRevisionId: RevisionId): void {
+    this.run('UPDATE branches SET head_revision_id = ? WHERE id = ?', headRevisionId, branchId);
+  }
+
+  // --- check suites and runs ------------------------------------------------
+
+  insertCheckSuite(suite: CheckSuite): void {
+    this.run(
+      `INSERT INTO check_suites (id, room_id, object_id, name, checks_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      suite.id,
+      suite.roomId,
+      suite.objectId,
+      suite.name,
+      JSON.stringify(suite.checks),
+      suite.createdAt,
+    );
+  }
+
+  checkSuite(suiteId: SuiteId): CheckSuite | null {
+    const row = this.selectOne('SELECT * FROM check_suites WHERE id = ?', suiteId);
+    return row === null ? null : checkSuiteFrom(row);
+  }
+
+  insertCheckRun(run: CheckRun): void {
+    this.run(
+      `INSERT INTO check_runs (id, suite_id, room_id, object_id, revision_id, status,
+                               results_json, started_at, finished_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      run.id,
+      run.suiteId,
+      run.roomId,
+      run.objectId,
+      run.revisionId,
+      run.status,
+      JSON.stringify(run.results),
+      run.startedAt,
+      run.finishedAt,
+    );
+  }
+
+  checkRuns(roomId: RoomId): CheckRun[] {
+    return this.select(
+      'SELECT * FROM check_runs WHERE room_id = ? ORDER BY started_at, id',
+      roomId,
+    ).map(checkRunFrom);
+  }
+
+  // --- autoresearch loops, variants and trials ------------------------------
+
+  insertLoop(loop: AutoresearchLoop): void {
+    this.run(
+      `INSERT INTO loops (id, room_id, object_id, suite_id, metric_name, direction,
+                          iteration_budget, iterations_used, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      loop.id,
+      loop.roomId,
+      loop.objectId,
+      loop.suiteId,
+      loop.metricName,
+      loop.direction,
+      loop.iterationBudget,
+      loop.iterationsUsed,
+      loop.status,
+      loop.createdAt,
+    );
+  }
+
+  loop(loopId: LoopId): AutoresearchLoop | null {
+    const row = this.selectOne('SELECT * FROM loops WHERE id = ?', loopId);
+    return row === null ? null : loopFrom(row);
+  }
+
+  loops(roomId: RoomId): AutoresearchLoop[] {
+    return this.select('SELECT * FROM loops WHERE room_id = ? ORDER BY created_at, id', roomId).map(
+      loopFrom,
+    );
+  }
+
+  updateLoopProgress(
+    loopId: LoopId,
+    iterationsUsed: number,
+    status: AutoresearchLoop['status'],
+  ): AutoresearchLoop {
+    this.run(
+      'UPDATE loops SET iterations_used = ?, status = ? WHERE id = ?',
+      iterationsUsed,
+      status,
+      loopId,
+    );
+    const loop = this.loop(loopId);
+    if (loop === null) throw new Error(`loop ${loopId} vanished during an update`);
+    return loop;
+  }
+
+  insertVariant(variant: Variant): void {
+    this.run(
+      `INSERT INTO variants (id, loop_id, branch_id, label, params_json, revision_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      variant.id,
+      variant.loopId,
+      variant.branchId,
+      variant.label,
+      JSON.stringify(variant.params),
+      variant.revisionId,
+      variant.createdAt,
+    );
+  }
+
+  variants(roomId: RoomId): Variant[] {
+    return this.select(
+      `SELECT v.* FROM variants v JOIN loops l ON l.id = v.loop_id
+       WHERE l.room_id = ? ORDER BY v.created_at, v.id`,
+      roomId,
+    ).map(variantFrom);
+  }
+
+  insertTrial(trial: Trial, roomId: RoomId): void {
+    this.run(
+      `INSERT INTO trials (id, room_id, loop_id, variant_id, run_id, score, outcome_json,
+                           measured_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      trial.id,
+      roomId,
+      trial.loopId,
+      trial.variantId,
+      trial.runId,
+      trial.score,
+      JSON.stringify(trial.outcome),
+      trial.measuredAt,
+    );
+  }
+
+  trials(roomId: RoomId): Trial[] {
+    return this.select('SELECT * FROM trials WHERE room_id = ? ORDER BY measured_at, id', roomId).map(
+      trialFrom,
+    );
+  }
+
+  // --- cherry-pick merges ---------------------------------------------------
+
+  insertMerge(merge: CherryPickRequest): void {
+    this.run(
+      `INSERT INTO merges (id, room_id, source_branch_id, source_object_id, source_revision_id,
+                           target_object_id, target_revision_id, parts_json, candidate_revision_id,
+                           conflict, status, requested_by_json, accepted_by_json, created_at,
+                           updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      merge.id,
+      merge.roomId,
+      merge.sourceBranchId,
+      merge.sourceObjectId,
+      merge.sourceRevisionId,
+      merge.targetObjectId,
+      merge.targetRevisionId,
+      JSON.stringify(merge.parts),
+      merge.candidateRevisionId,
+      merge.conflict,
+      merge.status,
+      JSON.stringify(merge.requestedBy),
+      merge.acceptedBy === null ? null : JSON.stringify(merge.acceptedBy),
+      merge.createdAt,
+      merge.updatedAt,
+    );
+  }
+
+  merge(mergeId: MergeRequestId): CherryPickRequest | null {
+    const row = this.selectOne('SELECT * FROM merges WHERE id = ?', mergeId);
+    return row === null ? null : mergeFrom(row);
+  }
+
+  acceptMerge(
+    mergeId: MergeRequestId,
+    acceptedBy: HumanActor,
+    candidateRevisionId: RevisionId,
+    updatedAt: IsoDateTime,
+  ): CherryPickRequest {
+    this.run(
+      `UPDATE merges SET status = 'accepted', accepted_by_json = ?, candidate_revision_id = ?,
+                         updated_at = ?
+       WHERE id = ?`,
+      JSON.stringify(acceptedBy),
+      candidateRevisionId,
+      updatedAt,
+      mergeId,
+    );
+    const merge = this.merge(mergeId);
+    if (merge === null) throw new Error(`merge ${mergeId} vanished during an update`);
+    return merge;
+  }
+}

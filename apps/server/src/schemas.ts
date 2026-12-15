@@ -46,6 +46,7 @@ import {
   RoomId,
   LoopId,
   Trial,
+  TrialId,
   Variant,
   VariantId,
   boundedString,
@@ -300,6 +301,37 @@ export const ScreenshotQuery = z.strictObject({
   viewport: z.enum(['desktop', 'mobile']),
 });
 export type ScreenshotQuery = z.infer<typeof ScreenshotQuery>;
+
+/** One point on a loop's score frontier, in the order the trials were measured. */
+export const FrontierPoint = z.strictObject({
+  variantId: VariantId,
+  parentVariantId: VariantId.nullable(),
+  label: boundedString(80),
+  /** 1-based position of the trial that measured this variant, in measurement order. */
+  trialSeq: z.number().int().min(1),
+  trialId: TrialId,
+  score: FiniteNumber,
+  scoreDelta: FiniteNumber.nullable(),
+  /** The best score over every point up to and including this one. */
+  frontierScore: FiniteNumber,
+  state: z.enum(['kept', 'discarded', 'pending']),
+});
+export type FrontierPoint = z.infer<typeof FrontierPoint>;
+
+/**
+ * The frontier as a client plots it: points already ordered by trial, each carrying the
+ * running best, so a climbing line needs no recomputation and no re-sorting.
+ */
+export const LoopFrontier = z.strictObject({
+  loopId: LoopId,
+  objectId: ObjectId,
+  direction: MetricDirection,
+  metricName: boundedString(80),
+  bestScore: FiniteNumber.nullable(),
+  bestVariantId: VariantId.nullable(),
+  points: z.array(FrontierPoint),
+});
+export type LoopFrontier = z.infer<typeof LoopFrontier>;
 
 /** Compile one prototype revision: the head when no revision is named. */
 export const CompilePrototypeBody = z.strictObject({

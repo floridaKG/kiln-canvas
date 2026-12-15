@@ -718,6 +718,21 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
         ),
     },
     {
+      // The score frontier: each measured variant with its parent and its trial order,
+      // and the running best at that point, so a client plots without recomputing.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'loops', ':loopId', 'frontier'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          loops.frontier(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            LoopId.parse(param(params, 'loopId')),
+          ),
+        ),
+    },
+    {
       // What a revision looked like when the browser measured it. A shot is a room read;
       // a missing one is a named 404, never an empty 200.
       method: 'GET',

@@ -47,6 +47,8 @@ import type {
   CreateVariantBody,
   CreatedVariantResponse,
   LoopTreeResponse,
+  FrontierPoint,
+  LoopFrontier,
   RaceBody,
   RaceCandidate,
   RaceResponse,
@@ -190,6 +192,68 @@ export class LoopRunner {
    * it is bound to, its trials with their deltas, its best score and whether it was
    * kept or discarded. One read rebuilds the whole race.
    */
+  /**
+   * The score frontier: every measured variant, in trial order, with its parent link and
+   * the best score so far. The running best is computed here so a client plotting a
+   * climbing line never has to re-derive it, and the order is the measurement order, not
+   * a re-sort of equal scores.
+   */
+  frontier(session: Session, roomId: RoomId, loopId: LoopId): LoopFrontier {
+    const loop = this.requireLoop(roomId, loopId);
+    const card = this.authority.requireCard(roomId, loop.objectId);
+    this.authority.permit(session, 'room.read', roomId, card.ownerSponsorId);
+    const variants = new Map(
+      this.repository.variantsForLoop(loop.id).map((variant) => [variant.id, variant]),
+    );
+    const trials = this.repository.trialsForLoop(loop.id);
+    const measuredAt = new Map(trials.map((trial, index) => [trial.variantId, index + 1]));
+    const points: FrontierPoint[] = [];
+    let running: number | null = null;
+    for (const [index, trial] of trials.entries()) {
+      const variant = variants.get(trial.variantId);
+      if (variant === undefined) {
+        throw new Error(`trial ${trial.id} names a missing variant ${trial.variantId}`);
+      }
+      running =
+        running === null
+          ? trial.score
+          : loop.direction === 'maximize'
+            ? Math.max(running, trial.score)
+            : Math.min(running, trial.score);
+      points.push({
+        variantId: variant.id,
+        parentVariantId: variant.parentVariantId,
+        label: variant.label,
+        trialSeq: measuredAt.get(variant.id) ?? index + 1,
+        trialId: trial.id,
+        score: trial.score,
+        scoreDelta: trial.scoreDelta,
+        frontierScore: running,
+        state: this.stateOfTrial(trial, variants),
+      });
+    }
+    points.sort((left, right) => left.trialSeq - right.trialSeq);
+    return {
+      loopId: loop.id,
+      objectId: loop.objectId,
+      direction: loop.direction,
+      metricName: loop.metricName,
+      bestScore: loop.bestScore,
+      bestVariantId: loop.bestVariantId,
+      points,
+    };
+  }
+
+  /** A trial's outcome decides its variant's state; an unmeasured variant is pending. */
+  private stateOfTrial(
+    trial: Trial,
+    variants: ReadonlyMap<string, Variant>,
+  ): 'kept' | 'discarded' | 'pending' {
+    if (trial.outcome.outcome === 'keep') return 'kept';
+    if (trial.outcome.outcome === 'discard') return 'discarded';
+    return variants.has(trial.variantId) ? 'pending' : 'pending';
+  }
+
   loopTree(session: Session, roomId: RoomId, loopId: LoopId): LoopTreeResponse {
     const loop = this.requireLoop(roomId, loopId);
     const card = this.authority.requireCard(roomId, loop.objectId);

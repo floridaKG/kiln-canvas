@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { LiveCheckBar, type Card } from '@kiln/protocol';
+import { LiveCheckBar, type Card, type RoomSnapshot } from '@kiln/protocol';
 import { PlaywrightVisualEvaluator } from '../src/checks/visual.ts';
-import type { CreatedLoopResponse, RaceResponse } from '../src/schemas.ts';
+import type { CreatedLoopResponse, LoopFrontier, RaceResponse } from '../src/schemas.ts';
 import { api, bootstrapRoom, expectStatus, startServer, type RoomFixture, type TestServer } from './helpers.ts';
 
 /**
@@ -247,4 +247,61 @@ describe('a race that uses the browser evaluator', () => {
     expect(elapsed).toBeLessThan(60_000);
   }, 180_000);
 
+  it('orders the frontier by trial sequence with the running best', async () => {
+    const { loopId } = await startLoop();
+    const raced = expectStatus(
+      await api<RaceResponse>(server, 'POST', `/rooms/${fixture.roomId}/loops/${loopId}/race`, {
+        token: fixture.ownerToken,
+        body: { count: 3 },
+      }),
+      201,
+    );
+    const frontier = expectStatus(
+      await api<LoopFrontier>(server, 'GET', `/rooms/${fixture.roomId}/loops/${loopId}/frontier`, {
+        token: fixture.ownerToken,
+      }),
+      200,
+    );
+    expect(frontier.points).toHaveLength(raced.variants.length);
+    // Trial sequence is 1..n in the order the race measured them.
+    expect(frontier.points.map((point) => point.trialSeq)).toEqual(
+      raced.variants.map((_, index) => index + 1),
+    );
+    // Each point names its trial and variant, and the running best never decreases when
+    // the loop maximizes.
+    for (const [index, point] of frontier.points.entries()) {
+      expect(point.trialId).toBe(raced.variants[index]?.trial.id);
+      expect(point.variantId).toBe(raced.variants[index]?.variant.id);
+      if (index > 0) {
+        expect(point.frontierScore).toBeGreaterThanOrEqual(
+          frontier.points[index - 1]?.frontierScore ?? 0,
+        );
+      }
+    }
+    // The last point's running best is the loop's best score.
+    const last = frontier.points[frontier.points.length - 1];
+    expect(last?.frontierScore).toBe(frontier.bestScore);
+    // The frontier is a read: an outsider is refused.
+    const outsider = expectStatus(
+      await api<{ token: string }>(server, 'POST', '/rooms', {
+        body: { name: 'Third room', owner: { displayName: 'Yan', color: '#22aa66', badge: 'yan-1' } },
+      }),
+      201,
+    );
+    const refused = await api(
+      server,
+      'GET',
+      `/rooms/${fixture.roomId}/loops/${loopId}/frontier`,
+      { token: outsider.token },
+    );
+    expect(refused.status).toBe(403);
+    // And the snapshot is untouched by the read.
+    const snapshot = expectStatus(
+      await api<RoomSnapshot>(server, 'GET', `/rooms/${fixture.roomId}`, {
+        token: fixture.ownerToken,
+      }),
+      200,
+    );
+    expect(snapshot.trials.length).toBe(raced.variants.length);
+  }, 120_000);
 });

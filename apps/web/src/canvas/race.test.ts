@@ -36,6 +36,7 @@ function trialAt(score: number, offsetSeconds: number, branchId: string, keep = 
       variantId: VariantId.parse(`var_${String(offsetSeconds).padStart(5, '0')}`),
       runId: RunId.parse(`run_${String(offsetSeconds).padStart(5, '0')}`),
       score,
+      scoreDelta: null,
       outcome: keep
         ? { outcome: 'keep', producedRevisionId: RevisionId.parse(`rev_${String(offsetSeconds).padStart(5, '0')}`) }
         : { outcome: 'discard' },
@@ -48,6 +49,8 @@ function trialAt(score: number, offsetSeconds: number, branchId: string, keep = 
       label: `variant ${offsetSeconds}`,
       params: { cardWidth: 360 + offsetSeconds },
       revisionId: RevisionId.parse('rev_00000'),
+      parentVariantId: null,
+      direction: { label: `direction ${offsetSeconds}`, rationale: null },
       createdAt: measuredAt,
     },
     run: CheckRun.parse({

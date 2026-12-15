@@ -210,13 +210,14 @@ describe('race directions', () => {
       params: { appWidth: 900 },
     });
 
-    expect(tight.direction.label).toBe('tight-hero');
-    expect(tight.direction.rationale).toBe('the hero at 320px clears the 390px viewport');
-    expect(tight.direction.parentVariantId).toBeNull();
+    expect(tight.variant.direction.label).toBe('tight-hero');
+    expect(tight.variant.direction.rationale).toBe('the hero at 320px clears the 390px viewport');
+    expect(tight.variant.parentVariantId).toBeNull();
     expect(tight.variant.branchId).toBe(race.leftBranch.id);
     expect(tight.variant.revisionId).toBe(race.baseRevision.revisionId);
     expect(tight.variant.params).toEqual({ appWidth: 320 });
-    expect(tight.score).toEqual({ bestScore: null, bestVariantId: null });
+    // A loop that has measured nothing is honestly null, not zero.
+    expect(tight.variant.loopId).toBe(race.loop.id);
 
     const read = await tree(race);
     expect(read.roots).toEqual([tight.variant.id, wide.variant.id]);
@@ -228,7 +229,8 @@ describe('race directions', () => {
     expect(read.variants[0]?.trials).toEqual([]);
     expect(read.variants[0]?.childVariantIds).toEqual([]);
     expect(read.suite.id).toBe(race.suite.id);
-    expect(read.score).toEqual({ bestScore: null, bestVariantId: null });
+    expect(read.loop.bestScore).toBeNull();
+    expect(read.loop.bestVariantId).toBeNull();
   });
 
   it('races two directions where one improves and one regresses, with deltas and outcomes', async () => {
@@ -251,8 +253,9 @@ describe('race directions', () => {
     expect(improving.trial.score).toBe(1);
     expect(improving.trial.outcome.outcome).toBe('keep');
     // The first trial is the loop baseline, so its delta is measured against 0.
-    expect(improving.scoreDelta).toBe(1);
-    expect(improving.score).toEqual({ bestScore: 1, bestVariantId: tight.variant.id });
+    expect(improving.trial.scoreDelta).toBe(1);
+    expect(improving.loop.bestScore).toBe(1);
+    expect(improving.loop.bestVariantId).toBe(tight.variant.id);
     expect(improving.loop.iterationsUsed).toBe(1);
 
     const regressing = await measure(race, wide, 'wide-hero');
@@ -260,8 +263,9 @@ describe('race directions', () => {
     expect(regressing.trial.score).toBeCloseTo(2 / 3, 6);
     expect(regressing.trial.outcome).toEqual({ outcome: 'discard' });
     // 900px overflows the 390px viewport, so the delta is against the baseline of 1.
-    expect(regressing.scoreDelta).toBeCloseTo(2 / 3 - 1, 6);
-    expect(regressing.score).toEqual({ bestScore: 1, bestVariantId: tight.variant.id });
+    expect(regressing.trial.scoreDelta).toBeCloseTo(2 / 3 - 1, 6);
+    expect(regressing.loop.bestScore).toBe(1);
+    expect(regressing.loop.bestVariantId).toBe(tight.variant.id);
 
     const read = await tree(race);
     const kept = read.variants.find((node) => node.variant.id === tight.variant.id);
@@ -272,20 +276,19 @@ describe('race directions', () => {
     expect(discarded?.state).toBe('discarded');
     expect(discarded?.bestScore).toBeCloseTo(2 / 3, 6);
     expect(discarded?.trials[0]?.scoreDelta).toBeCloseTo(2 / 3 - 1, 6);
-    expect(read.score).toEqual({ bestScore: 1, bestVariantId: tight.variant.id });
+    expect(read.loop.bestScore).toBe(1);
+    expect(read.loop.bestVariantId).toBe(tight.variant.id);
 
+    // History carries the protocol shapes themselves: no parallel score or direction list.
     const trail = await history();
-    expect(trail.trialScores.map((record) => record.trial.id)).toEqual([
+    expect(trail.trials.map((trial) => trial.id)).toEqual([
       improving.trial.id,
       regressing.trial.id,
     ]);
-    expect(trail.loopScores).toEqual([
-      { loopId: race.loop.id, bestScore: 1, bestVariantId: tight.variant.id },
-    ]);
-    expect(trail.variantDirections.map((entry) => entry.variantId)).toEqual([
-      tight.variant.id,
-      wide.variant.id,
-    ]);
+    expect(trail.loops.map((loop) => ({ bestScore: loop.bestScore, bestVariantId: loop.bestVariantId })))
+      .toEqual([{ bestScore: 1, bestVariantId: tight.variant.id }]);
+    expect(trail.variants.map((entry) => entry.id)).toEqual([tight.variant.id, wide.variant.id]);
+    expect(trail.variants.map((entry) => entry.direction.label)).toEqual(['tight-hero', 'wide-hero']);
   });
 
   it("records a child direction's delta against its parent variant's best", async () => {
@@ -315,15 +318,15 @@ describe('race directions', () => {
     const childTrial = await measure(race, child, 'tighter-hero');
     expect(childTrial.trial.score).toBe(1);
     // The parent's best is 1, so a child that only matches it has a zero delta.
-    expect(childTrial.scoreDelta).toBe(0);
+    expect(childTrial.trial.scoreDelta).toBe(0);
 
     const read = await tree(race);
     expect(read.roots).toEqual([parent.variant.id]);
     const parentNode = read.variants.find((node) => node.variant.id === parent.variant.id);
     const childNode = read.variants.find((node) => node.variant.id === child.variant.id);
     expect(parentNode?.childVariantIds).toEqual([child.variant.id]);
-    expect(childNode?.direction.parentVariantId).toBe(parent.variant.id);
-    expect(childNode?.direction.rationale).toBe('one step narrower than the kept direction');
+    expect(childNode?.variant.parentVariantId).toBe(parent.variant.id);
+    expect(childNode?.variant.direction.rationale).toBe('one step narrower than the kept direction');
     expect(childNode?.state).toBe('kept');
     expect(childNode?.trials[0]?.scoreDelta).toBe(0);
   });
@@ -409,7 +412,7 @@ describe('race directions', () => {
     expect(JSON.stringify(response.body)).toContain('is not a variant of loop');
   });
 
-  it('broadcasts the measurements to a live socket and rebuilds the tree after a restart', async () => {
+  it('broadcasts each direction and its loop state, and rebuilds the tree from a reconnect snapshot', async () => {
     const temp = tempDatabasePath();
     await server.close();
     server = await startServer({ databasePath: temp.databasePath });
@@ -421,6 +424,7 @@ describe('race directions', () => {
       branchId: race.leftBranch.id,
       revisionId: race.baseRevision.revisionId,
       label: 'tight-hero',
+      rationale: 'the hero at 320px clears the 390px viewport',
       params: { appWidth: 320 },
     });
     const wide = await enterVariant(race, {
@@ -429,12 +433,26 @@ describe('race directions', () => {
       label: 'wide-hero',
       params: { appWidth: 900 },
     });
-    // Entering a direction has no dedicated wire event in the locked union, so the
-    // server publishes the authoritative snapshot: a live client gets a sequence to
-    // resync the tree from, and never a variant it cannot read back.
-    const firstSnapshot = await live.next('server.snapshot');
-    const secondSnapshot = await live.next('server.snapshot');
-    expect(secondSnapshot.seq).toBeGreaterThan(firstSnapshot.seq);
+    // Entering a direction is a protocol event now: one `server.variantCreated` per
+    // variant, each followed by the loop update, and no snapshot fallback.
+    const firstVariant = await live.next('server.variantCreated');
+    const firstLoop = await live.next('server.loopUpdated');
+    const secondVariant = await live.next('server.variantCreated');
+    const secondLoop = await live.next('server.loopUpdated');
+    expect([firstVariant.variant.id, secondVariant.variant.id]).toEqual([
+      tight.variant.id,
+      wide.variant.id,
+    ]);
+    expect(firstVariant.variant.parentVariantId).toBeNull();
+    expect(firstVariant.variant.direction.rationale).toBe(
+      'the hero at 320px clears the 390px viewport',
+    );
+    expect(firstLoop.scoreDelta).toBeNull();
+    expect(firstLoop.bestScore).toBeNull();
+    expect(firstLoop.iterationsUsed).toBe(0);
+    expect(secondVariant.seq).toBeGreaterThan(firstLoop.seq);
+    expect(secondLoop.seq).toBeGreaterThan(secondVariant.seq);
+
     await measure(race, tight, 'tight-hero');
     await measure(race, wide, 'wide-hero');
 
@@ -448,16 +466,23 @@ describe('race directions', () => {
     ]);
     expect(firstTrial.trial.outcome.outcome).toBe('keep');
     expect(secondTrial.trial.outcome.outcome).toBe('discard');
+    // The kept trial's delta is measured against the loop baseline of 0.
+    expect(firstTrial.trial.scoreDelta).toBe(1);
+    expect(secondTrial.trial.scoreDelta).toBeCloseTo(2 / 3 - 1, 6);
     expect(firstRun.run.status).toBe('passed');
     expect(secondRun.run.status).toBe('failed');
     // Persist-before-broadcast: every event carries a strictly newer room sequence.
     expect(secondTrial.seq).toBeGreaterThan(firstTrial.seq);
     expect(secondRun.seq).toBeGreaterThan(firstRun.seq);
+    const measureUpdate = await live.next('server.loopUpdated');
+    expect(measureUpdate.bestScore).toBe(1);
+    expect(measureUpdate.bestVariantId).toBe(tight.variant.id);
+    expect(measureUpdate.scoreDelta).toBe(1);
     const landed = await live.next('server.revisionLanded');
     expect(landed.revision.objectId).toBe(race.cardId);
 
     const before = await tree(race);
-    const lastSeq = secondRun.seq;
+    const lastSeq = measureUpdate.seq;
     await live.close();
     await server.close();
 
@@ -468,17 +493,37 @@ describe('race directions', () => {
     const session = await reconnected.next('server.session');
     expect(session.actor).toEqual({ kind: 'human', sponsorId: fixture.ownerSponsorId });
     const snapshot = await reconnected.next('server.snapshot');
-    // The locked `RoomSnapshot` carries cards, revisions, comments, edges, stale
-    // records and decisions; loops, variants and trials are read back from the loop
-    // surface, which is why the tree is asserted equal below rather than inside it.
     expect(snapshot.seq).toBeGreaterThanOrEqual(lastSeq);
     expect(snapshot.snapshot.roomId).toBe(fixture.roomId);
     expect(snapshot.snapshot.revisions.length).toBeGreaterThan(0);
 
+    // The snapshot alone rebuilds the variant tree: loops with their best, variants
+    // with their directions and parents, trials with their deltas.
+    expect(snapshot.snapshot.loops.map((entry) => entry.id)).toEqual([race.loop.id]);
+    expect(snapshot.snapshot.loops[0]?.bestScore).toBe(1);
+    expect(snapshot.snapshot.loops[0]?.bestVariantId).toBe(tight.variant.id);
+    expect(snapshot.snapshot.loops[0]?.iterationsUsed).toBe(2);
+    expect(snapshot.snapshot.variants.map((entry) => entry.id)).toEqual([
+      tight.variant.id,
+      wide.variant.id,
+    ]);
+    expect(snapshot.snapshot.variants.map((entry) => entry.direction.label)).toEqual([
+      'tight-hero',
+      'wide-hero',
+    ]);
+    expect(snapshot.snapshot.variants.map((entry) => entry.parentVariantId)).toEqual([null, null]);
+    expect(snapshot.snapshot.trials.map((entry) => entry.variantId)).toEqual([
+      tight.variant.id,
+      wide.variant.id,
+    ]);
+    expect(snapshot.snapshot.trials[0]?.scoreDelta).toBe(1);
+    expect(snapshot.snapshot.trials[1]?.scoreDelta).toBeCloseTo(2 / 3 - 1, 6);
+
     const after = await tree(race);
     expect(after).toEqual(before);
     expect(after.roots).toEqual([tight.variant.id, wide.variant.id]);
-    expect(after.score).toEqual({ bestScore: 1, bestVariantId: tight.variant.id });
+    expect(after.loop.bestScore).toBe(1);
+    expect(after.loop.bestVariantId).toBe(tight.variant.id);
     expect(after.variants.map((node) => node.state)).toEqual(['kept', 'discarded']);
 
     await reconnected.close();

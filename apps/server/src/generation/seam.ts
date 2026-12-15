@@ -10,9 +10,10 @@ import { z } from 'zod';
 
 /**
  * The seam between the loop surface and whatever proposes variants. Two
- * implementations ship: a Fireworks Nexus client (the real generator) and a
- * deterministic offline sweep (what runs when no key is configured, and what the
- * tests use). Everything above the seam is generator-agnostic.
+ * implementations ship: an OpenAI-compatible client (any provider: Fireworks,
+ * OpenAI, a local server) and a deterministic offline sweep (what runs when no key
+ * is configured, and what the tests use). Everything above the seam is
+ * generator-agnostic, and the generator itself is injected at server construction.
  */
 
 /** The revision a candidate is generated from: which one, and the source it holds. */

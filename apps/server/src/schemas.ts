@@ -212,19 +212,10 @@ export const RecordTrialBody = z.strictObject({
 export type RecordTrialBody = z.infer<typeof RecordTrialBody>;
 
 /**
- * The direction a variant races in. `Variant` is a locked protocol shape with no
- * room for a rationale or a parent, so the direction and the tree edge travel in
- * this server-owned schema and are persisted beside the variant row.
+ * One direction entered into a race, bound to a branch and a revision. `Variant`
+ * carries its own `direction`, so this is only the request shape: a client may omit
+ * the rationale it does not have.
  */
-export const VariantDirection = z.strictObject({
-  variantId: VariantId,
-  label: boundedString(80),
-  rationale: boundedString(300).nullable(),
-  parentVariantId: VariantId.nullable(),
-});
-export type VariantDirection = z.infer<typeof VariantDirection>;
-
-/** One direction entered into a race, bound to a branch and a revision. */
 export const CreateVariantBody = z.strictObject({
   branchId: BranchId,
   revisionId: RevisionId,
@@ -237,41 +228,21 @@ export const CreateVariantBody = z.strictObject({
 });
 export type CreateVariantBody = z.infer<typeof CreateVariantBody>;
 
-/** Where a loop stands: the best score so far and the variant that produced it. */
-export const LoopScore = z.strictObject({
-  bestScore: FiniteNumber.nullable(),
-  bestVariantId: VariantId.nullable(),
-});
-export type LoopScore = z.infer<typeof LoopScore>;
-
-export const LoopScoreEntry = z.strictObject({
-  loopId: LoopId,
-  bestScore: FiniteNumber.nullable(),
-  bestVariantId: VariantId.nullable(),
-});
-export type LoopScoreEntry = z.infer<typeof LoopScoreEntry>;
-
-/** A trial and the delta the loop measured it against. */
-export const TrialRecord = z.strictObject({
-  trial: Trial,
-  scoreDelta: FiniteNumber,
-});
-export type TrialRecord = z.infer<typeof TrialRecord>;
-
 /**
  * One node of the variant tree. `kept` means a trial on this variant landed a
  * revision, `discarded` means it was measured and rejected, `pending` means the
- * direction is entered but not yet measured.
+ * direction is entered but not yet measured. The variant carries its own direction
+ * and parent, and each trial carries the delta it was measured against, so a node
+ * adds only what the tree read computes: the binding, the source and the children.
  */
 export const VariantNode = z.strictObject({
   variant: Variant,
-  direction: VariantDirection,
   branch: Branch,
   revision: Revision,
   // The source a generator proposed for this variant; null for a direction a client
   // entered by hand, whose source is the revision it is bound to.
   source: PrototypeSource.nullable(),
-  trials: z.array(TrialRecord),
+  trials: z.array(Trial),
   bestScore: FiniteNumber.nullable(),
   state: z.enum(['kept', 'discarded', 'pending']),
   childVariantIds: z.array(VariantId),
@@ -282,7 +253,6 @@ export type VariantNode = z.infer<typeof VariantNode>;
 export const LoopTreeResponse = z.strictObject({
   loop: AutoresearchLoop,
   suite: CheckSuite,
-  score: LoopScore,
   roots: z.array(VariantId),
   variants: z.array(VariantNode),
 });
@@ -290,10 +260,8 @@ export type LoopTreeResponse = z.infer<typeof LoopTreeResponse>;
 
 export const CreatedVariantResponse = z.strictObject({
   variant: Variant,
-  direction: VariantDirection,
   branch: Branch,
   revision: Revision,
-  score: LoopScore,
 });
 export type CreatedVariantResponse = z.infer<typeof CreatedVariantResponse>;
 
@@ -302,8 +270,6 @@ export const TrialResponse = z.strictObject({
   run: CheckRun,
   trial: Trial,
   loop: AutoresearchLoop,
-  scoreDelta: FiniteNumber,
-  score: LoopScore,
 });
 export type TrialResponse = z.infer<typeof TrialResponse>;
 
@@ -325,17 +291,14 @@ export type RaceBody = z.infer<typeof RaceBody>;
 /** One candidate of a race: what was proposed, what it measured, what it scored. */
 export const RaceCandidate = z.strictObject({
   variant: Variant,
-  direction: VariantDirection,
   run: CheckRun,
   trial: Trial,
-  scoreDelta: FiniteNumber,
   source: PrototypeSource,
 });
 export type RaceCandidate = z.infer<typeof RaceCandidate>;
 
 export const RaceResponse = z.strictObject({
   loop: AutoresearchLoop,
-  score: LoopScore,
   branch: Branch,
   variants: z.array(RaceCandidate),
   keptVariantId: VariantId.nullable(),
@@ -413,14 +376,12 @@ export const RoomHistoryResponse = z.strictObject({
   edges: z.array(CausalEdge),
   reviews: z.array(ReviewRequest),
   branches: z.array(Branch),
+  // Loops, variants and trials are the protocol shapes themselves: a loop carries its
+  // best score and best variant, a variant its direction and parent, and a trial the
+  // delta it was measured against. There is no parallel score or direction list.
   loops: z.array(AutoresearchLoop),
   variants: z.array(Variant),
   trials: z.array(Trial),
   checkRuns: z.array(CheckRun),
-  // The sparkline series and the tree edges: the two things a locked `Trial` and a
-  // locked `Variant` cannot carry themselves.
-  loopScores: z.array(LoopScoreEntry),
-  trialScores: z.array(TrialRecord),
-  variantDirections: z.array(VariantDirection),
 });
 export type RoomHistoryResponse = z.infer<typeof RoomHistoryResponse>;

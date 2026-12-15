@@ -33,20 +33,45 @@ export const AutoresearchLoop = z.strictObject({
   iterationBudget: z.number().int().min(1).max(1000),
   iterationsUsed: z.number().int().min(0),
   status: LoopStatus,
+  // The best measurement the loop has taken so far, in its own direction, and the
+  // variant that produced it. Both stay null until the first trial is measured.
+  bestScore: FiniteNumber.nullable(),
+  bestVariantId: VariantId.nullable(),
   createdAt: IsoDateTime,
 });
 export type AutoresearchLoop = z.infer<typeof AutoresearchLoop>;
 
-/** A prototype parameter set bound to a revision, on a competing branch. */
-export const Variant = z.strictObject({
-  id: VariantId,
-  loopId: LoopId,
-  branchId: BranchId,
+/**
+ * How a variant was proposed: the label a client shows and the rationale that
+ * justifies trying it. A direction travels with its variant, so a reader of the
+ * variant alone knows why it was entered into the race.
+ */
+export const VariantDirection = z.strictObject({
   label: boundedString(80),
-  params: z.record(z.string(), z.union([z.string(), FiniteNumber, z.boolean()])),
-  revisionId: RevisionId,
-  createdAt: IsoDateTime,
+  rationale: boundedString(300).nullable(),
 });
+export type VariantDirection = z.infer<typeof VariantDirection>;
+
+/**
+ * A prototype parameter set bound to a revision, on a competing branch. `direction`
+ * records how it was proposed and `parentVariantId` where it sits in the tree: a
+ * root variant has no parent, a derived one names the variant it descends from.
+ */
+export const Variant = z
+  .strictObject({
+    id: VariantId,
+    loopId: LoopId,
+    branchId: BranchId,
+    label: boundedString(80),
+    params: z.record(z.string(), z.union([z.string(), FiniteNumber, z.boolean()])),
+    revisionId: RevisionId,
+    parentVariantId: VariantId.nullable(),
+    direction: VariantDirection,
+    createdAt: IsoDateTime,
+  })
+  .refine((variant) => variant.parentVariantId !== variant.id, {
+    message: 'a variant cannot be its own parent',
+  });
 export type Variant = z.infer<typeof Variant>;
 
 /**
@@ -65,6 +90,10 @@ export const Trial = z.strictObject({
   variantId: VariantId,
   runId: RunId,
   score: FiniteNumber,
+  // Change against the reference the loop measured this trial against: the loop
+  // baseline for a root variant, the parent variant's best for a derived one. A
+  // negative delta is a real regression, so it is valid; a non-finite one is not.
+  scoreDelta: FiniteNumber.nullable(),
   outcome: TrialOutcome,
   measuredAt: IsoDateTime,
 });

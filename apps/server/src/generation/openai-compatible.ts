@@ -10,14 +10,18 @@ import {
   type VariantRequest,
 } from './seam.ts';
 
-export const DEFAULT_FIREWORKS_BASE_URL = 'https://api.fireworks.ai/inference/v1';
-export const DEFAULT_FIREWORKS_MODEL = 'auto';
 const DEFAULT_TIMEOUT_MS = 20_000;
 
-export type NexusGeneratorOptions = {
+/**
+ * Everything the client needs to reach a provider. There are no defaults here: the
+ * base URL, the key and the model are resolved in `provider.ts` (the one place a
+ * default lives) or supplied by whoever constructs the server, so this module holds
+ * no hostname and cannot lock a room into one vendor.
+ */
+export type ProviderGeneratorOptions = {
+  readonly baseUrl: string;
   readonly apiKey: string;
-  readonly baseUrl?: string;
-  readonly model?: string;
+  readonly model: string;
   readonly timeoutMs?: number;
   /** Injected in tests so no request ever leaves the process. */
   readonly fetchImpl?: typeof fetch;
@@ -43,25 +47,28 @@ const SYSTEM_PROMPT = [
 ].join(' ');
 
 /**
- * Fireworks Nexus, model `auto`. The API key is read once at construction and only
- * ever travels in the Authorization header of the outbound request: it is never
- * logged, echoed, embedded in an error message or returned in a response body, and
- * neither are the request headers or the prompt.
+ * Any OpenAI-compatible chat-completions endpoint. The API key is read once at
+ * construction and only ever travels in the Authorization header of the outbound
+ * request: it is never logged, echoed, embedded in an error message or returned in a
+ * response body, and neither are the request headers, the prompt or the base URL.
  */
-export class NexusVariantGenerator implements VariantGenerator {
+export class OpenAiCompatibleVariantGenerator implements VariantGenerator {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly model: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
-  constructor(options: NexusGeneratorOptions) {
+  constructor(options: ProviderGeneratorOptions) {
     if (options.apiKey.trim().length === 0) {
-      throw new Error('the Nexus variant generator needs a FIREWORKS_API_KEY');
+      throw new Error('the provider variant generator needs an API key');
+    }
+    if (options.baseUrl.trim().length === 0) {
+      throw new Error('the provider variant generator needs a base URL');
     }
     this.apiKey = options.apiKey;
-    this.baseUrl = (options.baseUrl ?? DEFAULT_FIREWORKS_BASE_URL).replace(/\/+$/, '');
-    this.model = options.model ?? DEFAULT_FIREWORKS_MODEL;
+    this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+    this.model = options.model;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
@@ -132,20 +139,20 @@ export class NexusVariantGenerator implements VariantGenerator {
       });
     } catch (error) {
       // The error name only: a transport message can quote a URL, and nothing from
-      // the request (headers, key, prompt) belongs in a client-visible reason.
+      // the request (headers, key, prompt, endpoint) belongs in a client-visible reason.
       throw new VariantGenerationError(
         'upstream',
-        `fireworks request failed: ${error instanceof Error ? error.name : 'unknown error'}`,
+        `provider request failed: ${error instanceof Error ? error.name : 'unknown error'}`,
       );
     }
     if (!response.ok) {
-      throw new VariantGenerationError('upstream', `fireworks responded HTTP ${response.status}`);
+      throw new VariantGenerationError('upstream', `provider responded HTTP ${response.status}`);
     }
     let payload: unknown;
     try {
       payload = await response.json();
     } catch {
-      throw new VariantGenerationError('upstream', 'fireworks response was not JSON');
+      throw new VariantGenerationError('upstream', 'provider response was not JSON');
     }
     return messageContent(payload);
   }
@@ -156,7 +163,7 @@ function messageContent(payload: unknown): unknown {
   if (!parsed.success) {
     throw new VariantGenerationError(
       'malformed-reply',
-      `fireworks reply carried no message content: ${replyIssues(parsed.error)}`,
+      `provider reply carried no message content: ${replyIssues(parsed.error)}`,
     );
   }
   const content = parsed.data.choices[0]?.message.content ?? '';

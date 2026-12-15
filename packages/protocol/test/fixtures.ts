@@ -78,6 +78,7 @@ export const SUITE_1 = SuiteId.parse('sut_0001');
 export const RUN_1 = RunId.parse('run_0001');
 export const LOOP_1 = LoopId.parse('lop_0001');
 export const VARIANT_1 = VariantId.parse('var_0001');
+export const VARIANT_2 = VariantId.parse('var_0002');
 export const TRIAL_1 = TrialId.parse('tri_0001');
 export const BRANCH_1 = BranchId.parse('brn_0001');
 export const MERGE_1 = MergeRequestId.parse('mrg_0001');
@@ -320,6 +321,8 @@ export const loop: AutoresearchLoop = {
   iterationBudget: 8,
   iterationsUsed: 2,
   status: 'running',
+  bestScore: 0.92,
+  bestVariantId: VARIANT_1,
   createdAt: NOW,
 };
 
@@ -330,7 +333,18 @@ export const variant: Variant = {
   label: 'tight-hero',
   params: { heroPadding: 12, headline: 'Welcome aboard', stacked: true },
   revisionId: REV_2,
+  parentVariantId: null,
+  direction: { label: 'tight-hero', rationale: 'the hero at 320px clears the 390px viewport' },
   createdAt: NOW,
+};
+
+/** A derived direction: it names the variant it descends from. */
+export const childVariant: Variant = {
+  ...variant,
+  id: VARIANT_2,
+  label: 'tighter-hero',
+  parentVariantId: VARIANT_1,
+  direction: { label: 'tighter-hero', rationale: null },
 };
 
 export const keptTrial: Trial = {
@@ -339,6 +353,7 @@ export const keptTrial: Trial = {
   variantId: VARIANT_1,
   runId: RUN_1,
   score: 0.92,
+  scoreDelta: 0.25,
   outcome: { outcome: 'keep', producedRevisionId: REV_3 },
   measuredAt: NOW,
 };

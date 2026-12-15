@@ -381,6 +381,10 @@ export function fixtureSnapshot(): RoomSnapshot {
     edges,
     stale,
     decisions: [],
+    // The fixture room has no autoresearch loop yet, so its variant tree is empty.
+    loops: [],
+    variants: [],
+    trials: [],
   });
 }
 

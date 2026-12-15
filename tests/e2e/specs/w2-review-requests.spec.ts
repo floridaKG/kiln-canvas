@@ -257,12 +257,8 @@ test.describe("W2 — review requests", () => {
 
     // ... but an approval must come from the human reviewer. The protocol is
     // explicit: "An agent may file findings; it may never turn them into an
-    // approval." apps/server currently accepts this, so the boundary is recorded
-    // as an expected failure until the room lane closes it — the assertion stays
-    // here so the gap cannot disappear silently.
-    test.fail(
-      "known gap (apps/server): recordReviewVerdict has no requireHuman, so an agent-issued token can record 'approved'",
-    );
+    // approval." The room lane closed this in L08b (recordReviewVerdict requires a
+    // human for an `approved` verdict), so this is now a real assertion.
     const approval = await request.patch(`${ROOM_URL}/rooms/${seeded.roomId}/reviews/${provisioned.reviewId}`, {
       headers: { authorization: `Bearer ${agent.token}` },
       data: { verdict: "approved", findings: [] },

@@ -336,6 +336,7 @@ export function checkRunFrom(row: Row): CheckRun {
 }
 
 export function loopFrom(row: Row): AutoresearchLoop {
+  const bestVariantId = optionalText(row, 'best_variant_id');
   return AutoresearchLoop.parse({
     id: text(row, 'id'),
     roomId: text(row, 'room_id'),
@@ -346,11 +347,14 @@ export function loopFrom(row: Row): AutoresearchLoop {
     iterationBudget: numeric(row, 'iteration_budget'),
     iterationsUsed: numeric(row, 'iterations_used'),
     status: text(row, 'status'),
+    bestScore: optionalNumeric(row, 'best_score'),
+    bestVariantId: bestVariantId === null ? null : VariantId.parse(bestVariantId),
     createdAt: text(row, 'created_at'),
   });
 }
 
 export function variantFrom(row: Row): Variant {
+  const parentVariantId = optionalText(row, 'parent_variant_id');
   return Variant.parse({
     id: text(row, 'id'),
     loopId: text(row, 'loop_id'),
@@ -358,6 +362,8 @@ export function variantFrom(row: Row): Variant {
     label: text(row, 'label'),
     params: json(row, 'params_json'),
     revisionId: text(row, 'revision_id'),
+    parentVariantId: parentVariantId === null ? null : VariantId.parse(parentVariantId),
+    direction: { label: text(row, 'label'), rationale: optionalText(row, 'rationale') },
     createdAt: text(row, 'created_at'),
   });
 }
@@ -369,60 +375,15 @@ export function trialFrom(row: Row): Trial {
     variantId: text(row, 'variant_id'),
     runId: text(row, 'run_id'),
     score: numeric(row, 'score'),
+    scoreDelta: numeric(row, 'score_delta'),
     outcome: TrialOutcome.parse(json(row, 'outcome_json')),
     measuredAt: text(row, 'measured_at'),
   });
 }
 
-/**
- * The direction a racing variant was created with. `Variant` itself is the locked
- * protocol shape, so the label, the rationale and the tree edge live beside it and
- * travel in the loop surface's own response schemas.
- */
-export type VariantDirectionRow = {
-  readonly variantId: VariantId;
-  readonly label: string;
-  readonly rationale: string | null;
-  readonly parentVariantId: VariantId | null;
-};
-
-export function variantDirectionFrom(row: Row): VariantDirectionRow {
-  const parentVariantId = optionalText(row, 'parent_variant_id');
-  return {
-    variantId: VariantId.parse(text(row, 'id')),
-    label: text(row, 'label'),
-    rationale: optionalText(row, 'rationale'),
-    parentVariantId: parentVariantId === null ? null : VariantId.parse(parentVariantId),
-  };
-}
-
 /** The source a generated variant proposed, kept so a race is inspectable later. */
 export function variantSourceFrom(row: Row): PrototypeSource {
   return PrototypeSource.parse(json(row, 'source_json'));
-}
-
-/** A measured trial plus the delta the loop computed against its reference score. */
-export type TrialRecordRow = {
-  readonly trial: Trial;
-  readonly scoreDelta: number;
-};
-
-export function trialRecordFrom(row: Row): TrialRecordRow {
-  return { trial: trialFrom(row), scoreDelta: numeric(row, 'score_delta') };
-}
-
-/** The best measurement a loop has taken, kept on the loop row. */
-export type LoopScoreRow = {
-  readonly bestScore: number | null;
-  readonly bestVariantId: VariantId | null;
-};
-
-export function loopScoreFrom(row: Row): LoopScoreRow {
-  const bestVariantId = optionalText(row, 'best_variant_id');
-  return {
-    bestScore: optionalNumeric(row, 'best_score'),
-    bestVariantId: bestVariantId === null ? null : VariantId.parse(bestVariantId),
-  };
 }
 
 /** Where the last cherry-pick synthesis landed, and the branch it was built on. */

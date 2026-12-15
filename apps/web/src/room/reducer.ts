@@ -173,6 +173,12 @@ export function applyServerEvent(data: RoomData, event: WsServerEvent): RoomData
       // Trials land in the variant tree (L08); advancing seq keeps later deltas ordered.
       return isNewerSequence(data.seq, event.seq) ? { ...data, seq: event.seq } : data;
 
+    case 'server.variantCreated':
+    case 'server.loopUpdated':
+      // The variant tree and the loop scoreboard are L08 contract state; this client
+      // does not render them yet, so the events only advance the sequence.
+      return isNewerSequence(data.seq, event.seq) ? { ...data, seq: event.seq } : data;
+
     case 'server.error':
       return { ...data, error: event.error };
   }

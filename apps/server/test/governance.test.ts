@@ -402,6 +402,77 @@ describe('reviews', () => {
     const trail = await history();
     expect(trail.reviews.map((entry) => entry.verdict)).toEqual(['changes_suggested']);
   });
+
+  it('refuses an approval from an agent reviewer without writing a verdict', async () => {
+    const card = await createCard(server, fixture, prototypeContent);
+    const revision = await firstRevisionOf(card.id);
+    // The owner's agent is the named reviewer, so it may answer: it just cannot approve.
+    const review = expectStatus(
+      await api<ReviewRequest>(server, 'POST', `/rooms/${fixture.roomId}/reviews`, {
+        token: fixture.ownerToken,
+        body: {
+          objectId: card.id,
+          revisionId: revision.revisionId,
+          reviewerSponsorId: fixture.ownerSponsorId,
+        },
+      }),
+      201,
+    );
+
+    const refused = await api(
+      server,
+      'PATCH',
+      `/rooms/${fixture.roomId}/reviews/${review.id}`,
+      { token: fixture.agentToken, body: { verdict: 'approved', findings: [] } },
+    );
+    const error = asError(refused.body);
+    expect(refused.status).toBe(403);
+    expect(error.type === 'error' && error.message).toContain('human-only-action');
+    // Refused means refused: the review is still pending and no verdict was stored.
+    const afterRefusal = (await history()).reviews.find((entry) => entry.id === review.id);
+    expect(afterRefusal?.verdict).toBe('pending');
+    expect(afterRefusal?.decidedAt).toBeNull();
+
+    // Findings are not promotion: the same agent may record them.
+    const findings = expectStatus(
+      await api<ReviewRequest>(server, 'PATCH', `/rooms/${fixture.roomId}/reviews/${review.id}`, {
+        token: fixture.agentToken,
+        body: {
+          verdict: 'changes_suggested',
+          findings: [{ severity: 'blocking', message: 'CTA contrast is below 4.5:1', selector: '#cta' }],
+        },
+      }),
+      200,
+    );
+    expect(findings.verdict).toBe('changes_suggested');
+    expect(findings.findings).toHaveLength(1);
+  });
+
+  it('accepts an approval from a human reviewer', async () => {
+    const card = await createCard(server, fixture, prototypeContent);
+    const revision = await firstRevisionOf(card.id);
+    const review = expectStatus(
+      await api<ReviewRequest>(server, 'POST', `/rooms/${fixture.roomId}/reviews`, {
+        token: fixture.ownerToken,
+        body: {
+          objectId: card.id,
+          revisionId: revision.revisionId,
+          reviewerSponsorId: fixture.memberSponsorId,
+        },
+      }),
+      201,
+    );
+
+    const approved = expectStatus(
+      await api<ReviewRequest>(server, 'PATCH', `/rooms/${fixture.roomId}/reviews/${review.id}`, {
+        token: fixture.memberToken,
+        body: { verdict: 'approved', findings: [] },
+      }),
+      200,
+    );
+    expect(approved.verdict).toBe('approved');
+    expect(approved.decidedAt).not.toBeNull();
+  });
 });
 
 describe('proposals', () => {

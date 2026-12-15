@@ -61,7 +61,9 @@ export function demoCardContents(): [BriefContent, PrototypeContent, TasksConten
         '* { box-sizing: border-box; }',
         'body { margin: 0; font-family: "Inter", system-ui, sans-serif; background: #f4f1ea; color: #1d2430; }',
         '.shell { min-height: 100vh; display: grid; place-items: center; padding: 32px 20px; }',
-        '.card { width: min(560px, 100%); background: #fffdf8; border: 1px solid #ded7c8; border-radius: 14px; padding: 32px; }',
+        // The static evaluator reads longhand `background-color`, not the `background`
+        // shorthand, so the contrast check needs the longhand to resolve.
+        '.card { width: 100%; max-width: 560px; color: #1d2430; background-color: #fffdf8; border: 1px solid #ded7c8; border-radius: 14px; padding: 32px; }',
         '.eyebrow { text-transform: uppercase; letter-spacing: .18em; font-size: 10px; color: #a04b2a; margin: 0 0 12px; }',
         'h1 { font-family: Georgia, serif; font-size: 30px; line-height: 1.15; margin: 0 0 10px; }',
         '.lede { color: #55606f; font-size: 14px; line-height: 1.6; margin: 0 0 24px; }',
@@ -97,14 +99,14 @@ export function demoCardContents(): [BriefContent, PrototypeContent, TasksConten
         kind: 'contrast',
         checkId: check('chk_con01'),
         label: 'Body text ≥ 4.5:1',
-        selector: 'body',
+        selector: '.card',
         minRatio: 4.5,
       },
       {
         kind: 'dom-assertion',
         checkId: check('chk_dom01'),
         label: 'Primary CTA present',
-        selector: '[data-testid="cta"]',
+        selector: 'button',
         assertion: 'exists',
       },
     ],

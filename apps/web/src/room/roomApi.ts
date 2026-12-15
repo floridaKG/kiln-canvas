@@ -5,6 +5,7 @@ import {
   CheckRun,
   CheckSuite,
   CherryPickRequest,
+  CompareResult,
   Decision as DecisionSchema,
   ErrorEnvelope,
   ObjectId,
@@ -15,6 +16,7 @@ import {
   Variant,
   type AutoresearchLoop,
   type Card,
+  type CompareResult as CompareResultValue,
   type Decision,
   type ErrorCode,
   type MergePart,
@@ -24,6 +26,11 @@ import {
   type SharedRevisionPayload,
   type StaleBaseConflict,
 } from '@kiln/protocol';
+
+/** What a compare call names: two revisions of one card, or one open proposal. */
+export type CompareQuery =
+  | { objectId: string; leftRevisionId: RevisionId; rightRevisionId: RevisionId }
+  | { proposalId: string };
 
 /**
  * A refused call, keeping the envelope the server sent. Without this a 409 is just
@@ -219,6 +226,24 @@ export class RoomApi {
       input,
     );
     return parseRestoreOutcome(body);
+  }
+
+  /**
+   * Two revisions of one card, or one proposal against the revision it was drafted
+   * on. The typed diff is computed by the authority, so the Compare view renders
+   * the entries it receives instead of deriving its own.
+   */
+  async compare(query: CompareQuery): Promise<CompareResultValue> {
+    const params: Record<string, string> =
+      'proposalId' in query
+        ? { proposalId: query.proposalId }
+        : {
+            objectId: query.objectId,
+            leftRevisionId: query.leftRevisionId,
+            rightRevisionId: query.rightRevisionId,
+          };
+    const search = new URLSearchParams(params).toString();
+    return CompareResult.parse(await this.call<unknown>('GET', `/rooms/${this.roomId}/compare?${search}`));
   }
 
   /**

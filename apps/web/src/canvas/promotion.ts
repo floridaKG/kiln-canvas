@@ -116,10 +116,14 @@ export async function actWithRecompare<T>(input: ActWithRecompareInput<T>): Prom
   }
 }
 
+/** The two revisions a 409 names, for the modal's copy. */
+export interface StaleSides {
+  baseRevisionId: string;
+  currentRevisionId: string;
+}
+
 /** Which side of a stale conflict a revision id is, for the modal's copy. */
-export function staleSides(
-  conflict: StaleBaseConflict,
-): { baseRevisionId: string; currentRevisionId: string } {
+export function staleSides(conflict: StaleBaseConflict): StaleSides {
   return {
     baseRevisionId: conflict.baseRevisionId,
     currentRevisionId: conflict.currentRevisionId,

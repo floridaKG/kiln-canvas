@@ -302,3 +302,34 @@ describe('the inbox is sponsor-scoped on the client too', () => {
     expect(visibleAttention(withEntry, null)).toHaveLength(0);
   });
 });
+
+describe('a newer room reports a kind this build does not know', () => {
+  // The protocol's entry union grows additively: a room on a newer build reports
+  // `stale-proposal`, and this build must still render it rather than drop it or
+  // fail to compile. The entry is passed structurally, exactly as an older client
+  // would receive it off the wire.
+  const futureEntry = {
+    kind: 'stale-proposal',
+    objectId: PROTO,
+    revisionId: REV_PROTO_1,
+    proposalId: 'prp_0909',
+    baseRevisionId: REV_PROTO_1,
+    headRevisionId: REV_PROTO_1,
+    author: mayaHuman,
+    origin: { kind: 'direct' },
+    reason: 'the room moved under this proposal',
+    detectedAt: NOW,
+  } as const;
+
+  it('fails if an unknown kind loses its revision binding or its reason', () => {
+    const rows = attentionRows([futureEntry] as never, cards, revisions, edges);
+    const row = rows[0];
+    if (row === undefined) throw new Error('expected a row for the unknown kind');
+    // The binding survives: an unknown kind is still pinned to a revision.
+    expect(row.revisionId).toBe(String(REV_PROTO_1));
+    // The reason the room sent is what the human reads, not an empty label.
+    expect(row.reason).toBe('the room moved under this proposal');
+    // And it still offers an honest action rather than nothing at all.
+    expect(row.action.kind).toBe('focus');
+  });
+});

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { AttentionReport, Card, CausalEdge, Revision, Sponsor } from '@kiln/protocol';
+import type { ActorIdentity, AttentionReport, Card, CausalEdge, Revision, Sponsor } from '@kiln/protocol';
 import { attributionOf, type AgentLabelMap } from '../canvas/attribution';
 import {
   attentionRows,
@@ -27,11 +27,38 @@ export interface AttentionInboxProps {
   onAct(row: AttentionRow, action: AttentionAction): void;
 }
 
-const KIND_LABEL: Record<AttentionRow['kind'], string> = {
+/**
+ * Labels for the entry kinds this build knows. Keyed by string rather than by the
+ * protocol union: the union grows additively (a newer room reports kinds this build
+ * has never heard of), and an exhaustive record here would fail to compile against
+ * the newer protocol instead of simply labelling the kind it does not know.
+ */
+const KIND_LABELS: Readonly<Record<string, string>> = {
   'stale-card': 'stale card',
+  'stale-proposal': 'stale proposal',
   'review-awaiting-verdict': 'review',
   'proposal-awaiting-human-decision': 'proposal',
 };
+
+function kindLabel(kind: string): string {
+  return KIND_LABELS[kind] ?? 'needs attention';
+}
+
+/**
+ * Who asked for this entry. Read structurally so a kind this build does not know
+ * still credits its author when the entry carries one.
+ */
+function requesterOf(entry: unknown): ActorIdentity | null {
+  if (typeof entry !== 'object' || entry === null) return null;
+  for (const key of ['requestedBy', 'author'] as const) {
+    if (!(key in entry)) continue;
+    const actor: unknown = (entry as Record<string, unknown>)[key];
+    if (typeof actor === 'object' && actor !== null && 'kind' in actor && 'sponsorId' in actor) {
+      return actor as ActorIdentity;
+    }
+  }
+  return null;
+}
 
 /**
  * "Needs my attention": the sponsor's own inbox, every entry naming the object it
@@ -175,12 +202,8 @@ function Entry({
   busy: boolean;
   onAct(row: AttentionRow, action: AttentionAction): void;
 }) {
-  const requestedBy =
-    row.entry.kind === 'review-awaiting-verdict'
-      ? attributionOf(row.entry.requestedBy, sponsors, agentLabels)
-      : row.entry.kind === 'proposal-awaiting-human-decision'
-        ? attributionOf(row.entry.author, sponsors, agentLabels)
-        : null;
+  const requester = requesterOf(row.entry);
+  const requestedBy = requester === null ? null : attributionOf(requester, sponsors, agentLabels);
 
   return (
     <div
@@ -205,7 +228,7 @@ function Entry({
                 : 'bg-accent-soft text-accent',
           )}
         >
-          {row.superseded ? 'superseded' : row.unconfirmed ? 'unconfirmed' : KIND_LABEL[row.kind]}
+          {row.superseded ? 'superseded' : row.unconfirmed ? 'unconfirmed' : kindLabel(row.kind)}
         </span>
         <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-ink">
           {row.objectTitle}

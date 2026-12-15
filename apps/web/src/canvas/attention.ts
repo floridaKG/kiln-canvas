@@ -219,7 +219,21 @@ function reasonFor(
         : 'changes were suggested on this revision and are still open';
     case 'proposal-awaiting-human-decision':
       return `an open ${entry.origin.kind} proposal is waiting for your decision`;
+    default:
+      // A kind this build does not know yet (the protocol grows additively) still
+      // reports why it is here rather than rendering an empty entry.
+      return reasonCarriedBy(entry) ?? 'this item needs your attention';
   }
+}
+
+/**
+ * The `reason` an entry kind this build does not know carries. Read structurally so
+ * a newer protocol's entry compiles and reads here without a cast.
+ */
+function reasonCarriedBy(entry: unknown): string | null {
+  if (typeof entry !== 'object' || entry === null || !('reason' in entry)) return null;
+  const reason: unknown = entry.reason;
+  return typeof reason === 'string' && reason.length > 0 ? reason : null;
 }
 
 function actionFor(entry: AttentionEntry, superseded: boolean, unconfirmed: boolean): AttentionAction {
@@ -236,6 +250,9 @@ function actionFor(entry: AttentionEntry, superseded: boolean, unconfirmed: bool
       return { kind: 'compare-pinned', label: 'See what changed' };
     case 'proposal-awaiting-human-decision':
       return { kind: 'compare-proposal', label: 'Review proposal', proposalId: str(entry.proposalId) };
+    default:
+      // An unknown kind still gets an honest action: open the card it is about.
+      return { kind: 'focus', label: 'Open card' };
   }
 }
 

@@ -57,6 +57,48 @@ export function cardSlice(state: RoomState, cardId: string): Readonly<Record<str
   return slice;
 }
 
+/**
+ * Whether a window message came from the prototype frame this app hosts.
+ *
+ * The frame is `srcdoc` with `allow-scripts` but deliberately without
+ * `allow-same-origin`, so it runs in an opaque origin and every message it sends
+ * arrives with `event.origin === 'null'`. Comparing that to the app origin drops
+ * every read and write, which is exactly how a control inside a prototype stopped
+ * moving room state while the bridge's own tests still passed.
+ *
+ * For an opaque frame the origin cannot be the pin, so window identity is: the
+ * message must come from this frame's own `contentWindow`, which only the page that
+ * created the frame holds. A concrete origin is still accepted, because a
+ * same-origin frame reports one; a foreign concrete origin is refused even from the
+ * right window, since that combination cannot be produced by our own document.
+ */
+export function isPrototypeFrameMessage(
+  event: { readonly source: unknown; readonly origin: string },
+  frameWindow: Window | null,
+  appOrigin: string,
+): boolean {
+  if (frameWindow === null) return false;
+  if (event.source !== frameWindow) return false;
+  return event.origin === appOrigin || event.origin === 'null';
+}
+
+/**
+ * Posts one host message into a prototype frame.
+ *
+ * `targetOrigin` cannot be the app origin here: the browser matches it against the
+ * *recipient's* origin, and an opaque-origin frame never matches a concrete value —
+ * the post is refused, the message dropped, and a console warning logged on every
+ * render. The recipient is pinned by window identity instead: this exact
+ * `contentWindow`, whose content is the untrusted mockup that is already the
+ * intended audience for these values. The frame's own listener independently checks
+ * that the sender is the app.
+ */
+export function postToPrototypeFrame(frameWindow: Window | null, message: HostMessage): boolean {
+  if (frameWindow === null) return false;
+  frameWindow.postMessage(message, '*');
+  return true;
+}
+
 /** Messages a prototype sends to the app. */
 export type PrototypeRequest =
   | { readonly type: 'kiln.state.get'; readonly requestId: string; readonly key: string }

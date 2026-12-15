@@ -1,0 +1,20 @@
+# The image builds from a clean checkout: installed trees, build output, local state and
+# the browser suite are all reproduced inside the image (or not needed by it).
+node_modules
+**/node_modules
+**/dist
+**/build
+.git
+.gitignore
+.pi
+.pi-bgrun
+.factory
+.env
+.env.*
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/*.log
+playwright-report
+test-results
+tests/e2e

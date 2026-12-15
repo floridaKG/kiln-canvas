@@ -86,6 +86,16 @@ one port:
 PORT=8080 KILN_DB=/data/kiln.sqlite ./scripts/serve-production.sh
 ```
 
+Or build the same thing as an image, which is what a judge-facing host runs:
+
+```bash
+docker build -t kiln-canvas .
+docker run --rm -p 8080:8787 -v kiln-data:/data kiln-canvas
+```
+
+The image installs from the lockfile, builds the workspace, and runs the authority with the built
+canvas; the SQLite file lives on the `/data` volume so a restart keeps the room.
+
 What the host must provide:
 
 | Need | Why |

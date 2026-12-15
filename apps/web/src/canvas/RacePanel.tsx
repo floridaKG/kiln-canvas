@@ -1,0 +1,188 @@
+import { useState } from 'react';
+import type { Card, Revision } from '@kiln/protocol';
+import {
+  bestTrial,
+  formatScore,
+  scoreDelta,
+  scoreSeries,
+  sparklinePath,
+  sparklinePoints,
+  trialsByBranch,
+  type RaceTrial,
+} from './race';
+import { cn } from '../lib/cn';
+
+const SPARK_WIDTH = 120;
+const SPARK_HEIGHT = 26;
+
+function Sparkline({ series, label }: { series: readonly number[]; label: string }) {
+  if (series.length === 0) {
+    return (
+      <span className="font-mono text-[9.5px] uppercase tracking-[0.1em] text-ink-faint">no trial yet</span>
+    );
+  }
+  const points = sparklinePoints(series, SPARK_WIDTH, SPARK_HEIGHT);
+  const last = points[points.length - 1];
+  return (
+    <svg
+      width={SPARK_WIDTH}
+      height={SPARK_HEIGHT}
+      viewBox={`0 0 ${SPARK_WIDTH} ${SPARK_HEIGHT}`}
+      role="img"
+      aria-label={`${label}: ${series.map(formatScore).join(', ')}`}
+      className="overflow-visible"
+    >
+      {/* 100% and 0% guides, so a flat run is readable as flat. */}
+      <line x1={0} y1={2} x2={SPARK_WIDTH} y2={2} stroke="var(--color-rule)" strokeDasharray="2 3" />
+      <line x1={0} y1={SPARK_HEIGHT - 2} x2={SPARK_WIDTH} y2={SPARK_HEIGHT - 2} stroke="var(--color-rule)" strokeDasharray="2 3" />
+      <path d={sparklinePath(points)} fill="none" stroke="var(--color-accent)" strokeWidth={1.6} strokeLinecap="round" />
+      {last === undefined ? null : <circle cx={last.x} cy={last.y} r={2.2} fill="var(--color-accent)" />}
+    </svg>
+  );
+}
+
+export interface RacePanelProps {
+  /** The prototype card being raced. */
+  card: Card;
+  /** Trials the server recorded for this card's loop. */
+  trials: readonly RaceTrial[];
+  /** Branch names, so rows read as variants rather than ids. */
+  branchLabels: ReadonlyMap<string, string>;
+  busy: boolean;
+  error: string | null;
+  onFork(): void;
+  onSynthesize(winner: RaceTrial): void;
+  onAccept(): void;
+  /** Set once a merge row exists and the human can accept it. */
+  pendingMerge: { id: string; winnerLabel: string } | null;
+  targetRevision: Revision | null;
+}
+
+export function RacePanel({
+  card,
+  trials,
+  branchLabels,
+  busy,
+  error,
+  onFork,
+  onSynthesize,
+  onAccept,
+  pendingMerge,
+  targetRevision,
+}: RacePanelProps) {
+  const [open, setOpen] = useState(false);
+  const series = scoreSeries(trials);
+  const winner = bestTrial(trials);
+  const grouped = trialsByBranch(trials);
+  const delta = scoreDelta(series);
+
+  return (
+    <section className="border-t border-rule bg-[#fbf8f1]">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left"
+        aria-expanded={open}
+      >
+        <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-ink-faint">Variants</span>
+        <Sparkline series={series} label="Trial score" />
+        <span className="font-mono text-[10px] tabular-nums text-ink-soft">
+          {series.length === 0 ? '—' : `${series.length} trials`}
+        </span>
+        {series.length >= 2 ? (
+          <span className={cn('font-mono text-[10px] tabular-nums', delta > 0 ? 'text-ok' : delta < 0 ? 'text-danger' : 'text-ink-faint')}>
+            {delta > 0 ? '+' : ''}
+            {Math.round(delta * 100)}pt
+          </span>
+        ) : null}
+        <span className="ml-auto font-mono text-[9.5px] text-ink-faint">{open ? 'hide' : 'open'}</span>
+      </button>
+
+      {open ? (
+        <div className="px-3 pb-2.5">
+          {trials.length === 0 ? (
+            <p className="mb-2 text-[11px] leading-relaxed text-ink-soft">
+              No trial has been measured for this card. Forking creates a sibling prototype and races
+              parameter sets through the room's own check suite.
+            </p>
+          ) : (
+            <ul className="mb-2 space-y-1">
+              {[...grouped.entries()].map(([branchId, entries]) => {
+                const best = bestTrial(entries);
+                const branchSeries = scoreSeries(entries);
+                return (
+                  <li key={branchId} className="flex items-center gap-2 rounded-md border border-rule-soft bg-white px-2 py-1">
+                    <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-soft">
+                      {branchLabels.get(branchId) ?? branchId}
+                    </span>
+                    <Sparkline series={branchSeries} label={`${branchLabels.get(branchId) ?? branchId} score`} />
+                    <span className="font-mono text-[10px] tabular-nums text-ink">
+                      {best === null ? '—' : formatScore(best.trial.score)}
+                    </span>
+                    <span
+                      className={cn(
+                        'rounded px-1 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.1em]',
+                        best?.trial.outcome.outcome === 'keep'
+                          ? 'bg-ok-soft text-ok'
+                          : 'bg-warn-soft text-warn',
+                      )}
+                    >
+                      {best === null ? 'n/a' : best.trial.outcome.outcome === 'keep' ? 'keep' : 'discard'}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {winner !== null && winner.trial.outcome.outcome === 'keep' ? (
+            <p className="mb-2 text-[10.5px] leading-relaxed text-ink-faint">
+              Best measured: <span className="font-semibold text-ink-soft">{winner.variant.label}</span> at{' '}
+              {formatScore(winner.trial.score)} — the server kept revision{' '}
+              <span className="font-mono">{winner.trial.outcome.producedRevisionId}</span>.
+            </p>
+          ) : null}
+
+          {error !== null ? (
+            <p className="mb-2 rounded-md bg-danger-soft px-2 py-1 text-[10.5px] leading-relaxed text-danger">{error}</p>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onFork}
+              disabled={busy}
+              className="rounded-md border border-ink bg-ink px-2.5 py-1 text-[10.5px] font-semibold text-paper disabled:opacity-40"
+            >
+              {busy ? 'Racing…' : trials.length === 0 ? 'Fork & race variants' : 'Race again'}
+            </button>
+            {winner !== null && winner.trial.outcome.outcome === 'keep' ? (
+              <button
+                type="button"
+                onClick={() => onSynthesize(winner)}
+                disabled={busy || targetRevision === null}
+                className="rounded-md border border-accent bg-accent-soft px-2.5 py-1 text-[10.5px] font-semibold text-accent disabled:opacity-40"
+              >
+                Synthesize cherry-pick
+              </button>
+            ) : null}
+            {pendingMerge === null ? null : (
+              <button
+                type="button"
+                onClick={onAccept}
+                disabled={busy}
+                className="rounded-md border border-ok bg-ok-soft px-2.5 py-1 text-[10.5px] font-semibold text-ok disabled:opacity-40"
+                title="Only a human can accept a cherry-pick"
+              >
+                Accept “{pendingMerge.winnerLabel}” into this card
+              </button>
+            )}
+          </div>
+          <p className="mt-1.5 font-mono text-[9px] uppercase tracking-[0.1em] text-ink-faint">
+            {card.type} · {trials.length} measured trial{trials.length === 1 ? '' : 's'} · scores from real check runs
+          </p>
+        </div>
+      ) : null}
+    </section>
+  );
+}

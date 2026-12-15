@@ -127,30 +127,52 @@ Overseer probe (not a lane test) against a real `apps/server` boot on `:8793`, f
 Race Directions is absent. `acceptMerge` also lands a client-supplied `input.candidate`, so
 Synthesize composes nothing server-side. Both assigned to the room lane as L08a.
 
-## L08a — room: variant generator seam, race fan-out, server-side synthesize
+## L07 gate run — RED, not merged (Overseer, `main` `2d788fb`)
 
-- Commit `2384261` on `lane/room`, merged into `84a0f44` with `origin/main` `b6b473e`.
-- Gate on the merged tree: `pnpm typecheck` 4 packages Done; `pnpm test` 272 tests
-  (protocol 90/18, web 28/5, mcp-server 63/7, server 91/11). New: `race.test.ts` 11,
-  `synthesize.test.ts` 7, `variants.test.ts` 6 = 24.
-- Seam: `apps/server/src/generation/{seam,nexus,deterministic,select,render,failure}.ts`.
-  Nexus implementation calls Fireworks `auto` with `FIREWORKS_API_KEY` (presence check only, base
-  URL/model by env); deterministic placeholder sweep is the default and the only thing tests build.
-  Sentinel-key test proves the key appears in no error body, thrown message or log line.
-- `POST /loops/:loopId/race`: N candidates -> evaluator -> one `Variant`+`CheckRun`+`Trial` each with
-  real scores and deltas, keeps exactly the best passing one (tie-break earliest), advances the race
-  branch, honours the loop budget. Proven: 3 distinct scores, `scores[0] === 1`, kept length 1,
-  states `['kept','discarded','discarded']`, branch head == kept revision.
-- `POST /merges/:mergeId/synthesize`: composes one candidate from both branches' revisions through the
-  same seam, runs the Check Bar on it, stores it as the merge candidate. Proven: fused html present in
-  the candidate while absent from the card's own source, a failing synthesis recorded as a conflict and
-  never named as a candidate, per-merge isolation, an agent may synthesize but only a human may accept.
-- `acceptMerge` no longer accepts content: `AcceptMergeBody = z.strictObject({})`, promotion uses the
-  stored candidate and 409s when there is none.
+Ran `tests/e2e` myself instead of trusting the lane's "22 passed": **exit 1, 4 failed, 2 skipped,
+18 passed**. Two defects, both in the harness lane:
 
-### Gap found after L08a (open, row L08b)
+1. **Variable contract mismatch (fixed on main `2d788fb`).** The config set `VITE_ROOM_WS_URL`, which
+   nothing reads. The app reads `VITE_ROOM_SERVER_ORIGIN` and the Vite proxy read the same variable
+   with a default of `:8787`, while the gate's authority listens on `:8890`. Direct proof:
+   `curl http://127.0.0.1:5174/rooms/room_kiln01` → **502** with only `VITE_ROOM_WS_URL` set.
+   The proxy target is now `KILN_PROXY_TARGET` (server-side only) so the browser bundle stays
+   same-origin, which it must because the authority sends no CORS headers.
+2. **Spec assumes a room the app does not join.** `w1-two-browser.spec.ts` expects the seeded
+   `room_kiln01`, but `openRoom()` mints a fresh room per browser when there is no stored session and
+   no `?room=&token=` link. The failure log shows both contexts in different rooms
+   (`/rooms/room_57c574e46bd60efd/ws`) with no `obj_kilnbrief1`. The spec must drive the shipped
+   journey: open A, take its room link, open B with that link, then assert sync and recovery.
 
-The protocol was not extended, so the server carries local types for `parentVariantId`, `scoreDelta`,
-`bestScore`, `bestVariantId`, there is no `server.variantCreated` event, and `RoomSnapshot` carries no
-loop/variant/trial state (a reconnecting client cannot rebuild the variant tree). That is a contract
-fork against D1; L08b extends the protocol and rewires the server.
+Note for future runs: `pnpm exec playwright test | tail -60` reports **tail's** exit code, so a red
+gate looks green. Run it without a pipe, or with `set -o pipefail`.
+
+## W1 CLOSED — L07 exit gate green on the real stack (`main` `06692de`)
+
+`cd tests/e2e && pnpm exec playwright test` → **27 passed, exit 0**, no pipe.
+
+- Authority `:8890` (REST + WS + SQLite + mounted `/mcp`), canvas `:5174` through the dev proxy via
+  `KILN_PROXY_TARGET` — the local two-tab hub is never exercised.
+- Two independent browsers on one room link: agent-placed card in both, authority move in both,
+  reload recovers from the server, and the socket the page opened is the room the link names.
+- Outsider: 401/403 on the socket and on `/mcp`; anonymous `/mcp` 401 + `WWW-Authenticate`.
+- Mounted surface: initialize, exactly 8 tools, `read_room`/`read_selection` scoped to the token,
+  `place_card_beside` with a real revision link, no approval tool.
+- W2 review requests: pinned to one revision, reviewer-only verdicts, a newer revision does not
+  satisfy an old review.
+
+Two harness defects were found by running it rather than trusting the lane's report: the dead
+`VITE_ROOM_WS_URL` (fixed by `KILN_PROXY_TARGET`, `2d788fb`) and a spec that assumed the app joins a
+seeded room (the app mints a fresh demo room per browser; the spec now drives the shipped link flow).
+
+## L08 receipts
+
+- **Race, live** on `:8795` (Overseer probe, not the lane's tests): `POST /loops/:id/race` with
+  `count: 3` returned 3 variants with real distinct scores `[1, 0.6667, 0.3333]`, named exactly one
+  `keptVariantId` + `keptRevisionId`, `bestScore: 1`, and `GET /loops/:id` read the tree back with 3
+  nodes. `synthesize` on an unknown merge → 404.
+- **Canvas**: fork/race/synthesize UI with the sparkline drawn on a fixed 0..1 axis from persisted
+  `Trial` rows, so a flat 50% run cannot look like a pass.
+- **Open security gap pinned by a test**: `recordReviewVerdict` has no `requireHuman`, so an agent
+  token can record an `approved` verdict. `w2-review-requests.spec.ts` marks it `test.fail()` so it
+  cannot disappear; the fix is routed to the room lane and the annotation must be removed with it.

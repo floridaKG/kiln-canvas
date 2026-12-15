@@ -16,7 +16,8 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/src/bin/stdio.js",
     "start:http": "node dist/src/bin/http.js",
-    "demo": "pnpm build && node dist/scripts/demo-session.js"
+    "demo": "pnpm build && node dist/scripts/demo-session.js",
+    "prove": "pnpm build && node dist/scripts/agent-journey.js"
   },
   "dependencies": {
     "@kiln/protocol": "workspace:*",

@@ -1,4 +1,5 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
+import { RoomId } from '@kiln/protocol';
 import { openRoom, type BootstrappedRoom } from './room/bootstrap';
 import { CanvasShell } from './canvas/CanvasShell';
 import { presenceLabel } from './canvas/projection';
@@ -7,6 +8,10 @@ import type { RoomActions } from './canvas/context';
 import { LocalHubTransport } from './room/localHubTransport';
 import { RoomStore } from './room/roomStore';
 import { ServerRoomTransport } from './room/serverTransport';
+import { RacePanel } from './canvas/RacePanel';
+import { bestTrial, type RaceTrial } from './canvas/race';
+import { RoomApi } from './room/roomApi';
+import { forkAndRace, synthesize } from './room/fork';
 import { ConnectAgentModal } from './ui/ConnectAgentModal';
 import { useMountEffect } from './lib/useMountEffect';
 import { cn } from './lib/cn';
@@ -15,6 +20,8 @@ import { cn } from './lib/cn';
 const ROOM_SERVER_ORIGIN: string = import.meta.env.VITE_ROOM_SERVER_ORIGIN ?? '';
 /** `local` keeps the canvas usable with no server; `server` (default) uses the authority. */
 const ROOM_MODE: 'server' | 'local' = import.meta.env.VITE_ROOM_MODE === 'local' ? 'local' : 'server';
+/** The local hub is a single fixed room; the server mints its own ids. */
+const LOCAL_ROOM_ID = RoomId.parse('room_kiln01');
 const MCP_URL = `${ROOM_SERVER_ORIGIN === '' ? window.location.origin : ROOM_SERVER_ORIGIN}/mcp`;
 
 interface BootState {
@@ -40,7 +47,7 @@ function useRoomBoot(): BootState {
       try {
         if (ROOM_MODE === 'local') {
           const local = new LocalHubTransport();
-          const localStore = new RoomStore(local, { roomId: 'room_kiln01' as never });
+          const localStore = new RoomStore(local, { roomId: LOCAL_ROOM_ID });
           localStore.connect();
           opened = localStore;
           if (!cancelled) setState({ phase: 'ready', room: null, store: localStore, error: null });
@@ -112,6 +119,14 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [agentOpen, setAgentOpen] = useState(false);
   const [invited, setInvited] = useState(false);
+  const [race, setRace] = useState<{
+    trials: RaceTrial[];
+    labels: Map<string, string>;
+    forkCardId: string | null;
+    error: string | null;
+    busy: boolean;
+  }>({ trials: [], labels: new Map(), forkCardId: null, error: null, busy: false });
+  const [pendingMerge, setPendingMerge] = useState<{ id: string; winnerLabel: string } | null>(null);
 
   const actions = useMemo<RoomActions>(
     () => ({
@@ -125,6 +140,100 @@ export default function App() {
   const data = snapshot.data;
   const selectedCard = data.cards.find((card) => card.id === selectedId) ?? null;
   const live = snapshot.status === 'open';
+
+  const api = useMemo(
+    () =>
+      boot.room === null ? null : new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, boot.room.ownerToken),
+    [boot.room],
+  );
+
+  const headOf = (objectId: string) => {
+    const revisions = data.revisions.filter((revision) => revision.objectId === objectId);
+    return revisions.reduce<(typeof revisions)[number] | null>(
+      (head, revision) => (head === null || revision.seq > head.seq ? revision : head),
+      null,
+    );
+  };
+
+  const runFork = async (card: (typeof data.cards)[number]) => {
+    if (api === null) return;
+    setRace((state) => ({ ...state, busy: true, error: null }));
+    try {
+      const result = await forkAndRace({ api, card });
+      setRace((state) => ({
+        trials: [...state.trials, ...result.trials],
+        labels: new Map([
+          ...state.labels,
+          ...result.branches.map((branch) => [branch.branchId, branch.label] as const),
+        ]),
+        forkCardId: result.forkCardId,
+        error: null,
+        busy: false,
+      }));
+    } catch (error) {
+      setRace((state) => ({
+        ...state,
+        busy: false,
+        error: error instanceof Error ? error.message : 'fork failed',
+      }));
+    }
+  };
+
+  const runSynthesize = async (card: (typeof data.cards)[number], winner: RaceTrial) => {
+    if (api === null) return;
+    const targetRevision = headOf(card.id);
+    if (targetRevision === null) {
+      setRace((state) => ({ ...state, error: 'this card has no revision to merge into yet' }));
+      return;
+    }
+    const forkCard = data.cards.find((candidate) => candidate.id === race.forkCardId);
+    if (forkCard === undefined) {
+      setRace((state) => ({ ...state, error: 'the forked card is not in the snapshot yet' }));
+      return;
+    }
+    setRace((state) => ({ ...state, busy: true, error: null }));
+    try {
+      const { mergeId } = await synthesize({
+        api,
+        forkCard,
+        winner,
+        targetCard: card,
+        targetRevision,
+        parts: [{ selector: 'body', granularity: 'section', label: 'whole prototype' }],
+      });
+      setPendingMerge({ id: mergeId, winnerLabel: winner.variant.label });
+      setRace((state) => ({ ...state, busy: false }));
+    } catch (error) {
+      setRace((state) => ({
+        ...state,
+        busy: false,
+        error: error instanceof Error ? error.message : 'merge failed',
+      }));
+    }
+  };
+
+  const runAccept = async (winner: RaceTrial) => {
+    if (api === null || pendingMerge === null) return;
+    const produced = winner.trial.outcome;
+    if (produced.outcome !== 'keep') return;
+    const revision = data.revisions.find((entry) => entry.revisionId === produced.producedRevisionId);
+    if (revision === undefined) {
+      setRace((state) => ({ ...state, error: 'the winning revision is not in the snapshot yet' }));
+      return;
+    }
+    setRace((state) => ({ ...state, busy: true, error: null }));
+    try {
+      await api.acceptMerge(pendingMerge.id, revision.payload);
+      setPendingMerge(null);
+      setRace((state) => ({ ...state, busy: false }));
+    } catch (error) {
+      setRace((state) => ({
+        ...state,
+        busy: false,
+        error: error instanceof Error ? error.message : 'accept failed',
+      }));
+    }
+  };
 
   const agentToken =
     boot.room === null
@@ -226,6 +335,25 @@ export default function App() {
                     ? `${selectedCard.goals.length} goals · ${selectedCard.openQuestions.length} open questions`
                     : `${selectedCard.rows.length} tasks · ${selectedCard.rows.filter((row) => row.status === 'done').length} done`}
               </p>
+              {selectedCard.type === 'prototype' ? (
+                <div className="pointer-events-auto -mx-3.5 -mb-3.5 mt-2 overflow-hidden rounded-b-xl">
+                  <RacePanel
+                    card={selectedCard}
+                    trials={race.trials}
+                    branchLabels={race.labels}
+                    busy={race.busy}
+                    error={race.error}
+                    onFork={() => void runFork(selectedCard)}
+                    onSynthesize={(winner) => void runSynthesize(selectedCard, winner)}
+                    onAccept={() => {
+                      const winner = bestTrial(race.trials);
+                      if (winner !== null) void runAccept(winner);
+                    }}
+                    pendingMerge={pendingMerge}
+                    targetRevision={headOf(selectedCard.id)}
+                  />
+                </div>
+              ) : null}
             </div>
           )}
           {boot.error !== null ? (

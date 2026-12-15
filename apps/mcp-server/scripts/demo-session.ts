@@ -8,7 +8,6 @@
  */
 
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { mintDevToken } from "../src/auth/dev-token.js";
@@ -23,7 +22,8 @@ import {
   startFixtureRoomServer,
 } from "../src/testing/fixture-room-server.js";
 
-const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+/** The built stdio bin, resolved next to this file (dist/scripts → dist/src/bin). */
+const STDIO_BIN = fileURLToPath(new URL("../src/bin/stdio.js", import.meta.url));
 const SECRET = "kiln-demo-secret-not-for-production";
 
 let failures = 0;
@@ -73,8 +73,8 @@ async function main(): Promise<void> {
 
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ["--import", "tsx", "src/index.ts"],
-    cwd: PACKAGE_ROOT,
+    args: [STDIO_BIN],
+    cwd: process.cwd(),
     env: {
       ...(process.env as Record<string, string>),
       KILN_SERVER_URL: roomServer.url,

@@ -6,8 +6,8 @@
  * adds the mcp-server's own policy (which capability action each tool needs) and
  * re-exports what the rest of the package imports.
  *
- * `@kiln/protocol` exports TypeScript source, so runtime entry points are
- * launched through `tsx` (see package.json scripts).
+ * `@kiln/protocol` ships built JS + type declarations, so this package runs
+ * under plain `node` with no loader flags.
  */
 
 import type { CapabilityAction, McpToolName } from "@kiln/protocol";

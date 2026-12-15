@@ -9,7 +9,9 @@ import type { APIRequestContext } from "@playwright/test";
  */
 
 export const ROOM_URL = (process.env["KILN_ROOM_URL"] ?? "http://127.0.0.1:8890").replace(/\/+$/, "");
-export const MCP_URL = process.env["KILN_MCP_HTTP_URL"] ?? "http://127.0.0.1:8891/mcp";
+// Since L04b the authority mounts the MCP handler itself at /mcp, so the gate
+// proves that seam rather than a separately hosted adapter.
+export const MCP_URL = process.env["KILN_MCP_HTTP_URL"] ?? `${ROOM_URL}/mcp`;
 
 export const AGENT_SCOPES = ["room:read", "object:read", "object:write", "revision:propose", "review:request"];
 

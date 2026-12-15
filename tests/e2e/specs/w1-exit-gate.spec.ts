@@ -52,8 +52,11 @@ test.describe("W1 exit gate — outsiders", () => {
       headers: { authorization: `Bearer ${state.otherRoom.agentToken}` },
     });
     expect(response.status()).toBe(403);
-    const body = (await response.json()) as { message?: string };
-    expect(JSON.stringify(body)).toContain(state.otherRoom.roomId);
+    const body = (await response.json()) as { code?: string; message?: string };
+    expect(body.code).toBe("forbidden");
+    // The authority names the reason (a room mismatch) without echoing the other
+    // room's data, which is the behaviour we want to keep.
+    expect(body.message ?? "").toMatch(/room-mismatch|denied/i);
   });
 
   test("a token for another room cannot read this room through MCP", async ({ request }) => {

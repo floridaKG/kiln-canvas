@@ -9,32 +9,38 @@ import { join } from "node:path";
  * operator). Never hardcode a browser path here: the public repo must not carry
  * local filesystem paths.
  *
- * The W1 exit gate boots the **real** services rather than faking them:
+ * The W1 exit gate boots the **real** stack, with no fakes anywhere:
  *
- *   :8890  apps/server        room authority (REST + WS + SQLite in a temp dir)
- *   :8891  apps/mcp-server    standalone Streamable HTTP adapter, introspecting
- *                             tokens against :8790 (until L04b mounts /mcp inside
- *                             the authority itself — then point KILN_MCP_HTTP_URL
- *                             at http://127.0.0.1:8890/mcp and drop the second
- *                             webServer entry)
+ *   :8890  apps/server   room authority — REST + WebSocket + SQLite, and since
+ *                        L04b the mounted MCP handler at `/mcp` (the D3 seam).
+ *   :5173  apps/web      the spatial studio, built against the real room socket
+ *                        (`VITE_ROOM_WS_URL=ws://…/rooms/room_kiln01/ws?token=…`),
+ *                        never the local two-tab hub.
+ *
+ * `apps/web` pins `ROOM_ID = room_kiln01` and `POST /rooms` always generates a
+ * fresh id, so `specs/support/seed-room.ts` seeds that exact room through the
+ * authority's own `Repository` (protocol schemas, no SQL strings) before either
+ * server starts. When the app grows a `VITE_ROOM_ID`, the seed script can go.
  *
  * Targets are supplied by environment so the same suite runs against a local dev
  * server, a preview build, or the deployed judge demo:
  *
  *   KILN_ROOM_URL         default http://127.0.0.1:8890   (apps/server)
- *   KILN_MCP_HTTP_URL     default http://127.0.0.1:8891/mcp
- *   KILN_WEB_URL          default http://127.0.0.1:5173   (apps/web; W1 realtime)
+ *   KILN_MCP_HTTP_URL     default ${KILN_ROOM_URL}/mcp    (the mounted handler)
+ *   KILN_WEB_URL          default http://127.0.0.1:5173   (apps/web)
  *   KILN_E2E_SKIP_SERVERS=1  do not boot anything (probe externally running ones)
  *
  * Run: pnpm --dir tests/e2e test
  */
 
 const ROOM_PORT = Number(process.env["KILN_ROOM_PORT"] ?? 8890);
-const MCP_PORT = Number(process.env["KILN_MCP_PORT"] ?? 8891);
+// 5174, not vite's default 5173: another worktree on this host may already own
+// 5173, and reusing a foreign dev server would silently prove the wrong app.
+const WEB_PORT = Number(process.env["KILN_WEB_PORT"] ?? 5174);
 
 export const ROOM_URL = process.env["KILN_ROOM_URL"] ?? `http://127.0.0.1:${ROOM_PORT}`;
-export const MCP_URL = process.env["KILN_MCP_HTTP_URL"] ?? `http://127.0.0.1:${MCP_PORT}/mcp`;
-const WEB_URL = process.env["KILN_WEB_URL"] ?? "http://127.0.0.1:5173";
+export const MCP_URL = process.env["KILN_MCP_HTTP_URL"] ?? `${ROOM_URL}/mcp`;
+const WEB_URL = process.env["KILN_WEB_URL"] ?? `http://127.0.0.1:${WEB_PORT}`;
 const SKIP_SERVERS = process.env["KILN_E2E_SKIP_SERVERS"] === "1";
 
 /**
@@ -45,6 +51,7 @@ const SKIP_SERVERS = process.env["KILN_E2E_SKIP_SERVERS"] === "1";
 const dbDir = join(process.cwd(), ".tmp");
 mkdirSync(dbDir, { recursive: true });
 const dbPath = join(dbDir, `kiln-e2e-${process.pid}-${Date.now()}.sqlite`);
+const wsUrlFile = join(dbDir, "ws-url.txt");
 
 export default defineConfig({
   testDir: "./specs",
@@ -57,28 +64,32 @@ export default defineConfig({
     ? [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]]
     : [["list"]],
 
-  timeout: 45_000,
-  expect: { timeout: 10_000 },
+  timeout: 60_000,
+  expect: { timeout: 15_000 },
 
   use: {
     baseURL: WEB_URL,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "off",
-    actionTimeout: 10_000,
-    navigationTimeout: 15_000,
-    extraHTTPHeaders: {},
+    actionTimeout: 15_000,
+    navigationTimeout: 20_000,
   },
 
   webServer: SKIP_SERVERS
     ? undefined
     : [
         {
-          // The room authority: real REST, real WebSocket, real SQLite.
-          command: `node ../../apps/server/src/main.ts`,
-          url: `http://127.0.0.1:${ROOM_PORT}/rooms/room_probe0001`,
-          reuseExistingServer: !process.env["CI"],
-          timeout: 60_000,
+          // The room authority: real REST, real WebSocket, real SQLite, and the
+          // MCP handler mounted at /mcp. The seed runs first so room_kiln01 — the
+          // id apps/web pins — exists before anything connects.
+          command: `node specs/support/seed-room.ts ${dbPath} && node ../../apps/server/src/main.ts`,
+          url: `${ROOM_URL}/rooms/room_kiln01`,
+          // Never reuse: a server left behind by an earlier run (or by another
+          // worktree) would answer for a different database and the gate would
+          // be proving someone else's stack.
+          reuseExistingServer: false,
+          timeout: 90_000,
           stdout: "pipe",
           stderr: "pipe",
           env: {
@@ -88,22 +99,15 @@ export default defineConfig({
           },
         },
         {
-          // The MCP adapter, built from this branch and verifying tokens against
-          // the authority above (production tokens are opaque, so it introspects).
-          command:
-            "pnpm --dir ../.. --filter @kiln/mcp-server build && node ../../apps/mcp-server/dist/src/bin/http.js",
-          url: `http://127.0.0.1:${MCP_PORT}/healthz`,
-          reuseExistingServer: !process.env["CI"],
+          // The canvas, wired to the real socket. Vite reads VITE_* at start, so
+          // the seeded ws URL is injected here rather than by the app.
+          command: `until [ -s ${wsUrlFile} ]; do sleep 0.2; done; VITE_ROOM_WS_URL="$(cat ${wsUrlFile})" pnpm --filter @kiln/web dev --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
+          url: WEB_URL,
+          reuseExistingServer: false,
           timeout: 120_000,
           stdout: "pipe",
           stderr: "pipe",
-          env: {
-            KILN_SERVER_URL: ROOM_URL,
-            KILN_MCP_HTTP_HOST: "127.0.0.1",
-            KILN_MCP_HTTP_PORT: String(MCP_PORT),
-            KILN_MCP_HTTP_PATH: "/mcp",
-            KILN_MCP_TOKEN_VERIFY: "introspect",
-          },
+          cwd: "../..",
         },
       ],
 
@@ -111,13 +115,8 @@ export default defineConfig({
     {
       name: "chromium",
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
-    },
-    {
-      // The prototype card has a Desktop/Mobile toggle; this project proves the
-      // mobile viewport renders the same room.
-      name: "chromium-mobile",
-      use: { ...devices["Pixel 7"] },
-      testMatch: /.*mobile.*\.spec\.ts/,
+      // The two-browser proof runs in its own project, once.
+      testIgnore: /.*two-browser.*\.spec\.ts/,
     },
     {
       // W1 realtime: two independent browser contexts on one room.

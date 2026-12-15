@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "dev": "node --watch src/main.ts",
-    "start": "node src/main.ts"
+    "start": "node src/main.ts",
+    "seed:demo": "node --experimental-strip-types scripts/seed-demo-room.ts"
   },
   "dependencies": {
     "@kiln/mcp-server": "workspace:*",

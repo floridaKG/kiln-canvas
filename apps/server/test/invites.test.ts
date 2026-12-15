@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ErrorEnvelope, type Revision, type RoomSnapshot } from '@kiln/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { InviteListResponse, InviteResponse, JoinedInviteResponse } from '../src/schemas.ts';
+import { judgeLinkDefaults } from '../src/demo/judge-link.ts';
 import {
   api,
   bootstrapRoom,
@@ -393,7 +394,13 @@ describe('invite links', () => {
   });
 
   it("refuses a joined member approving the owner's card", async () => {
-    const code = await invite('member');
+    // The demo judge link's own defaults: it confers member (a judge must be able to pin
+    // and propose), and this test is what makes that safe — the role buys no promotion.
+    const defaults = judgeLinkDefaults({});
+    expect(defaults.role).toBe('member');
+    const code = await invite(defaults.role, fixture.ownerToken, defaults.maxUses);
+    expect(code.role).toBe('member');
+    expect(code.maxUses).toBe(defaults.maxUses);
     const joined = expectStatus<JoinedInviteResponse>(await join<JoinedInviteResponse>(code.code, 'Ana Ruiz'), 201);
     expect(joined.scopedToken.scopes).toContain('revision:approve');
 

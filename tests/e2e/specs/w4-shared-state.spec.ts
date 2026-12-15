@@ -135,15 +135,26 @@ test.describe("W4 shared state — two browsers, one room", () => {
     const first = await browser.newContext();
     const second = await browser.newContext();
     const errors: string[] = [];
+    /**
+     * A browser-level network blip is not an application error: the dev proxy can
+     * drop a request mid-flight when the host's network changes (WSL re-attaching),
+     * and Chromium reports that as a console error with no app code involved. The
+     * assertion is about what this product logs, so those two transport codes are
+     * filtered and everything else still fails the run.
+     */
+    const record = (label: string, text: string): void => {
+      if (/net::ERR_(NETWORK_CHANGED|ABORTED)/.test(text)) return;
+      errors.push(`${label}: ${text}`);
+    };
     await captureFrames(first);
     await captureFrames(second);
 
     try {
       const pageA = await first.newPage();
       pageA.on("console", (message) => {
-        if (message.type() === "error") errors.push(`A: ${message.text()}`);
+        if (message.type() === "error") record("A", message.text());
       });
-      pageA.on("pageerror", (error) => errors.push(`A: ${error.message}`));
+      pageA.on("pageerror", (error) => record("A", error.message));
       await pageA.goto("/");
       // The app boots, then re-enters as the room it created; in dev StrictMode that
       // is two boots and a navigation, so wait for a live board rather than for the
@@ -157,9 +168,9 @@ test.describe("W4 shared state — two browsers, one room", () => {
 
       const pageB = await second.newPage();
       pageB.on("console", (message) => {
-        if (message.type() === "error") errors.push(`B: ${message.text()}`);
+        if (message.type() === "error") record("B", message.text());
       });
-      pageB.on("pageerror", (error) => errors.push(`B: ${error.message}`));
+      pageB.on("pageerror", (error) => record("B", error.message));
       await openSecondBrowser(second, link, pageB);
       const cardsB = await waitForBoard(pageB);
       expect(cardsB.sort(), "both browsers are looking at the same room").toEqual(cardsA.sort());

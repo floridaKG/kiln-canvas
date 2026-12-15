@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createServer } from "node:net";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type APIRequestContext } from "@playwright/test";
@@ -18,7 +19,29 @@ import { AGENT_SCOPES, ROOM_URL, createRoom, issueAgentToken, mcpHeaders, mcpRpc
  */
 
 const REPO_ROOT = join(process.cwd(), "..", "..");
-const STANDALONE_PORT = Number(process.env["KILN_STANDALONE_PORT"] ?? "8788");
+/**
+ * A fixed port here is a shared-state hazard: a bin left behind by a failed run keeps
+ * 8788 and the next run dies on EADDRINUSE before it can assert anything. The port is
+ * taken from the environment when set, otherwise from the first free one, and the bin's
+ * own announcement is what the spec waits for.
+ */
+function freePort(start: number): number {
+  for (let candidate = start; candidate < start + 20; candidate += 1) {
+    const probe = createServer();
+    try {
+      probe.listen(candidate, "127.0.0.1");
+      probe.close();
+      return candidate;
+    } catch {
+      // Occupied: try the next one.
+    } finally {
+      probe.close();
+    }
+  }
+  throw new Error(`no free port in ${String(start)}..${String(start + 20)} for the standalone bin`);
+}
+
+const STANDALONE_PORT = Number(process.env["KILN_STANDALONE_PORT"] ?? String(freePort(8788)));
 const STANDALONE_URL = `http://127.0.0.1:${STANDALONE_PORT}/mcp`;
 const BIN = join(REPO_ROOT, "apps", "mcp-server", "dist", "src", "bin", "http.js");
 

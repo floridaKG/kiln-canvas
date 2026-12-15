@@ -1,5 +1,6 @@
 import {
   AgentSessionId,
+  ItemId,
   RevisionId,
   LoopId,
   MCP_TOOL_NAMES,
@@ -47,7 +48,11 @@ import {
   RestoreRevisionBody,
   ReverseRippleBody,
   CompilePrototypeBody,
+  ClaimTaskBody,
   CreateShareBody,
+  type TaskRowOutcome,
+  SetRowSelfServeBody,
+  UpdateTaskStatusBody,
   ImportSourceBody,
   SetProviderBody,
   StatePatchBody,
@@ -105,6 +110,15 @@ export type RouteDeps = {
   readonly tools: RoomToolClient;
   readonly repository: Repository;
 };
+
+/**
+ * A row operation answers 201 when it landed a revision and 202 when it is waiting for
+ * the owner's decision. The caller did something in both cases, so the body says which
+ * rather than the status code making a client guess.
+ */
+function taskOutcome(outcome: TaskRowOutcome): HandlerResult {
+  return { status: outcome.status === 'applied' ? 201 : 202, body: outcome };
+}
 
 function ok(body: unknown): HandlerResult {
   return { status: 200, body };
@@ -326,6 +340,69 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
             session,
             RoomId.parse(param(params, 'roomId')),
             ImportSourceBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // A row of a tasks card, worked without touching the rest of the card: a claim
+      // is row-scoped, so two agents on two rows do not collide on one base revision.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'tasks', ':rowId', 'claim'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        taskOutcome(
+          authority.claimTask(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            ItemId.parse(param(params, 'rowId')),
+            ClaimTaskBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'tasks', ':rowId', 'status'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        taskOutcome(
+          authority.updateTaskStatus(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            ItemId.parse(param(params, 'rowId')),
+            UpdateTaskStatusBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // The card owner loosens one row: claim and status on it need no approval.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'tasks', ':rowId', 'self-serve'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        taskOutcome(
+          authority.setRowSelfServe(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            ItemId.parse(param(params, 'rowId')),
+            SetRowSelfServeBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // The owner's decision on a row-scoped proposal. Approving is human-only, so an
+      // agent is refused here even holding every scope.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'proposals', ':proposalId', 'land'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        taskOutcome(
+          authority.landRowProposal(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ProposalId.parse(param(params, 'proposalId')),
           ),
         ),
     },

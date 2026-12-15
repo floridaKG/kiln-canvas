@@ -382,4 +382,7 @@ export const COLUMN_MIGRATIONS: readonly {
   // The one card a share token is bound to. Null on every session token, which is
   // what every row written before this column means.
   { table: 'tokens', column: 'share_object_id', definition: 'TEXT' },
+  // A task proposal's row scope: which row, which fields. Null on a whole-card
+  // proposal, which is what every row written before this column means.
+  { table: 'proposals', column: 'row_scope_json', definition: 'TEXT' },
 ];

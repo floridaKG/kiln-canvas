@@ -196,6 +196,9 @@ export function proposalFrom(row: Row): Proposal {
     author: json(row, 'author_json'),
     origin: ProposalOrigin.parse(json(row, 'origin_json')),
     status: ProposalStatus.parse(text(row, 'status')),
+    ...(optionalJson(row, 'row_scope_json') === null
+      ? {}
+      : { rowScope: optionalJson(row, 'row_scope_json') }),
     createdAt: text(row, 'created_at'),
     updatedAt: text(row, 'updated_at'),
   });

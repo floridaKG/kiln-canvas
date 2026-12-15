@@ -4,6 +4,8 @@ import {
   BriefContent,
   PrototypeContent,
   RevisionSource,
+  TaskStatus,
+  applyRowChange,
   AttentionEntry,
   CheckResult,
   CheckRun,
@@ -47,7 +49,10 @@ import {
   type ObjectId,
   type ProposalId,
   type BriefCard,
+  type ItemId,
   type ProposalOrigin,
+  type RowScope,
+  TasksContent,
   type PrototypeCard,
   type ReviewId,
   type RevisionId,
@@ -136,6 +141,7 @@ import {
   type ForwardRippleBody,
   type JoinInviteBody,
   CardPreviewResponse,
+  type ClaimTaskBody,
   type CreateShareBody,
   type CreatedRoomResponse,
   ImportResponse,
@@ -150,8 +156,11 @@ import {
   type RestoreRevisionBody,
   type ReverseRippleBody,
   type RoomHistoryResponse,
+  type SetRowSelfServeBody,
   ShareGrantResponse,
   ShareRevocationResponse,
+  type TaskRowOutcome,
+  type UpdateTaskStatusBody,
   type SetProviderBody,
   type UpdateCardBody,
 } from './schemas.ts';
@@ -1900,6 +1909,9 @@ export class Authority {
     // reason names the act, and the MCP tool passes it through unchanged.
     for (const proposal of this.repository.proposals(roomId)) {
       if (proposal.status !== 'open' || proposal.author.sponsorId !== sponsorId) continue;
+      // A row-scoped proposal is not pinned to the whole card, so a sibling row
+      // moving does not make it stale: that is the whole point of the row scope.
+      if (proposal.rowScope !== undefined) continue;
       const head = heads.get(proposal.objectId);
       if (head === undefined || head === proposal.baseRevisionId) continue;
       entries.push({
@@ -1974,6 +1986,196 @@ export class Authority {
     this.repository.insertComment(comment);
     this.hub.publish(roomId, (seq) => ({ type: 'server.commentPinned', seq, comment }));
     return comment;
+  }
+
+  // --- task rows ------------------------------------------------------------
+
+  /**
+   * A tasks card is one revisioned unit but its rows are worked independently, so a
+   * claim or a status move is a **row-scoped** proposal: it changes one row, it never
+   * goes stale when a sibling row moves, and it lands by applying that one change to
+   * the head as it is at decision time. Two agents claiming two different rows
+   * therefore both land, each touching only its own row.
+   */
+  claimTask(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    rowId: ItemId,
+    input: ClaimTaskBody,
+  ): TaskRowOutcome {
+    const card = this.requireCard(roomId, objectId);
+    const content = this.tasksContent(card);
+    this.permit(session, 'revision.propose', roomId, card.ownerSponsorId);
+    const claimedFor = input.sponsorId ?? session.actor.sponsorId;
+    if (claimedFor !== session.actor.sponsorId) {
+      throw forbidden(
+        `a claim is always for the caller's own sponsor: ${session.actor.sponsorId} cannot claim a row for ${claimedFor}`,
+      );
+    }
+    const row = this.requireRow(content, rowId);
+    const holder = row.owner;
+    if (holder !== null && holder.sponsorId !== session.actor.sponsorId) {
+      throw conflict(
+        `task row ${rowId} is already claimed by ${holder.sponsorId}; the owner can reassign it, or the holder can release it`,
+      );
+    }
+    return this.applyOrProposeRow(session, roomId, card, content, {
+      rowId,
+      changes: { owner: session.actor },
+    });
+  }
+
+  /** A row's status, on the same path: self-serve applies, everything else asks. */
+  updateTaskStatus(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    rowId: ItemId,
+    input: UpdateTaskStatusBody,
+  ): TaskRowOutcome {
+    const card = this.requireCard(roomId, objectId);
+    const content = this.tasksContent(card);
+    this.permit(session, 'revision.propose', roomId, card.ownerSponsorId);
+    this.requireRow(content, rowId);
+    return this.applyOrProposeRow(session, roomId, card, content, {
+      rowId,
+      changes: { status: TaskStatus.parse(input.status) },
+    });
+  }
+
+  /**
+   * The card owner loosens one row: claim and status on it need no approval from
+   * here on. It is the owner's own edit, so it lands at once and the revision records
+   * who made the row self-serve.
+   */
+  setRowSelfServe(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    rowId: ItemId,
+    input: SetRowSelfServeBody,
+  ): TaskRowOutcome {
+    const card = this.requireCard(roomId, objectId);
+    const content = this.tasksContent(card);
+    this.permit(session, 'object.write', roomId, card.ownerSponsorId);
+    this.requireRow(content, rowId);
+    const applied = this.applyRowAndLand(session, roomId, card, {
+      rowId,
+      changes: { selfServe: input.selfServe },
+    });
+    return { status: 'applied', card: applied.card, revision: applied.revision };
+  }
+
+  /**
+   * The owner's decision on a row-scoped proposal. `revision.approve` is human-only and
+   * owner-only, so an agent holding every scope is refused here; the change is applied
+   * to the head as it is now, which is why a base that moved does not refuse it.
+   */
+  landRowProposal(session: Session, roomId: RoomId, proposalId: ProposalId): TaskRowOutcome {
+    const proposal = this.repository.proposal(proposalId);
+    if (proposal === null || proposal.roomId !== roomId) {
+      throw notFound(`no proposal ${proposalId} in room ${roomId}`);
+    }
+    const card = this.requireCard(roomId, proposal.objectId);
+    const scope = proposal.rowScope;
+    if (scope === undefined) {
+      throw invalid(`proposal ${proposalId} is not row-scoped; decide it as a revision`);
+    }
+    if (proposal.status !== 'open') {
+      throw conflict(`proposal ${proposalId} is ${proposal.status}, so there is nothing to land`);
+    }
+    this.permit(session, 'revision.approve', roomId, card.ownerSponsorId);
+    const applied = this.applyRowAndLand(session, roomId, card, scope, proposal.id);
+    return { status: 'applied', card: applied.card, revision: applied.revision };
+  }
+
+  /** A tasks card's content, or a named refusal: rows live on tasks cards only. */
+  private tasksContent(card: Card): TasksContent {
+    if (card.type !== 'tasks') {
+      throw invalid(`card ${card.id} is a ${card.type}, and only a tasks card has rows`);
+    }
+    // The card carries placement as well as content; the content schema is the part
+    // a row change is applied to.
+    return TasksContent.parse({ type: 'tasks', title: card.title, rows: card.rows });
+  }
+
+  private requireRow(content: TasksContent, rowId: ItemId) {
+    const row = content.rows.find((candidate) => candidate.id === rowId);
+    if (row === undefined) throw notFound(`card ${content.title} has no row ${rowId}`);
+    return row;
+  }
+
+  /** Self-serve applies at once; a normal row asks the owner. Never both. */
+  private applyOrProposeRow(
+    session: Session,
+    roomId: RoomId,
+    card: Card,
+    content: TasksContent,
+    scope: RowScope,
+  ): TaskRowOutcome {
+    const row = this.requireRow(content, scope.rowId);
+    if (row.selfServe === true) {
+      const applied = this.applyRowAndLand(session, roomId, card, scope);
+      return { status: 'applied', card: applied.card, revision: applied.revision };
+    }
+    const head = this.repository.headRevision(card.id);
+    if (head === null) throw invalid(`card ${card.id} has no revisions`);
+    const proposal = this.persistProposal(session, roomId, {
+      objectId: card.id,
+      baseRevisionId: head.revisionId,
+      payload: SharedRevisionPayload.parse(applyRowChange(content, scope)),
+      origin: { kind: 'direct' },
+      rowScope: scope,
+    });
+    return { status: 'proposed', proposal };
+  }
+
+  /**
+   * One row applied to the head as it is now, appended as a normal revision so History
+   * and replay see exactly what happened, in order. The read of the head and the append
+   * happen with no await between them, so two claims in one process cannot take the
+   * same sequence number.
+   */
+  private applyRowAndLand(
+    session: Session,
+    roomId: RoomId,
+    card: Card,
+    scope: RowScope,
+    acceptProposalId?: ProposalId,
+  ): { readonly card: Card; readonly revision: Revision } {
+    const head = this.repository.headRevision(card.id);
+    if (head === null) throw invalid(`card ${card.id} has no revisions`);
+    if (head.payload.type !== 'tasks') {
+      throw invalid(`card ${card.id} is a ${head.payload.type}, and only a tasks card has rows`);
+    }
+    const payload = SharedRevisionPayload.parse(applyRowChange(head.payload, scope));
+    const createdAt = now();
+    const revision = Revision.parse({
+      revisionId: newRevisionId(),
+      objectId: card.id,
+      parentRevisionId: head.revisionId,
+      seq: head.seq + 1,
+      author: session.actor,
+      payload,
+      createdAt,
+    });
+    this.repository.transaction(() => {
+      this.repository.insertRevision(revision, roomId);
+      this.repository.updateCardContent(card.id, payload, createdAt);
+      if (acceptProposalId !== undefined) {
+        this.repository.updateProposalStatus(acceptProposalId, 'accepted', createdAt);
+      }
+    });
+    const updated = this.requireCard(roomId, card.id);
+    this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision }));
+    this.hub.publish(roomId, (seq) => ({
+      type: 'server.cardDelta',
+      seq,
+      delta: { op: 'upsert', card: updated },
+    }));
+    this.publishSnapshot(roomId);
+    return { card: updated, revision };
   }
 
   // --- share links ----------------------------------------------------------
@@ -2445,6 +2647,7 @@ export class Authority {
       readonly baseRevisionId: RevisionId;
       readonly payload: SharedRevisionPayload;
       readonly origin: ProposalOrigin;
+      readonly rowScope?: RowScope;
     },
   ): Proposal {
     const createdAt = now();
@@ -2457,6 +2660,7 @@ export class Authority {
       author: session.actor,
       origin: draft.origin,
       status: 'open',
+      ...(draft.rowScope === undefined ? {} : { rowScope: draft.rowScope }),
       createdAt,
       updatedAt: createdAt,
     });

@@ -1,0 +1,30 @@
+{
+  "name": "@kiln/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Kiln scoped MCP server: sponsor-bound agent tools over stdio and Streamable HTTP.",
+  "main": "./dist/src/index.js",
+  "bin": {
+    "kiln-mcp": "./dist/src/index.js",
+    "kiln-mcp-http": "./dist/src/http.js"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/src/index.js",
+    "start:http": "node dist/src/http.js",
+    "demo": "pnpm build && node dist/scripts/demo-session.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "typescript": "5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

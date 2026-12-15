@@ -1,0 +1,19 @@
+{
+  "name": "@kiln/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Kiln Playwright E2E harness (W1/W2 suites).",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:list": "playwright test --list",
+    "report": "playwright show-report",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0",
+    "@types/node": "^24.10.1",
+    "typescript": "5.9.3"
+  }
+}

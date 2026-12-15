@@ -171,38 +171,42 @@ test("the hero demo journey, in one take", async ({ browser, request }) => {
       "each human must land with a badge of their own",
     ).toBe(3);
 
-    // The owner connects an agent: the modal names it from her own name and hands
-    // over a snippet whose URL carries no token.
+    // The owner connects an agent. The modal names it from her own name, mints only
+    // when she confirms, and hands over a snippet that carries the bearer as a
+    // header — never in the URL.
     await cleo.getByRole("button", { name: /connect my agent/i }).click();
     const connectDialog = cleo.getByRole("dialog", { name: /connect/i });
     await expect(connectDialog, "the Connect My Agent modal must open").toBeVisible();
     await expect(
-      connectDialog.getByRole("heading", { name: /connect my agent/i }),
-      "the modal must name what it does",
-    ).toBeVisible();
+      connectDialog.getByLabel("Agent label"),
+      "the label must default from the owner's own name",
+    ).toHaveValue(`${ownerFirst}'s Agent`);
 
-    // The modal mints on open; wait for the snippet to carry a real bearer rather
-    // than the `<token>` placeholder.
-    const snippetNode = connectDialog.locator("code", { hasText: /--token / });
+    const connectButton = connectDialog.getByRole("button", { name: /connect this agent/i });
+    await expect(connectButton, "the modal must not mint before the human confirms").toBeEnabled();
+    await connectButton.click();
+
+    const snippetNode = connectDialog.locator('[data-testid="agent-snippet"]');
     await expect(snippetNode, "the modal must hand over a runnable snippet").toBeVisible();
-    await expect(snippetNode).not.toContainText("--token <token>");
+    await expect(snippetNode).not.toContainText("<token>");
     const snippet = await snippetNode.innerText();
-    const urlMatch = /--url (\S+)/.exec(snippet);
-    const tokenMatch = /--token (\S+)/.exec(snippet);
+
+    const urlMatch = /https?:\/\/\S+/.exec(snippet);
+    const bearerMatch = /Bearer\s+(\S+)/.exec(snippet);
     expect(urlMatch, "the snippet must name the MCP endpoint").not.toBeNull();
-    expect(tokenMatch, "the snippet must carry the bearer it minted").not.toBeNull();
-    const snippetUrl = new URL(urlMatch![1]!);
+    expect(bearerMatch, "the snippet must carry the bearer it minted").not.toBeNull();
+    const snippetUrl = new URL(urlMatch![0].replace(/["',]$/, ""));
     expect(
       `${snippetUrl.search}${snippetUrl.hash}`,
-      "no token may appear in any URL — the bearer belongs in the flag, not the address",
+      "no token may appear in any URL — the bearer belongs in the Authorization header",
     ).toBe("");
 
     // Drive a real MCP call with the bearer the modal minted.
-    const fromModal = await mcpCallTool(request, "read_room", { roomId }, tokenMatch![1]!);
+    const modalBearer = bearerMatch![1]!.replace(/["',]+$/, "");
+    const fromModal = await mcpCallTool(request, "read_room", { roomId }, modalBearer);
     expect(fromModal.envelope.ok, "the modal's own bearer must drive a real MCP call").toBe(true);
 
-    // The label the modal minted defaults from the owner's own name — read back from
-    // the room's own agent list, which is the authority's record, not the client's.
+    // The label the modal minted is the authority's record of it, not the client's.
     const agentsRaw = await rest<{ agents?: Array<{ label: string }> } | Array<{ label: string }>>(
       request,
       "GET",
@@ -215,7 +219,7 @@ test("the hero demo journey, in one take", async ({ browser, request }) => {
       "the connected agent must be labelled from the owner's own name",
     ).toContain(`${ownerFirst}'s Agent`);
 
-    await connectDialog.getByRole("button", { name: /close/i }).click();
+    await connectDialog.getByRole("button", { name: /^close$|^done$/i }).first().click();
     await expect(connectDialog).toBeHidden();
 
     // ---- 2. brief → prototype → tasks, then a stale forward ripple ---------
@@ -335,6 +339,15 @@ test("the hero demo journey, in one take", async ({ browser, request }) => {
     const cleoFrame = cleoNode.frameLocator("iframe");
     // The frame's bridge must reach the app. A `sandbox="allow-scripts"` frame posts
     // with origin "null"; the host drops it, so no state is ever written.
+    // The frame settles into either the prototype or its own diagnostic; the gate is
+    // that it is the prototype. Observed while the compile wiring is being built:
+    // the channel now answers ("ready"), and the frame still reports
+    // "this prototype did not load".
+    await expect(cleoFrame.locator("#count, #kiln-diagnostic")).toBeVisible({ timeout: 20_000 });
+    await expect(
+      cleoFrame.locator("#kiln-diagnostic"),
+      "the prototype must compile and run, not fall back to its diagnostic",
+    ).toHaveCount(0);
     await expect(cleoFrame.getByRole("button", { name: /bump the count/i })).toBeVisible();
     await cleoFrame.getByRole("button", { name: /bump the count/i }).click({ force: true });
     await expect(

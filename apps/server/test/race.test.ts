@@ -8,12 +8,16 @@ import {
   type RoomSnapshot,
 } from '@kiln/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DeterministicVariantGenerator } from '../src/generation/deterministic.ts';
+import { OpenAiCompatibleVariantGenerator } from '../src/generation/openai-compatible.ts';
 import {
-  DEFAULT_FIREWORKS_BASE_URL,
-  DEFAULT_FIREWORKS_MODEL,
-  NexusVariantGenerator,
-} from '../src/generation/nexus.ts';
+  DEFAULT_VARIANT_BASE_URL,
+  DEFAULT_VARIANT_MODEL,
+  resolveVariantProvider,
+} from '../src/generation/provider.ts';
 import { selectGeneratorKind, variantGeneratorFromEnv } from '../src/generation/select.ts';
 import { VariantGenerationError } from '../src/generation/seam.ts';
 import type { CreatedLoopResponse, LoopTreeResponse, RaceResponse } from '../src/schemas.ts';
@@ -66,7 +70,18 @@ const racedPrototype = {
 const SENTINEL_KEY = 'fw_sentinel_key_never_leak_9f2c';
 const REV_BASE = RevisionId.parse('rev_0000000000000001');
 const REV_OTHER = RevisionId.parse('rev_0000000000000002');
-const ENV_NAMES = ['FIREWORKS_API_KEY', 'KILN_VARIANT_GENERATOR', 'FIREWORKS_BASE_URL'] as const;
+const ENV_NAMES = [
+  'KILN_VARIANT_GENERATOR',
+  'KILN_VARIANT_BASE_URL',
+  'KILN_VARIANT_API_KEY',
+  'KILN_VARIANT_MODEL',
+  'FIREWORKS_API_KEY',
+  'FIREWORKS_BASE_URL',
+  'FIREWORKS_MODEL',
+  'OPENAI_API_KEY',
+  'OPENAI_BASE_URL',
+  'OPENAI_MODEL',
+] as const;
 
 let server: TestServer;
 let fixture: RoomFixture;
@@ -248,7 +263,7 @@ describe('race fan-out', () => {
     expect(scores[1]).toBeCloseTo(2 / 3, 6);
     expect(scores[2]).toBeCloseTo(1 / 3, 6);
     // The loop baseline is 0 before its first trial, so each delta is its own score.
-    expect(result.variants.map((entry) => entry.scoreDelta)).toEqual(scores);
+    expect(result.variants.map((entry) => entry.trial.scoreDelta)).toEqual(scores);
 
     const kept = result.variants.filter((entry) => entry.trial.outcome.outcome === 'keep');
     expect(kept).toHaveLength(1);
@@ -259,21 +274,27 @@ describe('race fan-out', () => {
     });
     expect(result.variants[1]?.trial.outcome).toEqual({ outcome: 'discard' });
     expect(result.variants[2]?.trial.outcome).toEqual({ outcome: 'discard' });
-    expect(result.score).toEqual({ bestScore: 1, bestVariantId: result.variants[0]?.variant.id });
+    // The loop itself carries where it stands: no parallel score shape.
+    expect(result.loop.bestScore).toBe(1);
+    expect(result.loop.bestVariantId).toBe(result.variants[0]?.variant.id);
     expect(result.loop.iterationsUsed).toBe(3);
     expect(result.branch.name).toBe(`race ${race.loop.id}`);
     expect(result.branch.headRevisionId).toBe(result.keptRevisionId);
-    expect(result.variants.map((entry) => entry.direction.label)).toEqual([
+    expect(result.variants.map((entry) => entry.variant.direction.label)).toEqual([
       'tight-hero 1',
       'tight-hero 2',
       'tight-hero 3',
     ]);
+    // Every raced direction is a tree root that records why it was tried.
+    expect(result.variants.map((entry) => entry.variant.parentVariantId)).toEqual([null, null, null]);
+    expect(result.variants[0]?.variant.direction.rationale).toContain('deterministic sweep 1');
 
     const read = await tree(race);
     expect(read.variants.map((entry) => entry.state)).toEqual(['kept', 'discarded', 'discarded']);
     expect(read.variants[0]?.source?.css).toContain('320px');
     expect(read.variants[1]?.source?.js).toContain('console.error');
-    expect(read.score).toEqual(result.score);
+    expect(read.loop.bestScore).toBe(result.loop.bestScore);
+    expect(read.loop.bestVariantId).toBe(result.loop.bestVariantId);
 
     // The kept candidate is what landed, on the race branch and on the card.
     const snapshot = await room();
@@ -284,20 +305,32 @@ describe('race fan-out', () => {
     if (card?.type !== 'prototype') throw new Error('the raced card is not a prototype');
     expect(card.source).toEqual(result.variants[0]?.source);
 
-    // Every measurement reaches a live socket. Within a candidate the run is
-    // persisted and broadcast before its trial, and each candidate advances the seq.
+    // Every candidate reaches a live socket as its own variant event, and the run that
+    // measured it is persisted and broadcast before its trial. The loop update lands
+    // last, carrying the best score and the delta of the trial that just arrived.
     let previousTrialSeq = 0;
     for (let index = 0; index < 3; index += 1) {
-      const trialEvent = await live.next('server.trialRecorded');
-      expect(trialEvent.trial.loopId).toBe(race.loop.id);
+      const variantEvent = await live.next('server.variantCreated');
+      expect(variantEvent.variant.loopId).toBe(race.loop.id);
       const runEvent = await live.next('server.checkRunRecorded');
       expect(runEvent.run.objectId).toBe(race.cardId);
+      const trialEvent = await live.next('server.trialRecorded');
+      expect(trialEvent.trial.loopId).toBe(race.loop.id);
+      expect(variantEvent.seq).toBeLessThan(runEvent.seq);
       expect(trialEvent.seq).toBeGreaterThan(runEvent.seq);
       expect(trialEvent.seq).toBeGreaterThan(previousTrialSeq);
       previousTrialSeq = trialEvent.seq;
     }
+    const loopEvent = await live.next('server.loopUpdated');
+    expect(loopEvent.loopId).toBe(race.loop.id);
+    expect(loopEvent.bestScore).toBe(1);
+    expect(loopEvent.bestVariantId).toBe(result.variants[0]?.variant.id);
+    // The delta of the last trial the race recorded (1/3 against a 0 baseline).
+    expect(loopEvent.scoreDelta).toBeCloseTo(1 / 3, 6);
+    expect(loopEvent.iterationsUsed).toBe(3);
     const revisionEvent = await live.next('server.revisionLanded');
     expect(revisionEvent.revision.revisionId).toBe(result.keptRevisionId);
+    expect(revisionEvent.seq).toBeGreaterThan(loopEvent.seq);
     await live.close();
   });
 
@@ -340,7 +373,8 @@ describe('race fan-out', () => {
     expect(result.variants[0]?.trial.outcome).toEqual({ outcome: 'discard' });
     expect(result.variants[1]?.trial.outcome.outcome).toBe('keep');
     expect(result.variants[2]?.trial.outcome).toEqual({ outcome: 'discard' });
-    expect(result.score).toEqual({ bestScore: 1, bestVariantId: result.variants[1]?.variant.id });
+    expect(result.loop.bestScore).toBe(1);
+    expect(result.loop.bestVariantId).toBe(result.variants[1]?.variant.id);
   });
 
   it('reuses one race branch and converges when the budget is spent', async () => {
@@ -412,7 +446,7 @@ const proposedSource = {
   js: 'console.log("ready");',
 };
 
-describe('fireworks nexus generator', () => {
+describe('openai-compatible provider generator', () => {
   it('asks the configured endpoint and model for variants and parses the reply strictly', async () => {
     const { fetchImpl, calls } = stubFetch([
       chatReply({
@@ -425,9 +459,10 @@ describe('fireworks nexus generator', () => {
         ],
       }),
     ]);
-    const generator = new NexusVariantGenerator({
+    const generator = new OpenAiCompatibleVariantGenerator({
       apiKey: SENTINEL_KEY,
-      baseUrl: 'https://nexus.example/v1/',
+      baseUrl: 'https://byo.example/v1/',
+      model: 'house-model',
       fetchImpl,
     });
 
@@ -441,19 +476,17 @@ describe('fireworks nexus generator', () => {
 
     expect(proposed).toHaveLength(2);
     expect(proposed[0]?.direction.label).toBe('tight');
-    expect(calls[0]?.url).toBe('https://nexus.example/v1/chat/completions');
+    expect(calls[0]?.url).toBe('https://byo.example/v1/chat/completions');
     const headers = calls[0]?.init.headers as Record<string, string>;
     expect(headers['authorization']).toBe(`Bearer ${SENTINEL_KEY}`);
     const body = JSON.parse(String(calls[0]?.init.body)) as {
       model: string;
       messages: { role: string; content: string }[];
     };
-    expect(body.model).toBe('auto');
+    expect(body.model).toBe('house-model');
     expect(body.messages).toHaveLength(2);
     expect(body.messages[1]?.content).toContain('shave the hero');
     expect(body.messages[1]?.content).toContain('chk_race002');
-    expect(DEFAULT_FIREWORKS_BASE_URL).toBe('https://api.fireworks.ai/inference/v1');
-    expect(DEFAULT_FIREWORKS_MODEL).toBe('auto');
   });
 
   it('composes one candidate and rejects a reply that is not a candidate', async () => {
@@ -461,7 +494,12 @@ describe('fireworks nexus generator', () => {
       chatReply({ direction: { label: 'fused', rationale: 'took the hero' }, source: proposedSource }),
       chatReply({ direction: { label: 'fused' } }),
     ]);
-    const generator = new NexusVariantGenerator({ apiKey: SENTINEL_KEY, fetchImpl });
+    const generator = new OpenAiCompatibleVariantGenerator({
+      apiKey: SENTINEL_KEY,
+      baseUrl: 'https://byo.example/v1',
+      model: DEFAULT_VARIANT_MODEL,
+      fetchImpl,
+    });
     const base = {
       card: cardOf(),
       sourceRevision: { revisionId: REV_BASE, source: proposedSource },
@@ -483,8 +521,10 @@ describe('fireworks nexus generator', () => {
   });
 
   it('reports an unreachable provider and an empty reply as typed failures', async () => {
-    const offline = new NexusVariantGenerator({
+    const offline = new OpenAiCompatibleVariantGenerator({
       apiKey: SENTINEL_KEY,
+      baseUrl: 'https://byo.example/v1',
+      model: DEFAULT_VARIANT_MODEL,
       fetchImpl: (async () => {
         throw new TypeError('fetch failed');
       }) as typeof fetch,
@@ -498,42 +538,166 @@ describe('fireworks nexus generator', () => {
     const unreachable = await offline.generate(request).catch((error: unknown) => error);
     expect(unreachable).toBeInstanceOf(VariantGenerationError);
     expect((unreachable as VariantGenerationError).failure).toBe('upstream');
-    expect((unreachable as VariantGenerationError).message).toContain('fireworks request failed');
+    expect((unreachable as VariantGenerationError).message).toContain('provider request failed');
     expect((unreachable as VariantGenerationError).message).not.toContain(SENTINEL_KEY);
 
     const { fetchImpl } = stubFetch([{ id: 'no-choices' }]);
-    const empty = new NexusVariantGenerator({ apiKey: SENTINEL_KEY, fetchImpl });
+    const empty = new OpenAiCompatibleVariantGenerator({
+      apiKey: SENTINEL_KEY,
+      baseUrl: 'https://byo.example/v1',
+      model: DEFAULT_VARIANT_MODEL,
+      fetchImpl,
+    });
     const noContent = await empty.generate(request).catch((error: unknown) => error);
     expect((noContent as VariantGenerationError).failure).toBe('malformed-reply');
     expect((noContent as VariantGenerationError).message).toContain('no message content');
   });
 });
 
+describe('provider configuration', () => {
+  /** Built at runtime so no credential-shaped literal reaches the tree. */
+  const fakeKey = (vendor: string): string => [vendor, 'fake', 'key', 'for', 'tests'].join('-');
+
+  it('resolves the defaults, and a generic variable beats a vendor-specific one', () => {
+    // No key at all: no provider, and the room still races on the sweep.
+    expect(resolveVariantProvider({})).toBeNull();
+
+    const fireworks = resolveVariantProvider({ FIREWORKS_API_KEY: SENTINEL_KEY });
+    expect(fireworks).toEqual({
+      baseUrl: DEFAULT_VARIANT_BASE_URL,
+      apiKey: SENTINEL_KEY,
+      model: DEFAULT_VARIANT_MODEL,
+    });
+
+    // The Kiln name wins over the historical vendor name, which wins over the BYO name.
+    expect(
+      resolveVariantProvider({
+        KILN_VARIANT_API_KEY: fakeKey('kiln'),
+        FIREWORKS_API_KEY: fakeKey('fireworks'),
+        OPENAI_API_KEY: fakeKey('openai'),
+        KILN_VARIANT_BASE_URL: 'https://kiln.example/v1',
+        FIREWORKS_BASE_URL: 'https://fw.example/v1',
+        OPENAI_BASE_URL: 'https://oa.example/v1',
+        KILN_VARIANT_MODEL: 'kiln-model',
+        FIREWORKS_MODEL: 'fw-model',
+        OPENAI_MODEL: 'oa-model',
+      }),
+    ).toEqual({
+      baseUrl: 'https://kiln.example/v1',
+      apiKey: fakeKey('kiln'),
+      model: 'kiln-model',
+    });
+    expect(
+      resolveVariantProvider({
+        FIREWORKS_API_KEY: fakeKey('fireworks'),
+        OPENAI_API_KEY: fakeKey('openai'),
+        FIREWORKS_BASE_URL: 'https://fw.example/v1',
+        OPENAI_BASE_URL: 'https://oa.example/v1',
+        FIREWORKS_MODEL: 'fw-model',
+        OPENAI_MODEL: 'oa-model',
+      }),
+    ).toEqual({
+      baseUrl: 'https://fw.example/v1',
+      apiKey: fakeKey('fireworks'),
+      model: 'fw-model',
+    });
+
+    // A BYO endpoint works with the names an OpenAI-compatible setup already has.
+    expect(
+      resolveVariantProvider({
+        OPENAI_API_KEY: fakeKey('openai'),
+        OPENAI_BASE_URL: 'https://byo.example/v1',
+        OPENAI_MODEL: 'byo-model',
+      }),
+    ).toEqual({
+      baseUrl: 'https://byo.example/v1',
+      apiKey: fakeKey('openai'),
+      model: 'byo-model',
+    });
+
+    // An empty value is not a configured value.
+    expect(resolveVariantProvider({ KILN_VARIANT_API_KEY: '   ' })).toBeNull();
+  });
+
+  it('sends a BYO base URL from the environment to the provider client', async () => {
+    const { fetchImpl, calls } = stubFetch([
+      chatReply({
+        variants: [{ direction: { label: 'byo', rationale: 'local' }, source: proposedSource }],
+      }),
+    ]);
+    const provider = resolveVariantProvider({
+      OPENAI_API_KEY: SENTINEL_KEY,
+      OPENAI_BASE_URL: 'https://byo.example/v1',
+      OPENAI_MODEL: 'byo-model',
+    });
+    if (provider === null) throw new Error('the BYO environment should resolve a provider');
+    const generator = new OpenAiCompatibleVariantGenerator({ ...provider, fetchImpl });
+
+    const proposed = await generator.generate({
+      card: cardOf(),
+      baseRevision: { revisionId: REV_BASE, source: racedPrototype.source },
+      suite: suiteOf(),
+      count: 1,
+    });
+    expect(proposed).toHaveLength(1);
+    expect(calls[0]?.url).toBe('https://byo.example/v1/chat/completions');
+    expect(JSON.parse(String(calls[0]?.init.body))).toMatchObject({ model: 'byo-model' });
+  });
+});
+
+describe('vendor neutrality', () => {
+  /**
+   * Structural guard: the provider client must hold no hostname, so no room can be
+   * locked into one vendor by the module that talks HTTP. The only module allowed a
+   * default endpoint is `provider.ts`, which is configuration rather than transport.
+   */
+  it('keeps every hostname out of the generator client modules', () => {
+    const directory = fileURLToPath(new URL('../src/generation/', import.meta.url));
+    const files = readdirSync(directory).filter((name) => name.endsWith('.ts'));
+    const withHostname = files.filter((name) =>
+      /https?:\/\/|fireworks\.ai|api\.openai\.com/.test(
+        readFileSync(join(directory, name), 'utf8'),
+      ),
+    );
+    expect(withHostname).toEqual(['provider.ts']);
+
+    const client = readFileSync(join(directory, 'openai-compatible.ts'), 'utf8');
+    expect(client).not.toContain('fireworks.ai');
+    expect(client).not.toMatch(/https?:\/\//);
+    // The default lives in the config module, where a UI switcher can override it.
+    const config = readFileSync(join(directory, 'provider.ts'), 'utf8');
+    expect(config).toContain(DEFAULT_VARIANT_BASE_URL);
+  });
+});
+
 describe('generator selection', () => {
-  it('defaults to the offline sweep and only reaches for nexus when told to', () => {
+  it('defaults to the offline sweep and only reaches for a provider when told to', () => {
     expect(selectGeneratorKind({})).toBe('deterministic');
-    expect(selectGeneratorKind({ FIREWORKS_API_KEY: SENTINEL_KEY })).toBe('nexus');
+    expect(selectGeneratorKind({ FIREWORKS_API_KEY: SENTINEL_KEY })).toBe('provider');
+    expect(selectGeneratorKind({ OPENAI_API_KEY: SENTINEL_KEY })).toBe('provider');
     expect(selectGeneratorKind({ KILN: '' })).toBe('deterministic');
     expect(
       selectGeneratorKind({ KILN_VARIANT_GENERATOR: 'deterministic', FIREWORKS_API_KEY: SENTINEL_KEY }),
     ).toBe('deterministic');
-    expect(selectGeneratorKind({ KILN_VARIANT_GENERATOR: 'nexus' })).toBe('nexus');
+    expect(selectGeneratorKind({ KILN_VARIANT_GENERATOR: 'provider' })).toBe('provider');
+    // The historical name still selects the same provider client.
+    expect(selectGeneratorKind({ KILN_VARIANT_GENERATOR: 'nexus' })).toBe('provider');
     expect(() => selectGeneratorKind({ KILN_VARIANT_GENERATOR: 'gpt' })).toThrow(
-      /nexus or deterministic/,
+      /provider or deterministic/,
     );
-    expect(() => variantGeneratorFromEnv({ KILN_VARIANT_GENERATOR: 'nexus' })).toThrow(
-      /needs FIREWORKS_API_KEY/,
+    expect(() => variantGeneratorFromEnv({ KILN_VARIANT_GENERATOR: 'provider' })).toThrow(
+      /KILN_VARIANT_API_KEY/,
     );
     expect(variantGeneratorFromEnv({})).toBeInstanceOf(DeterministicVariantGenerator);
     expect(variantGeneratorFromEnv({ FIREWORKS_API_KEY: SENTINEL_KEY })).toBeInstanceOf(
-      NexusVariantGenerator,
+      OpenAiCompatibleVariantGenerator,
     );
   });
 });
 
 describe('key hygiene', () => {
-  it('never leaks the key when the nexus path fails, in any body, message or log', async () => {
-    process.env['FIREWORKS_API_KEY'] = SENTINEL_KEY;
+  it('never leaks the key when the provider path fails, in any body, message or log', async () => {
+    process.env['KILN_VARIANT_API_KEY'] = SENTINEL_KEY;
     const captured: string[] = [];
     const capture = (...args: unknown[]): void => {
       captured.push(args.map((argument) => String(argument)).join(' '));
@@ -541,9 +705,10 @@ describe('key hygiene', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(capture);
     const logSpy = vi.spyOn(console, 'log').mockImplementation(capture);
     try {
-      const failing = new NexusVariantGenerator({
-        apiKey: process.env['FIREWORKS_API_KEY'] ?? '',
-        baseUrl: 'https://nexus.invalid/v1',
+      const failing = new OpenAiCompatibleVariantGenerator({
+        apiKey: process.env['KILN_VARIANT_API_KEY'] ?? '',
+        baseUrl: 'https://byo.invalid/v1',
+        model: DEFAULT_VARIANT_MODEL,
         fetchImpl: (async () => {
           throw new TypeError('connect ECONNREFUSED');
         }) as typeof fetch,
@@ -561,7 +726,7 @@ describe('key hygiene', () => {
       );
       expect(response.status).toBe(502);
       const body = JSON.stringify(response.body);
-      expect(body).toContain('fireworks request failed');
+      expect(body).toContain('provider request failed');
       expect(body).not.toContain(SENTINEL_KEY);
       expect(body.toLowerCase()).not.toContain('authorization');
       expect(body).not.toContain('Bearer');
@@ -593,7 +758,7 @@ describe('key hygiene', () => {
     } finally {
       errorSpy.mockRestore();
       logSpy.mockRestore();
-      delete process.env['FIREWORKS_API_KEY'];
+      delete process.env['KILN_VARIANT_API_KEY'];
     }
   });
 });

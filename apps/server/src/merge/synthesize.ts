@@ -36,17 +36,16 @@ function exitCode(status: CheckStatus): number | null {
 
 /**
  * Cherry-pick synthesize: compose one candidate from the two branch revisions through
- * the variant generator seam (Nexus when configured, the deterministic fusion
- * otherwise), run the loop's pinned check suite over it with the same evaluator a
- * trial uses, record the run, and store the candidate server-side as the merge's
- * candidate revision. A client never supplies this content: `accept` promotes what
- * the server composed.
+ * the variant generator seam (the configured provider when there is one, the
+ * deterministic fusion otherwise), run the loop's pinned check suite over it with the
+ * same evaluator a trial uses, record the run, and store the candidate server-side as
+ * the merge's candidate revision. A client never supplies this content: `accept`
+ * promotes what the server composed.
  *
- * The locked `MergeStatus` has no `synthesized` member, so the state a synthesis
- * leaves behind is carried by the fields that do exist: a green candidate names
- * `candidateRevisionId` with `conflict: 'none'`, and a red one names no candidate
- * and is marked `conflicted`. Either way the candidate revision and its check run
- * are immutable history, and only a human `accept` can promote it.
+ * A green attempt moves the merge to `synthesized`, which is what separates a merge
+ * with a stored candidate from a merely proposed one; a red one names no candidate,
+ * is marked `conflicted`, and drops back to `ready`. Either way the candidate revision
+ * and its check run are immutable history, and only a human `accept` can promote it.
  */
 export class MergeSynthesizer {
   private readonly repository: Repository;
@@ -159,6 +158,9 @@ export class MergeSynthesizer {
       this.repository.updateBranchHead(branch.id, candidate.revisionId);
       return this.repository.recordSynthesis(merge.id, {
         candidateRevisionId: green ? candidate.revisionId : null,
+        // A red attempt on a merge that had a candidate is no longer synthesized: it
+        // falls back to `ready` so the status never claims a candidate that is gone.
+        status: green ? 'synthesized' : merge.status === 'synthesized' ? 'ready' : merge.status,
         mergeBranchId: branch.id,
         attemptRevisionId: candidate.revisionId,
         conflict: green ? 'none' : 'conflicted',

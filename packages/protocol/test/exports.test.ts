@@ -18,6 +18,18 @@ describe('@kiln/protocol package boundary', () => {
     expect(Object.keys(protocol.MCP_TOOL_CONTRACTS).length).toBeGreaterThan(0);
   });
 
+  it('exposes the loop, variant and trial contract through the package entrypoint', () => {
+    // The variant tree and the loop surface are protocol shapes, not server-local
+    // ones: a client rebuilds both from this entrypoint alone.
+    expect(typeof protocol.AutoresearchLoop.parse).toBe('function');
+    expect(typeof protocol.Variant.parse).toBe('function');
+    expect(typeof protocol.VariantDirection.parse).toBe('function');
+    expect(typeof protocol.Trial.parse).toBe('function');
+    expect(typeof protocol.MergeStatus.parse).toBe('function');
+    expect(typeof protocol.RoomSnapshot.parse).toBe('function');
+    expect(typeof protocol.WsServerEvent.parse).toBe('function');
+  });
+
   it('parses a room through the built entrypoint', () => {
     const room = protocol.Room.parse({
       id: 'room_test1',

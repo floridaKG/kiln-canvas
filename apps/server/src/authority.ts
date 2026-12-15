@@ -263,9 +263,6 @@ export class Authority {
       variants: this.repository.variants(roomId),
       trials: this.repository.trials(roomId),
       checkRuns: this.repository.checkRuns(roomId),
-      loopScores: this.repository.loopScores(roomId),
-      trialScores: this.repository.trialRecords(roomId),
-      variantDirections: this.repository.variantDirections(roomId),
     };
   }
 
@@ -511,6 +508,9 @@ export class Authority {
     if (review.reviewerSponsorId !== session.actor.sponsorId) {
       throw forbidden(`only the requested reviewer ${review.reviewerSponsorId} can answer ${reviewId}`);
     }
+    // An approval promotes, so it is a human act: an agent reviewer may record
+    // `pending` or `changes_suggested` findings and can never approve its own work.
+    if (input.verdict === 'approved') requireHuman(session, 'approving a review');
     const updated = this.repository.recordReviewVerdict(
       reviewId,
       input.verdict,
@@ -735,6 +735,11 @@ export class Authority {
       edges,
       stale: evaluateStaleness(edges, this.repository.headsForRoom(room.id), now()),
       decisions: this.repository.decisions(room.id),
+      // The loop surface travels in the snapshot: a reconnecting client rebuilds the
+      // whole variant tree (directions, parents, deltas, best) from this one payload.
+      loops: this.repository.loops(room.id),
+      variants: this.repository.variants(room.id),
+      trials: this.repository.trials(room.id),
     });
   }
 

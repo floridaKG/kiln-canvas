@@ -1,40 +1,57 @@
 import { DeterministicVariantGenerator } from './deterministic.ts';
-import { DEFAULT_FIREWORKS_BASE_URL, DEFAULT_FIREWORKS_MODEL, NexusVariantGenerator } from './nexus.ts';
+import { OpenAiCompatibleVariantGenerator } from './openai-compatible.ts';
+import { hasVariantProviderKey, resolveVariantProvider } from './provider.ts';
 import type { VariantGenerator } from './seam.ts';
 
-export type GeneratorKind = 'nexus' | 'deterministic';
+/**
+ * `provider` is any OpenAI-compatible endpoint; `nexus` is the historical name for
+ * the same thing and is accepted so an existing deployment keeps working.
+ */
+export type GeneratorKind = 'provider' | 'deterministic';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
+const KIND_ALIASES: Readonly<Record<string, GeneratorKind>> = {
+  provider: 'provider',
+  nexus: 'provider',
+  deterministic: 'deterministic',
+};
+
 /**
- * `KILN_VARIANT_GENERATOR` decides; without it, a key means Nexus and no key means
- * the offline sweep. The default is deliberately the safe one: a room with no key
- * still races, and nothing silently reaches out to the network.
+ * `KILN_VARIANT_GENERATOR` decides; without it, a configured key means the provider
+ * and no key means the offline sweep. The default is deliberately the safe one: a
+ * room with no key still races, and nothing silently reaches out to the network.
  */
 export function selectGeneratorKind(env: Env): GeneratorKind {
   const choice = env['KILN_VARIANT_GENERATOR']?.trim();
   if (choice === undefined || choice.length === 0) {
-    return (env['FIREWORKS_API_KEY'] ?? '').trim().length > 0 ? 'nexus' : 'deterministic';
+    return hasVariantProviderKey(env) ? 'provider' : 'deterministic';
   }
-  if (choice === 'nexus' || choice === 'deterministic') return choice;
-  throw new Error(`KILN_VARIANT_GENERATOR must be nexus or deterministic, got "${choice}"`);
+  const kind = KIND_ALIASES[choice];
+  if (kind !== undefined) return kind;
+  throw new Error(
+    `KILN_VARIANT_GENERATOR must be provider or deterministic, got "${choice}"`,
+  );
 }
 
 /**
- * Builds the configured generator. The key is passed straight into the Nexus client
- * and is never part of an error: the only failure that mentions configuration names
- * the variable that is missing, not its value.
+ * The default factory. The server calls this once, at construction, and hands the
+ * result to the loop runner and the merge synthesizer as an injected dependency, so
+ * a different generator can be supplied (by a test, or later by a UI provider
+ * switcher) without touching an endpoint.
+ *
+ * The key travels straight into the client and is never part of an error: the only
+ * failure that mentions configuration names the variables that are missing, not any
+ * value they hold.
  */
 export function variantGeneratorFromEnv(env: Env = process.env): VariantGenerator {
   const kind = selectGeneratorKind(env);
   if (kind === 'deterministic') return new DeterministicVariantGenerator();
-  const apiKey = (env['FIREWORKS_API_KEY'] ?? '').trim();
-  if (apiKey.length === 0) {
-    throw new Error('KILN_VARIANT_GENERATOR=nexus needs FIREWORKS_API_KEY to be set');
+  const provider = resolveVariantProvider(env);
+  if (provider === null) {
+    throw new Error(
+      'KILN_VARIANT_GENERATOR=provider needs KILN_VARIANT_API_KEY (or FIREWORKS_API_KEY, or OPENAI_API_KEY) to be set',
+    );
   }
-  return new NexusVariantGenerator({
-    apiKey,
-    baseUrl: env['FIREWORKS_BASE_URL'] ?? DEFAULT_FIREWORKS_BASE_URL,
-    model: env['FIREWORKS_MODEL'] ?? DEFAULT_FIREWORKS_MODEL,
-  });
+  return new OpenAiCompatibleVariantGenerator(provider);
 }

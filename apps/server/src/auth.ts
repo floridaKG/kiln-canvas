@@ -96,9 +96,14 @@ export function requireMembership(
 /**
  * Acts that the capability vocabulary has no action for (issuing a token, adding a
  * member) are gated on the actor kind with the protocol's own predicate; their
- * scope question still goes through `authorize`.
+ * scope question still goes through `authorize`. The refusal names the capability
+ * model's own reason, so a client branches on `human-only-action` whatever the act.
  */
 export function requireHuman(session: Session, act: string): HumanActor {
-  if (!isHumanActor(session.actor)) throw forbidden(`${act} is a human act`);
+  if (!isHumanActor(session.actor)) {
+    throw forbidden(
+      `${act} denied for ${session.actor.kind} ${session.actor.sponsorId}: human-only-action`,
+    );
+  }
   return session.actor;
 }

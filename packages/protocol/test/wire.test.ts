@@ -14,15 +14,18 @@ import {
   REQ_1,
   ROOM,
   SPN_ALEX,
+  VARIANT_1,
   alexAgentToken,
   alexHuman,
   alexSponsor,
   briefCard,
   checkRun,
+  childVariant,
   comment,
   decision,
   driveEdge,
   keptTrial,
+  loop,
   mayaSponsor,
   proposal,
   prototypeCard,
@@ -32,6 +35,7 @@ import {
   revision1,
   revision2,
   revision3,
+  variant,
 } from './fixtures.js';
 
 const snapshot: Snapshot = {
@@ -46,6 +50,9 @@ const snapshot: Snapshot = {
   edges: [driveEdge],
   stale: [],
   decisions: [decision],
+  loops: [loop],
+  variants: [variant, childVariant],
+  trials: [keptTrial],
 };
 
 describe('wire envelopes', () => {
@@ -63,10 +70,56 @@ describe('wire envelopes', () => {
       { type: 'server.proposalCreated', seq: 5, proposal },
       { type: 'server.commentPinned', seq: 6, comment },
       { type: 'server.trialRecorded', seq: 7, trial: keptTrial },
-      { type: 'server.checkRunRecorded', seq: 8, run: checkRun },
-      { type: 'server.snapshot', seq: 9, snapshot },
+      { type: 'server.variantCreated', seq: 8, variant },
+      {
+        type: 'server.loopUpdated',
+        seq: 9,
+        loopId: loop.id,
+        bestScore: 0.92,
+        bestVariantId: VARIANT_1,
+        scoreDelta: 0.25,
+        iterationsUsed: 2,
+        status: 'running',
+      },
+      { type: 'server.checkRunRecorded', seq: 10, run: checkRun },
+      { type: 'server.snapshot', seq: 11, snapshot },
     ];
     for (const event of events) expect(WsServerEvent.parse(event).type).toBe(event.type);
+  });
+
+  it('carries the variant tree in a snapshot so a reconnect can rebuild it', () => {
+    const parsed = WsServerEvent.parse({ type: 'server.snapshot', seq: 7, snapshot });
+    if (parsed.type !== 'server.snapshot') throw new Error('expected a snapshot event');
+    expect(parsed.snapshot.loops.map((entry) => entry.id)).toEqual([loop.id]);
+    expect(parsed.snapshot.loops[0]?.bestVariantId).toBe(VARIANT_1);
+    expect(parsed.snapshot.variants.map((entry) => entry.parentVariantId)).toEqual([null, VARIANT_1]);
+    expect(parsed.snapshot.variants[1]?.direction.label).toBe('tighter-hero');
+    expect(parsed.snapshot.trials.map((entry) => entry.scoreDelta)).toEqual([0.25]);
+  });
+
+  it('rejects a variantCreated event that carries a self-parented variant', () => {
+    expect(
+      WsServerEvent.safeParse({
+        type: 'server.variantCreated',
+        seq: 3,
+        variant: { ...variant, parentVariantId: variant.id },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects a loop update that claims a negative iteration count', () => {
+    expect(
+      WsServerEvent.safeParse({
+        type: 'server.loopUpdated',
+        seq: 3,
+        loopId: loop.id,
+        bestScore: 1,
+        bestVariantId: VARIANT_1,
+        scoreDelta: 0,
+        iterationsUsed: -1,
+        status: 'running',
+      }).success,
+    ).toBe(false);
   });
 
   it('parses every client intent kind', () => {

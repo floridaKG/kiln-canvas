@@ -18,7 +18,13 @@ import {
   SponsorId,
   VariantId,
 } from './ids.js';
-import { Trial, TrialOutcome } from './loops.js';
+import {
+  AutoresearchLoop,
+  LoopStatus,
+  Trial,
+  TrialOutcome,
+  Variant,
+} from './loops.js';
 import { FiniteNumber, boundedString } from './primitives.js';
 import { Proposal, ProposalDraft } from './proposals.js';
 import { Revision } from './revisions.js';
@@ -52,6 +58,12 @@ export const RoomSnapshot = z.strictObject({
   edges: z.array(CausalEdge),
   stale: z.array(StalenessRecord),
   decisions: z.array(Decision),
+  // The loop surface, complete enough to rebuild the variant tree offline: a loop
+  // carries its best score and best variant, a variant carries its direction and
+  // parent, and a trial carries the delta it was measured against.
+  loops: z.array(AutoresearchLoop),
+  variants: z.array(Variant),
+  trials: z.array(Trial),
 });
 export type RoomSnapshot = z.infer<typeof RoomSnapshot>;
 
@@ -197,6 +209,19 @@ export const WsServerEvent = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('server.proposalCreated'), seq: RoomSeq, proposal: Proposal }),
   z.strictObject({ type: z.literal('server.commentPinned'), seq: RoomSeq, comment: PinComment }),
   z.strictObject({ type: z.literal('server.trialRecorded'), seq: RoomSeq, trial: Trial }),
+  z.strictObject({ type: z.literal('server.variantCreated'), seq: RoomSeq, variant: Variant }),
+  z.strictObject({
+    type: z.literal('server.loopUpdated'),
+    seq: RoomSeq,
+    loopId: LoopId,
+    bestScore: FiniteNumber.nullable(),
+    bestVariantId: VariantId.nullable(),
+    // The delta of the trial that just landed, so a live client can place it on the
+    // loop's sparkline without waiting for a snapshot. Null when no trial landed.
+    scoreDelta: FiniteNumber.nullable(),
+    iterationsUsed: z.number().int().min(0),
+    status: LoopStatus,
+  }),
   z.strictObject({ type: z.literal('server.checkRunRecorded'), seq: RoomSeq, run: CheckRun }),
   z.strictObject({ type: z.literal('server.error'), seq: RoomSeq, error: ErrorEnvelope }),
 ]);

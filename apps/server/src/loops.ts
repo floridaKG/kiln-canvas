@@ -46,7 +46,6 @@ import type {
   RaceCandidate,
   RaceResponse,
   RecordTrialBody,
-  TrialRecord,
   TrialResponse,
   VariantNode,
 } from './schemas.ts';
@@ -119,6 +118,8 @@ export class LoopRunner {
       iterationBudget: input.iterationBudget,
       iterationsUsed: 0,
       status: 'running',
+      bestScore: null,
+      bestVariantId: null,
       createdAt,
     });
     this.repository.transaction(() => {
@@ -152,6 +153,7 @@ export class LoopRunner {
         ? null
         : this.requireParentVariant(loop, input.parentVariantId);
     const createdAt = now();
+    const rationale = input.direction.rationale ?? null;
     const variant = Variant.parse({
       id: newVariantId(),
       loopId: loop.id,
@@ -159,31 +161,17 @@ export class LoopRunner {
       label: input.direction.label,
       params: input.params,
       revisionId: revision.revisionId,
+      parentVariantId: parent === null ? null : parent.id,
+      direction: { label: input.direction.label, rationale },
       createdAt,
     });
-    const rationale = input.direction.rationale ?? null;
-    this.repository.insertVariant(variant, {
-      rationale,
-      parentVariantId: parent === null ? null : parent.id,
-    });
-    // A created direction has no dedicated v1 wire event: the locked `WsServerEvent`
-    // union has none for a variant. Publishing the authoritative snapshot is this
-    // server's convention for such a change, so a live client gets a sequence to
-    // resync the tree from (`GET /rooms/:roomId/loops/:loopId`).
-    this.authority.publishSnapshot(roomId);
-    const score = this.repository.loopScore(loop.id);
-    return {
-      variant,
-      direction: {
-        variantId: variant.id,
-        label: variant.label,
-        rationale,
-        parentVariantId: parent === null ? null : parent.id,
-      },
-      branch,
-      revision,
-      score,
-    };
+    this.repository.insertVariant(variant);
+    // A direction is now a protocol event: persist, then broadcast the variant itself
+    // and the loop it belongs to, so a live client never needs a snapshot to learn
+    // that the tree grew.
+    this.publishVariant(roomId, variant);
+    this.publishLoopUpdate(roomId, loop, null);
+    return { variant, branch, revision };
   }
 
   /**
@@ -198,18 +186,13 @@ export class LoopRunner {
     const suite = this.repository.checkSuite(loop.suiteId);
     if (suite === null) throw new Error(`loop ${loop.id} references a missing suite ${loop.suiteId}`);
     const variants = this.repository.variantsForLoop(loop.id);
-    const directions = new Map(
-      this.repository.variantDirectionsForLoop(loop.id).map((entry) => [entry.variantId, entry]),
-    );
-    const records = this.repository.trialsForLoop(loop.id);
+    const trials = this.repository.trialsForLoop(loop.id);
     const branches = new Map(
       this.repository.branchesForObject(loop.objectId).map((branch) => [branch.id, branch]),
     );
     const sources = this.repository.variantSourcesForLoop(loop.id);
     const nodes: VariantNode[] = [];
     for (const variant of variants) {
-      const direction = directions.get(variant.id);
-      if (direction === undefined) throw new Error(`variant ${variant.id} vanished during a read`);
       const branch = branches.get(variant.branchId);
       if (branch === undefined) {
         throw new Error(`variant ${variant.id} is bound to a missing branch ${variant.branchId}`);
@@ -218,23 +201,20 @@ export class LoopRunner {
       if (revision === null) {
         throw new Error(`variant ${variant.id} is bound to a missing revision ${variant.revisionId}`);
       }
-      const trials: TrialRecord[] = records
-        .filter((record) => record.trial.variantId === variant.id)
-        .map((record) => ({ trial: record.trial, scoreDelta: record.scoreDelta }));
+      const measured = trials.filter((trial) => trial.variantId === variant.id);
       nodes.push({
         variant,
-        direction,
         branch,
         revision,
         source: sources.get(variant.id) ?? null,
-        trials,
+        trials: measured,
         bestScore: bestOf(
-          trials.map((record) => record.trial.score),
+          measured.map((trial) => trial.score),
           loop.direction,
         ),
-        state: this.variantState(trials),
+        state: this.variantState(measured),
         childVariantIds: variants
-          .filter((candidate) => directions.get(candidate.id)?.parentVariantId === variant.id)
+          .filter((candidate) => candidate.parentVariantId === variant.id)
           .map((candidate) => candidate.id),
       });
     }
@@ -242,11 +222,10 @@ export class LoopRunner {
     return {
       loop,
       suite,
-      score: this.repository.loopScore(loop.id),
       roots: nodes
         .filter(
           (node) =>
-            node.direction.parentVariantId === null || !known.has(node.direction.parentVariantId),
+            node.variant.parentVariantId === null || !known.has(node.variant.parentVariantId),
         )
         .map((node) => node.variant.id),
       variants: nodes,
@@ -296,7 +275,7 @@ export class LoopRunner {
     });
     const branch = this.raceBranch(roomId, loop, head, session);
     const prior = this.repository.trialsForLoop(loop.id);
-    const baseline = prior[0] === undefined ? 0 : prior[0].trial.score;
+    const baseline = prior[0] === undefined ? 0 : prior[0].score;
 
     const candidates: ScoredCandidate[] = [];
     for (const candidate of proposed) {
@@ -335,6 +314,13 @@ export class LoopRunner {
         label: candidate.direction.label,
         params: {},
         revisionId: head.revisionId,
+        // A race proposes fresh directions from the loop's head, so every candidate
+        // is a root: it descends from no earlier variant.
+        parentVariantId: null,
+        direction: {
+          label: candidate.direction.label,
+          rationale: candidate.direction.rationale,
+        },
         createdAt: startedAt,
       });
       const trial = Trial.parse({
@@ -343,20 +329,14 @@ export class LoopRunner {
         variantId: variant.id,
         runId: run.id,
         score,
+        scoreDelta: score - baseline,
         outcome: { outcome: 'discard' },
         measuredAt: finishedAt,
       });
       candidates.push({
         variant,
-        direction: {
-          variantId: variant.id,
-          label: candidate.direction.label,
-          rationale: candidate.direction.rationale,
-          parentVariantId: null,
-        },
         run,
         trial,
-        scoreDelta: score - baseline,
         source: candidate.source,
         // A skipped check is not evidence, so only a clean candidate can be kept.
         passes: total > 0 && failed === 0 && skipped === 0,
@@ -387,7 +367,7 @@ export class LoopRunner {
             })
           : candidate.trial,
     }));
-    const measured = [...prior.map((record) => record.trial), ...decided.map((entry) => entry.trial)];
+    const measured = [...prior, ...decided.map((entry) => entry.trial)];
     const bestScore = bestOf(
       measured.map((entry) => entry.score),
       loop.direction,
@@ -398,13 +378,10 @@ export class LoopRunner {
 
     const updated = this.repository.transaction(() => {
       for (const { candidate, trial } of decided) {
-        this.repository.insertVariant(candidate.variant, {
-          rationale: candidate.direction.rationale,
-          parentVariantId: null,
-        });
+        this.repository.insertVariant(candidate.variant);
         this.repository.insertVariantSource(candidate.variant.id, candidate.source);
         this.repository.insertCheckRun(candidate.run);
-        this.repository.insertTrial(trial, roomId, candidate.scoreDelta);
+        this.repository.insertTrial(trial, roomId);
       }
       if (produced !== null) {
         this.repository.insertRevision(produced, roomId);
@@ -418,10 +395,19 @@ export class LoopRunner {
       return { loop: progressed, branch: raced };
     });
 
+    // Persist-before-broadcast, in tree order: the variant exists before the run that
+    // measured it and the trial that decided it, and the loop update lands last with
+    // the best score and the delta of the trials that just arrived.
     for (const { candidate, trial } of decided) {
+      this.publishVariant(roomId, candidate.variant);
       this.hub.publish(roomId, (seq) => ({ type: 'server.checkRunRecorded', seq, run: candidate.run }));
       this.hub.publish(roomId, (seq) => ({ type: 'server.trialRecorded', seq, trial }));
     }
+    this.publishLoopUpdate(
+      roomId,
+      updated.loop,
+      decided[decided.length - 1]?.trial.scoreDelta ?? null,
+    );
     if (produced !== null) {
       this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision: produced }));
       this.hub.publish(roomId, (seq) => ({
@@ -431,20 +417,13 @@ export class LoopRunner {
       }));
       this.authority.publishStaleness(roomId, loop.objectId);
     }
-    // `variant.created` has no member in the locked `WsServerEvent` union, so the
-    // race ends with the authoritative snapshot: a live client gets one sequence to
-    // resync the tree from instead of an event it could not parse.
-    this.authority.publishSnapshot(roomId);
     return {
       loop: updated.loop,
-      score: { bestScore, bestVariantId },
       branch: updated.branch,
       variants: decided.map(({ candidate, trial }) => ({
         variant: candidate.variant,
-        direction: candidate.direction,
         run: candidate.run,
         trial,
-        scoreDelta: candidate.scoreDelta,
         source: candidate.source,
       })),
       keptVariantId: winner === null ? null : winner.variant.id,
@@ -516,6 +495,8 @@ export class LoopRunner {
         label: input.label,
         params: input.params,
         revisionId: baseRevision.revisionId,
+        parentVariantId: null,
+        direction: { label: input.label, rationale: null },
         createdAt: startedAt,
       });
     const run = CheckRun.parse({
@@ -544,23 +525,25 @@ export class LoopRunner {
       produced === null
         ? { outcome: 'discard' }
         : { outcome: 'keep', producedRevisionId: produced.revisionId };
+    // The delta is measured against the direction this variant descends from: its
+    // parent variant's best, or the loop's baseline (its first trial) when it is a
+    // root. A root's first trial therefore deltas against 0. It is computed before the
+    // trial is built, so the stored row and the wire shape carry one value.
+    const prior = this.repository.trialsForLoop(loop.id);
+    const reference = this.referenceScore(loop, raced.parentVariantId, prior);
+    const scoreDelta = score - reference;
     const trial = Trial.parse({
       id: newTrialId(),
       loopId: loop.id,
       variantId: variant.id,
       runId: run.id,
       score,
+      scoreDelta,
       outcome,
       measuredAt: finishedAt,
     });
 
-    // The delta is measured against the direction this variant descends from: its
-    // parent variant's best, or the loop's baseline (its first trial) when it is a
-    // root. A root's first trial therefore deltas against 0.
-    const prior = this.repository.trialsForLoop(loop.id);
-    const reference = this.referenceScore(loop, raced.parentVariantId, prior);
-    const scoreDelta = score - reference;
-    const measured = [...prior.map((record) => record.trial), trial];
+    const measured = [...prior, trial];
     const bestScore = bestOf(
       measured.map((entry) => entry.score),
       loop.direction,
@@ -571,10 +554,10 @@ export class LoopRunner {
     const nextStatus = iterationsUsed >= loop.iterationBudget ? 'converged' : 'running';
     const updatedLoop = this.repository.transaction(() => {
       if (raced.variant === null) {
-        this.repository.insertVariant(variant, { rationale: null, parentVariantId: null });
+        this.repository.insertVariant(variant);
       }
       this.repository.insertCheckRun(run);
-      this.repository.insertTrial(trial, roomId, scoreDelta);
+      this.repository.insertTrial(trial, roomId);
       if (produced !== null) {
         this.repository.insertRevision(produced, roomId);
         this.repository.updateCardContent(loop.objectId, produced.payload, finishedAt);
@@ -584,8 +567,10 @@ export class LoopRunner {
       return this.repository.updateLoopProgress(loop.id, iterationsUsed, nextStatus);
     });
 
+    if (raced.variant === null) this.publishVariant(roomId, variant);
     this.hub.publish(roomId, (seq) => ({ type: 'server.checkRunRecorded', seq, run }));
     this.hub.publish(roomId, (seq) => ({ type: 'server.trialRecorded', seq, trial }));
+    this.publishLoopUpdate(roomId, updatedLoop, scoreDelta);
     if (produced !== null) {
       this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision: produced }));
       this.hub.publish(roomId, (seq) => ({
@@ -595,14 +580,7 @@ export class LoopRunner {
       }));
       this.authority.publishStaleness(roomId, loop.objectId);
     }
-    return {
-      variant,
-      run,
-      trial,
-      loop: updatedLoop,
-      scoreDelta,
-      score: { bestScore, bestVariantId },
-    };
+    return { variant, run, trial, loop: updatedLoop };
   }
 
   /** One generator call, with its failures mapped onto the room's error surface. */
@@ -730,9 +708,9 @@ export class LoopRunner {
   }
 
 
-  private variantState(trials: readonly TrialRecord[]): VariantNode['state'] {
+  private variantState(trials: readonly Trial[]): VariantNode['state'] {
     if (trials.length === 0) return 'pending';
-    return trials.some((record) => record.trial.outcome.outcome === 'keep') ? 'kept' : 'discarded';
+    return trials.some((trial) => trial.outcome.outcome === 'keep') ? 'kept' : 'discarded';
   }
 
   /**
@@ -766,25 +744,23 @@ export class LoopRunner {
         `variant ${variant.id} is bound to revision ${variant.revisionId}, not ${baseRevision.revisionId}`,
       );
     }
-    const direction = this.repository.variantDirection(variant.id);
-    if (direction === null) throw new Error(`variant ${variant.id} vanished during a read`);
-    return { variant, params: variant.params, parentVariantId: direction.parentVariantId };
+    return { variant, params: variant.params, parentVariantId: variant.parentVariantId };
   }
 
   private referenceScore(
     loop: AutoresearchLoop,
     parentVariantId: VariantId | null,
-    prior: readonly { readonly trial: Trial }[],
+    prior: readonly Trial[],
   ): number {
     if (parentVariantId !== null) {
       const parentScores = prior
-        .filter((record) => record.trial.variantId === parentVariantId)
-        .map((record) => record.trial.score);
+        .filter((trial) => trial.variantId === parentVariantId)
+        .map((trial) => trial.score);
       const parentBest = bestOf(parentScores, loop.direction);
       if (parentBest !== null) return parentBest;
     }
     const baseline = prior[0];
-    return baseline === undefined ? 0 : baseline.trial.score;
+    return baseline === undefined ? 0 : baseline.score;
   }
 
   private bestVariantOf(measured: readonly Trial[], direction: MetricDirection): VariantId | null {
@@ -798,5 +774,31 @@ export class LoopRunner {
       if (improves) best = trial;
     }
     return best === null ? null : best.variantId;
+  }
+
+  /** One variant, broadcast after it is stored, so a client can never read a gap. */
+  private publishVariant(roomId: RoomId, variant: Variant): void {
+    this.hub.publish(roomId, (seq) => ({ type: 'server.variantCreated', seq, variant }));
+  }
+
+  /**
+   * Where the loop stands after a change: its best measurement, the variant that
+   * produced it, and the delta of the trial that just landed (null when none did).
+   */
+  private publishLoopUpdate(
+    roomId: RoomId,
+    loop: AutoresearchLoop,
+    scoreDelta: number | null,
+  ): void {
+    this.hub.publish(roomId, (seq) => ({
+      type: 'server.loopUpdated',
+      seq,
+      loopId: loop.id,
+      bestScore: loop.bestScore,
+      bestVariantId: loop.bestVariantId,
+      scoreDelta,
+      iterationsUsed: loop.iterationsUsed,
+      status: loop.status,
+    }));
   }
 }

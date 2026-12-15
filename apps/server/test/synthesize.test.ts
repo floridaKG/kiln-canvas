@@ -188,8 +188,9 @@ describe('cherry-pick synthesize', () => {
     expect(result.candidateRevisionId).toBe(result.revision.revisionId);
     expect(result.merge.candidateRevisionId).toBe(result.revision.revisionId);
     expect(result.merge.conflict).toBe('none');
-    // A synthesized candidate is still only a candidate: promotion needs a human.
-    expect(result.merge.status).toBe('ready');
+    // A stored candidate is distinguishable from a merely proposed merge.
+    expect(result.merge.status).toBe('synthesized');
+    expect(result.merge.status).not.toBe('accepted');
     expect(result.merge.acceptedBy).toBeNull();
 
     if (result.revision.payload.type !== 'prototype') {
@@ -238,6 +239,7 @@ describe('cherry-pick synthesize', () => {
     expect(result.candidateRevisionId).toBeNull();
     expect(result.merge.candidateRevisionId).toBeNull();
     expect(result.merge.conflict).toBe('conflicted');
+    // A red attempt stores no candidate, so it is not synthesized.
     expect(result.merge.status).toBe('ready');
     expect(result.merge.status).not.toBe('accepted');
 

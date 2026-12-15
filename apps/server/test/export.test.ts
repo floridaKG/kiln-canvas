@@ -188,6 +188,9 @@ const fixtureSnapshot = RoomSnapshot.parse({
   edges: [],
   stale: [],
   decisions: approvals,
+  loops: [],
+  variants: [],
+  trials: [],
 });
 
 describe('project kit (pure)', () => {

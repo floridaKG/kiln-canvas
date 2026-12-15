@@ -271,6 +271,8 @@ const loop = {
   iterationBudget: 10,
   iterationsUsed: 3,
   status: "running" as const,
+  bestScore: 4.5,
+  bestVariantId: "var_seed1",
   createdAt: NOW,
 };
 
@@ -282,6 +284,8 @@ const variants = [
     label: "bigger hero",
     params: { heroSize: 32, accent: true },
     revisionId: REV_PROTO_1,
+    parentVariantId: null,
+    direction: { label: "bigger hero", rationale: "a 32px hero reads at arm's length" },
     createdAt: NOW,
   },
 ];
@@ -293,6 +297,7 @@ const trials = [
     variantId: "var_seed1",
     runId: "run_seed1",
     score: 4.5,
+    scoreDelta: 0.5,
     outcome: { outcome: "keep" as const, producedRevisionId: REV_PROTO_1 },
     measuredAt: NOW,
   },

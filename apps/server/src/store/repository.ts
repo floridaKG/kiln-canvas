@@ -47,7 +47,6 @@ import {
   decisionFrom,
   edgeFrom,
   loopFrom,
-  loopScoreFrom,
   mergeAttemptFrom,
   mergeFrom,
   numeric,
@@ -59,16 +58,11 @@ import {
   storedTokenFrom,
   text,
   trialFrom,
-  trialRecordFrom,
-  variantDirectionFrom,
   variantFrom,
   variantSourceFrom,
-  type LoopScoreRow,
   type MergeAttemptRow,
   type Row,
   type StoredToken,
-  type TrialRecordRow,
-  type VariantDirectionRow,
 } from './rows.ts';
 
 export type CardPlacement = {
@@ -727,19 +721,6 @@ export class Repository {
     return loop;
   }
 
-  loopScore(loopId: LoopId): LoopScoreRow {
-    const row = this.selectOne('SELECT best_score, best_variant_id FROM loops WHERE id = ?', loopId);
-    if (row === null) throw new Error(`loop ${loopId} does not exist`);
-    return loopScoreFrom(row);
-  }
-
-  loopScores(roomId: RoomId): (LoopScoreRow & { readonly loopId: LoopId })[] {
-    return this.select(
-      'SELECT id, best_score, best_variant_id FROM loops WHERE room_id = ? ORDER BY created_at, id',
-      roomId,
-    ).map((row) => ({ loopId: LoopId.parse(text(row, 'id')), ...loopScoreFrom(row) }));
-  }
-
   updateLoopBest(loopId: LoopId, bestScore: number | null, bestVariantId: VariantId | null): void {
     this.run(
       'UPDATE loops SET best_score = ?, best_variant_id = ? WHERE id = ?',
@@ -749,10 +730,7 @@ export class Repository {
     );
   }
 
-  insertVariant(
-    variant: Variant,
-    direction: { readonly rationale: string | null; readonly parentVariantId: VariantId | null },
-  ): void {
+  insertVariant(variant: Variant): void {
     this.run(
       `INSERT INTO variants (id, loop_id, branch_id, label, params_json, revision_id,
                              parent_variant_id, rationale, created_at)
@@ -763,8 +741,8 @@ export class Repository {
       variant.label,
       JSON.stringify(variant.params),
       variant.revisionId,
-      direction.parentVariantId,
-      direction.rationale,
+      variant.parentVariantId,
+      variant.direction.rationale,
       variant.createdAt,
     );
   }
@@ -788,27 +766,11 @@ export class Repository {
     );
   }
 
-  variantDirections(roomId: RoomId): VariantDirectionRow[] {
-    return this.select(
-      `SELECT v.* FROM variants v JOIN loops l ON l.id = v.loop_id
-       WHERE l.room_id = ? ORDER BY v.created_at, v.id`,
-      roomId,
-    ).map(variantDirectionFrom);
-  }
-
-  variantDirection(variantId: VariantId): VariantDirectionRow | null {
-    const row = this.selectOne('SELECT * FROM variants WHERE id = ?', variantId);
-    return row === null ? null : variantDirectionFrom(row);
-  }
-
-  variantDirectionsForLoop(loopId: LoopId): VariantDirectionRow[] {
-    return this.select(
-      'SELECT * FROM variants WHERE loop_id = ? ORDER BY created_at, id',
-      loopId,
-    ).map(variantDirectionFrom);
-  }
-
-  insertTrial(trial: Trial, roomId: RoomId, scoreDelta: number): void {
+  /** A trial carries its own delta, so the row and the wire shape never diverge. */
+  insertTrial(trial: Trial, roomId: RoomId): void {
+    if (trial.scoreDelta === null) {
+      throw new Error(`trial ${trial.id} has no measured delta to store`);
+    }
     this.run(
       `INSERT INTO trials (id, room_id, loop_id, variant_id, run_id, score, score_delta,
                            outcome_json, measured_at)
@@ -819,7 +781,7 @@ export class Repository {
       trial.variantId,
       trial.runId,
       trial.score,
-      scoreDelta,
+      trial.scoreDelta,
       JSON.stringify(trial.outcome),
       trial.measuredAt,
     );
@@ -852,17 +814,11 @@ export class Repository {
     return sources;
   }
 
-  trialRecords(roomId: RoomId): TrialRecordRow[] {
-    return this.select('SELECT * FROM trials WHERE room_id = ? ORDER BY measured_at, id', roomId).map(
-      trialRecordFrom,
-    );
-  }
-
-  trialsForLoop(loopId: LoopId): TrialRecordRow[] {
+  trialsForLoop(loopId: LoopId): Trial[] {
     return this.select(
       'SELECT * FROM trials WHERE loop_id = ? ORDER BY measured_at, id',
       loopId,
-    ).map(trialRecordFrom);
+    ).map(trialFrom);
   }
 
   // --- cherry-pick merges ---------------------------------------------------
@@ -927,14 +883,16 @@ export class Repository {
   }
 
   /**
-   * Records one synthesis attempt. A pass names the candidate a human may promote;
-   * a fail leaves `candidateRevisionId` null and marks the merge conflicted, so a
-   * red candidate can never be mistaken for a green one.
+   * Records one synthesis attempt. A pass names the candidate a human may promote and
+   * moves the merge to `synthesized`; a fail leaves `candidateRevisionId` null, marks
+   * the merge conflicted and drops it back to `ready`, so a red candidate can never be
+   * mistaken for a green one.
    */
   recordSynthesis(
     mergeId: MergeRequestId,
     input: {
       readonly candidateRevisionId: RevisionId | null;
+      readonly status: CherryPickRequest['status'];
       readonly mergeBranchId: BranchId;
       readonly attemptRevisionId: RevisionId;
       readonly conflict: CherryPickRequest['conflict'];
@@ -942,10 +900,11 @@ export class Repository {
     },
   ): CherryPickRequest {
     this.run(
-      `UPDATE merges SET candidate_revision_id = ?, merge_branch_id = ?, attempt_revision_id = ?,
-                         conflict = ?, updated_at = ?
+      `UPDATE merges SET candidate_revision_id = ?, status = ?, merge_branch_id = ?,
+                         attempt_revision_id = ?, conflict = ?, updated_at = ?
        WHERE id = ?`,
       input.candidateRevisionId,
+      input.status,
       input.mergeBranchId,
       input.attemptRevisionId,
       input.conflict,

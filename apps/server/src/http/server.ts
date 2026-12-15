@@ -21,8 +21,9 @@ export type KilnServerOptions = {
   readonly databasePath: string;
   /**
    * The variant generator. Left out, it is selected from the environment
-   * (`KILN_VARIANT_GENERATOR`, else a Fireworks key decides); tests inject one so no
-   * request ever leaves the process.
+   * (`KILN_VARIANT_GENERATOR`, else a configured provider key decides); tests inject
+   * one so no request ever leaves the process. The choice is resolved once, here, and
+   * handed to both the loop runner and the merge synthesizer.
    */
   readonly variantGenerator?: VariantGenerator;
 };

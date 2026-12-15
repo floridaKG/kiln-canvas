@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CherryPickRequest } from '../src/index.js';
+import { CherryPickRequest, MergeStatus } from '../src/index.js';
 import { REV_4, alexAgent, cherryPick, mayaHuman } from './fixtures.js';
 
 describe('cherry-pick merges', () => {
@@ -38,6 +38,30 @@ describe('cherry-pick merges', () => {
       acceptedBy: mayaHuman,
     });
     expect(parsed.acceptedBy?.kind).toBe('human');
+  });
+
+  it('distinguishes a synthesized candidate from a proposed merge', () => {
+    const synthesized = CherryPickRequest.parse({
+      ...cherryPick,
+      status: 'synthesized',
+      candidateRevisionId: REV_4,
+    });
+    expect(synthesized.status).toBe('synthesized');
+    expect(synthesized.candidateRevisionId).toBe(REV_4);
+    // Still not promoted: synthesis is a candidate, not an acceptance.
+    expect(synthesized.acceptedBy).toBeNull();
+    expect(MergeStatus.safeParse('synthesized').success).toBe(true);
+  });
+
+  it('rejects a synthesized merge that names no candidate revision', () => {
+    expect(CherryPickRequest.safeParse({ ...cherryPick, status: 'synthesized' }).success).toBe(
+      false,
+    );
+  });
+
+  it('rejects a merge status outside the enum', () => {
+    expect(MergeStatus.safeParse('merged').success).toBe(false);
+    expect(CherryPickRequest.safeParse({ ...cherryPick, status: 'merged' }).success).toBe(false);
   });
 
   it('rejects a merge onto the same card', () => {

@@ -5,12 +5,14 @@ import {
   CheckRun,
   CheckSuite,
   CherryPickRequest,
+  Proposal as ProposalSchema,
   Revision,
   Trial,
   Variant,
   type AutoresearchLoop,
   type Card,
   type MergePart,
+  type Proposal,
   type PrototypeContent,
   type RevisionId,
   type RoomId,
@@ -128,6 +130,23 @@ export class RoomApi {
   async acceptMerge(mergeId: string, candidate: SharedRevisionPayload): Promise<CherryPickRequest> {
     return CherryPickRequest.parse(
       await this.call('POST', `/rooms/${this.roomId}/merges/${mergeId}/accept`, { candidate }),
+    );
+  }
+
+  /**
+   * Files a proposal against an explicit base revision. The base is the bound
+   * context the human saw, not whatever the head happens to be at send time.
+   */
+  async createProposal(input: {
+    objectId: string;
+    baseRevisionId: RevisionId;
+    payload: SharedRevisionPayload;
+  }): Promise<Proposal> {
+    return ProposalSchema.parse(
+      await this.call('POST', `/rooms/${this.roomId}/proposals`, {
+        draft: input,
+        origin: { kind: 'direct' },
+      }),
     );
   }
 

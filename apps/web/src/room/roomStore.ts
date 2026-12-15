@@ -22,6 +22,11 @@ interface PendingMove {
 export interface RoomStoreOptions {
   /** Room to join once the socket opens; the server answers with a full snapshot. */
   roomId: RoomId;
+  /**
+   * Agent session labels this client already knows. `AgentActor` carries only the
+   * session id, so without this an agent's action could not name its session.
+   */
+  knownAgentLabels?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -42,6 +47,9 @@ export class RoomStore {
     private readonly transport: RoomTransport,
     private readonly options: RoomStoreOptions,
   ) {
+    if (options.knownAgentLabels !== undefined) {
+      this.data = { ...this.data, agentLabels: new Map(options.knownAgentLabels) };
+    }
     this.unsubscribeEvent = transport.onEvent((event) => this.handleEvent(event));
     this.unsubscribeStatus = transport.onStatus((status) => this.setStatus(status));
   }
@@ -79,6 +87,15 @@ export class RoomStore {
       y,
       zIndex,
     });
+  }
+
+  /**
+   * Broadcasts what this client has selected. It rides the `client.cursor` intent,
+   * which the server accepts but does not fan out (v1 has no cursor event), so the
+   * canvas never claims another browser saw it when it did not.
+   */
+  shareSelection(x: number, y: number): void {
+    this.transport.send({ type: 'client.cursor', roomId: this.options.roomId, x, y });
   }
 
   pinComment(objectId: string, x: number, y: number, body: string): void {

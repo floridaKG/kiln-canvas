@@ -1,4 +1,5 @@
 import type {
+  Sponsor,
   Card,
   CheckResult,
   CheckRun,
@@ -10,6 +11,9 @@ export type CardNodeData = {
   card: Card;
   stale: boolean;
   comments: PinComment[];
+  /** Resolved attribution per author, so a pin names who wrote it. */
+  agentLabels: ReadonlyMap<string, string>;
+  sponsors: readonly Sponsor[];
   checkResults: CheckResult[];
   checkStatus: CheckRun['status'] | null;
 };
@@ -38,6 +42,8 @@ export function toNodes(
   comments: readonly PinComment[],
   staleIds: ReadonlySet<string>,
   checkRuns: readonly CheckRun[],
+  sponsors: readonly Sponsor[] = [],
+  agentLabels: ReadonlyMap<string, string> = new Map(),
 ): CardNode[] {
   const runs = latestRuns(checkRuns);
   return cards.map((card) => {
@@ -52,6 +58,8 @@ export function toNodes(
         comments: comments.filter((comment) => comment.anchor.objectId === card.id),
         checkResults: run?.results ?? [],
         checkStatus: run?.status ?? null,
+        sponsors,
+        agentLabels,
       },
       style: { width: card.width, height: card.height, zIndex: card.zIndex },
       draggable: true,

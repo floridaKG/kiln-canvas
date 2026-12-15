@@ -1,6 +1,7 @@
 import {
   isNewerSequence,
   type ActorIdentity,
+  type AutoresearchLoop,
   type Card,
   type CardDelta,
   type CausalEdge,
@@ -16,6 +17,8 @@ import {
   type ScopedToken,
   type Sponsor,
   type StalenessRecord,
+  type Trial,
+  type Variant,
   type WsServerEvent,
 } from '@kiln/protocol';
 
@@ -43,6 +46,10 @@ export interface RoomData {
   decisions: Decision[];
   presence: PresenceEntry[];
   checkRuns: CheckRun[];
+  /** The loop surface, carried whole by the snapshot so a reconnect rebuilds it. */
+  loops: AutoresearchLoop[];
+  variants: Variant[];
+  trials: Trial[];
   session: SessionInfo | null;
   /** Agent session id -> its label, so an agent is always named, never bare. */
   agentLabels: ReadonlyMap<string, string>;
@@ -62,6 +69,9 @@ export const EMPTY_ROOM_DATA: RoomData = {
   decisions: [],
   presence: [],
   checkRuns: [],
+  loops: [],
+  variants: [],
+  trials: [],
   session: null,
   agentLabels: new Map(),
   error: null,
@@ -127,6 +137,9 @@ export function applyServerEvent(data: RoomData, event: WsServerEvent): RoomData
         edges: snapshot.edges,
         stale: snapshot.stale,
         decisions: snapshot.decisions,
+        loops: snapshot.loops,
+        variants: snapshot.variants,
+        trials: snapshot.trials,
         error: null,
       };
     }
@@ -172,15 +185,35 @@ export function applyServerEvent(data: RoomData, event: WsServerEvent): RoomData
       return { ...data, seq: event.seq, checkRuns: [...others, event.run] };
     }
 
-    case 'server.trialRecorded':
-      // Trials land in the variant tree (L08); advancing seq keeps later deltas ordered.
-      return isNewerSequence(data.seq, event.seq) ? { ...data, seq: event.seq } : data;
+    case 'server.trialRecorded': {
+      if (!isNewerSequence(data.seq, event.seq)) return data;
+      const others = data.trials.filter((trial) => trial.id !== event.trial.id);
+      return { ...data, seq: event.seq, trials: [...others, event.trial] };
+    }
 
-    case 'server.variantCreated':
-    case 'server.loopUpdated':
-      // The variant tree and the loop scoreboard are L08 contract state; this client
-      // does not render them yet, so the events only advance the sequence.
-      return isNewerSequence(data.seq, event.seq) ? { ...data, seq: event.seq } : data;
+    case 'server.variantCreated': {
+      if (!isNewerSequence(data.seq, event.seq)) return data;
+      const others = data.variants.filter((variant) => variant.id !== event.variant.id);
+      return { ...data, seq: event.seq, variants: [...others, event.variant] };
+    }
+
+    case 'server.loopUpdated': {
+      if (!isNewerSequence(data.seq, event.seq)) return data;
+      // The loop event carries only the scoreboard; the trial's own row (score, delta,
+      // outcome) arrives as `server.trialRecorded`, so no number here is invented.
+      const loops = data.loops.map((loop) =>
+        loop.id === event.loopId
+          ? {
+              ...loop,
+              bestScore: event.bestScore,
+              bestVariantId: event.bestVariantId,
+              iterationsUsed: event.iterationsUsed,
+              status: event.status,
+            }
+          : loop,
+      );
+      return { ...data, seq: event.seq, loops };
+    }
 
     case 'server.error':
       return { ...data, error: event.error };

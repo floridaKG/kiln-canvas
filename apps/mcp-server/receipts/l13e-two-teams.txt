@@ -1,0 +1,84 @@
+L13e — the two-team run that closes L13
+=======================================
+Slice: w3-mcp-L13e-two-teams. Lane: mcp (branch lane/mcp).
+Base: main 8b2a5ac (L13b tools, L13c invite modal, L13d re-base) merged before writing.
+
+One spec, one room, four people, three agents: tests/e2e/specs/w3-two-teams.spec.ts.
+It is a single test, because the product claim is a single journey, and every
+negative is asserted against the authority's SQLite rather than against the
+answer the API chose to give.
+
+The run, in order
+-----------------
+1. **Invites.** The owner mints three single-use codes — two members, one observer —
+   and each joiner redeems theirs with no token of their own. Each lands as a
+   distinct sponsor with a distinct badge (asserted: four distinct identities), and
+   each keeps the token the room minted for it.
+2. **The observer's ceiling.** Dev's agent asks for `object:write` and
+   `revision:propose`; the mint is refused 403 and the `agent_sessions` table gains
+   no row. Dev's agent then connects read-only and its write is refused with
+   `out-of-scope` naming `revision:propose`.
+3. **The work.** Cleo's agent writes the brief (a card created in its own sponsor's
+   name, born with revision 1, owner = Cleo). Ana's agent places the prototype beside
+   it through `place_card_beside` (owner = Ana). Cleo's agent adds the tasks card.
+4. **The stale proposal.** Ben's agent proposes a change to Ana's prototype against
+   its head. Cleo's agent proposes a different change to the same card, and Ana —
+   the card's owner, the only human who can — lands and accepts it, so the head moves
+   under Ben. Ben's agent's `read_attention` carries a `stale-proposal` entry with
+   the base he drafted on, the head that superseded it and a reason naming both. One
+   call re-bases the draft: the response keeps the proposal's id, records
+   `previousBaseRevisionId`, re-points the base at the head, returns the merged diff
+   (`source.js`, the section Ben owns) and a **check run that passed**. The stale
+   entry is gone afterwards. Ana lands and accepts the re-based draft.
+5. **Collaboration.** Ben's agent pins a comment to the accepted revision; Ana's agent
+   replies and the reply carries the parent's id. Ben's agent requests a review from
+   Ana pinned to that revision; Ana's agent records `changes_suggested` with a major
+   finding; Ana's agent's attempt at `approved` is refused `unauthorized` with a
+   human-only message and the reviews table gains no row.
+6. **Promotion stayed human.** Exactly two decisions exist for the room and both were
+   recorded by a human; the prototype's revisions are authored `["agent", "human",
+   "human"]` — Ana's agent scaffolded, and only a human's landing moved the head — and
+   the head is the revision Ana accepted. The brief's head never moved at all.
+7. **The export.** `kiln_pull_accepted` returns the accepted SPEC.md (the brief's
+   goals in it), the one accepted prototype at the accepted revision with both the
+   source the humans landed and the behaviour the agents merged in, and the tasks
+   rows. An open draft ("OPEN-DRAFT-MARKER") and a private comment
+   ("PRIVATE-NOTE-MARKER") are provably absent from the serialized kit.
+
+Proofs
+------
+- tests/e2e/specs/w3-two-teams.spec.ts — **1 passed (4.9s)** on a real authority, real
+  tokens, real SQLite; run alone, on `KILN_E2E_PORT=8896 KILN_E2E_WEB_PORT=5178`.
+- Unit, whole workspace after merging main's compare UI: 582 green (protocol 132,
+  web 183, mcp-server 113, server 154).
+  Typecheck clean. Hygiene PASS.
+- Mutations detected, each restored from session-scratch backups with `git status`
+  verified afterwards:
+  - role ceiling removed in `issueAgentToken` → the observer's over-scope mint
+    succeeds and the spec fails on that assertion;
+  - the kit made to ship a room note → "a comment is not part of the accepted work"
+    fails.
+
+Two things the brief says that the product does not do, and what this run does instead
+------------------------------------------------------------------------------------
+1. **"Cleo accepts another proposal on the same card."** Promotion is owner-only: only
+   the card's own sponsor may land and approve. The prototype is Ana's card, so the
+   human who accepts is Ana. The spec does that, and says so in the comment at the
+   step, rather than asserting a capability the authority refuses.
+2. **"Ben's agent proposes and then goes stale."** It goes stale when *another* draft
+   on the same card is accepted first. That draft is Cleo's agent's, accepted by Ana —
+   which is what makes the head move under Ben.
+
+Notes for the integrator
+------------------------
+- `read_attention` frames each entry with the room sequence it arrived at
+  (`{seq, entry}`), not a bare entry list. The spec unwraps; any client that assumes a
+  bare list will silently find nothing.
+- `record_review_verdict` never writes a row for a refused approval, but the refusal
+  arrives as `unauthorized` (the client's mapping of the authority's 403), so a caller
+  keying on `forbidden` will miss it.
+- The `pnpm test` recursive run occasionally reports 7 failures in
+  `apps/server/test/synthesize.test.ts` + `governance.test.ts` when it starts
+  immediately after `pnpm build`; `apps/server` alone is 154/154 and a second full run
+  is green. It is a build/vitest race on `dist`, not a regression — worth a guard in
+  the gate rather than another investigation.

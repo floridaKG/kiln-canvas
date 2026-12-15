@@ -148,7 +148,7 @@ async function call(base: string, method: string, path: string, body?: unknown, 
   return JSON.parse(text) as unknown;
 }
 
-const AGENT_SCOPES = ["room:read", "object:read", "object:write", "revision:propose"];
+const AGENT_SCOPES = ["room:read", "object:read", "object:write", "revision:propose", "review:request"];
 
 async function seed(base: string): Promise<Seeded> {
   const created = (await call(base, "POST", "/rooms", {
@@ -651,10 +651,204 @@ async function main(): Promise<void> {
       `${((reconnectedHttp.output?.["cards"] as unknown[] | undefined) ?? []).length} card(s)`,
     );
 
+    // ---- review request between the two sponsors -------------------------
+    // The human owner lands B's proposed wording as a real revision (promotion is
+    // human-only), then session A requests review pinned to exactly that revision
+    // with B's sponsor as the reviewer.
+    const bPayload = {
+      type: "brief" as const,
+      title: "Shared Brief (B's wording)",
+      bodyMarkdown: "Session B rewrote the constraints.",
+      goals: [{ id: "itm_goal0001", label: "Survive a kill", done: false }],
+      constraints: [{ id: "itm_cons0001", label: "one writer at a time", done: false }],
+      openQuestions: [],
+    };
+    const landed = (await call(
+      base,
+      "POST",
+      `/rooms/${seeded.roomId}/cards/${seeded.briefId}/revisions`,
+      { payload: bPayload },
+      seeded.ownerToken,
+    )) as { revisionId: string };
+    check(landed.revisionId !== seeded.briefRevisionId, "the owner lands session B's wording as a new revision", landed.revisionId);
+
+    const reviewRequest = await tool(reconnectA.client, "request_review", {
+      objectId: seeded.briefId,
+      revisionId: landed.revisionId,
+      reviewerSponsorId: seeded.secondSponsorId,
+    });
+    const review = reviewRequest.output?.["review"] as
+      | { id?: string; revisionId?: string; verdict?: string; reviewerSponsorId?: string }
+      | undefined;
+    check(
+      reviewRequest.ok && review?.revisionId === landed.revisionId && review?.verdict === "pending",
+      "session A pins a review to B's exact revision, naming B's sponsor",
+      review?.id === undefined ? `raw: ${reviewRequest.raw.slice(0, 200)}` : `${review.id} @ ${review.revisionId}`,
+    );
+
+    // B's own agent records findings — an opinion, which an agent may file.
+    const verdict = await call(
+      base,
+      "PATCH",
+      `/rooms/${seeded.roomId}/reviews/${review?.id ?? ""}`,
+      {
+        verdict: "changes_suggested",
+        findings: [{ severity: "major", message: "session B: the constraint needs an owner" }],
+      },
+      seeded.tokenB,
+    ).catch((error: unknown) => ({ status: 0, body: String(error) }));
+    const afterVerdict = (await call(
+      base,
+      "GET",
+      `/rooms/${seeded.roomId}/history`,
+      undefined,
+      seeded.ownerToken,
+    )) as { reviews: Array<{ id: string; verdict: string; findings: Array<{ message: string }>; decidedAt: string | null }> };
+    const decided = afterVerdict.reviews.find((entry) => entry.id === review?.id);
+    check(
+      decided?.verdict === "changes_suggested" && decided?.decidedAt !== null && decided?.findings.length === 1,
+      "session B records changes_suggested with a finding on that review",
+      `${decided?.verdict} · ${decided?.findings.length ?? 0} finding(s) · decidedAt ${decided?.decidedAt === null ? "null" : "set"}`,
+    );
+
+    // But an approval is a human act: the same agent token is refused, and the
+    // review keeps the findings it had.
+    const approvalAttempt = await fetch(`${base}/rooms/${seeded.roomId}/reviews/${review?.id ?? ""}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", authorization: `Bearer ${seeded.tokenB}` },
+      body: JSON.stringify({ verdict: "approved", findings: [] }),
+    });
+    const approvalBody = (await approvalAttempt.text()).slice(0, 160);
+    const afterApproval = (await call(
+      base,
+      "GET",
+      `/rooms/${seeded.roomId}/history`,
+      undefined,
+      seeded.ownerToken,
+    )) as { reviews: Array<{ id: string; verdict: string }> };
+    const unchanged = afterApproval.reviews.find((entry) => entry.id === review?.id);
+    check(
+      approvalAttempt.status === 403 && unchanged?.verdict === "changes_suggested",
+      "an agent approval is refused and the review keeps its findings",
+      `${approvalAttempt.status} ${approvalBody}`,
+    );
+
+    // ---- export: the accepted Project Kit ---------------------------------
+    // A prototype and a tasks card are accepted heads; a draft proposal against
+    // the tasks card must never reach the kit.
+    const prototype = (await call(
+      base,
+      "POST",
+      `/rooms/${seeded.roomId}/cards`,
+      {
+        content: {
+          type: "prototype",
+          title: "Risk gate prototype",
+          source: { html: "<main><h1>Kiln</h1></main>", css: "main{color:#111}", js: "" },
+          viewport: "desktop",
+          checkBar: [
+            {
+              kind: "dom-assertion",
+              checkId: "chk_heading001",
+              label: "heading exists",
+              selector: "h1",
+              assertion: "exists",
+            },
+          ],
+        },
+        x: 700,
+        y: 40,
+        width: 420,
+        height: 320,
+        zIndex: 4,
+      },
+      seeded.ownerToken,
+    )) as { id: string };
+
+    const tasksCard = (await call(
+      base,
+      "POST",
+      `/rooms/${seeded.roomId}/cards`,
+      {
+        content: {
+          type: "tasks",
+          title: "Risk gate tasks",
+          rows: [
+            {
+              id: "itm_task0001",
+              title: "Survive a kill",
+              owner: null,
+              status: "done",
+              acceptanceCriteria: [{ id: "itm_crit0001", label: "state intact", done: true }],
+            },
+          ],
+        },
+        x: 700,
+        y: 400,
+        width: 320,
+        height: 240,
+        zIndex: 5,
+      },
+      seeded.ownerToken,
+    )) as { id: string };
+
+    const tasksHistory = (await call(base, "GET", `/rooms/${seeded.roomId}/history`, undefined, seeded.ownerToken)) as {
+      revisions: Array<{ revisionId: string; objectId: string; seq: number }>;
+    };
+    const tasksHead = tasksHistory.revisions
+      .filter((revision) => revision.objectId === tasksCard.id)
+      .sort((left, right) => right.seq - left.seq)[0];
+
+    const draft = await tool(reconnectA.client, "propose_revision", {
+      objectId: tasksCard.id,
+      baseRevisionId: tasksHead?.revisionId ?? "",
+      payload: {
+        type: "tasks",
+        title: "DRAFT — never accepted",
+        rows: [
+          { id: "itm_task0001", title: "DRAFT ROW", owner: null, status: "todo", acceptanceCriteria: [] },
+        ],
+      },
+    });
+    check(draft.ok, "session A leaves a draft proposal against the tasks card", draft.ok ? "open" : `raw: ${draft.raw.slice(0, 160)}`);
+
+    const exportCall = await tool(reconnectB.client, "kiln_pull_accepted", {
+      roomId: seeded.roomId,
+      objectIds: [seeded.briefId, prototype.id, tasksCard.id],
+    });
+    const kit = exportCall.output?.["kit"] as
+      | {
+          specMarkdown?: string;
+          prototypes?: Array<{ objectId: string; source: { html: string }; title: string }>;
+          tasks?: Array<{ objectId: string; rows: Array<{ id: string; title: string }> }>;
+        }
+      | undefined;
+    const kitText = JSON.stringify(kit ?? {});
+    check(
+      exportCall.ok && (kit?.specMarkdown ?? "").includes("Shared Brief"),
+      "kiln_pull_accepted returns a SPEC.md built from the room's brief",
+      `${(kit?.specMarkdown ?? "").length} chars`,
+    );
+    check(
+      (kit?.prototypes ?? []).length === 1 && (kit?.prototypes?.[0]?.source.html ?? "").includes("<main>"),
+      "the kit carries the accepted prototype's source",
+      `${(kit?.prototypes ?? []).length} prototype(s)`,
+    );
+    check(
+      (kit?.tasks ?? []).length === 1 && (kit?.tasks?.[0]?.rows ?? []).some((row) => row.id === "itm_task0001"),
+      "the kit carries the accepted tasks rows",
+      `${(kit?.tasks?.[0]?.rows ?? []).length} row(s)`,
+    );
+    check(
+      !kitText.includes("DRAFT"),
+      "the kit carries accepted revisions only — the draft never appears",
+      kitText.includes("DRAFT") ? "LEAKED a draft payload" : "no draft payload",
+    );
+
     const final = await snapshot(base, seeded.ownerToken, seeded.roomId);
     check(
-      final.proposals.length === 2 && final.comments.length === 0 && final.decisions.length === 0,
-      "nothing was promoted or decided by the kill: state is the sessions' work only",
+      final.proposals.length === 3 && final.comments.length === 0 && final.decisions.length === 0,
+      "the kill promoted and decided nothing: every proposal is still a proposal",
       `${final.proposals.length} proposal(s), ${final.comments.length} comment(s), ${final.decisions.length} decision(s)`,
     );
 

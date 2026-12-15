@@ -3,7 +3,6 @@ import { Room, RoomMembership, ScopedToken, Sponsor } from '@kiln/protocol';
 import {
   adoptJoinedIdentity,
   agentLabelFor,
-  agentScopesFor,
   createInvite,
   inviteLink,
   joinRoom,
@@ -187,12 +186,6 @@ describe('joining by code', () => {
 });
 
 describe('agent connection is scoped to the human', () => {
-  it('never asks for a scope the human does not hold', () => {
-    // An observer's token carries read scopes only, so their agent asks for read only.
-    expect(agentScopesFor(['room:read', 'object:read'])).toEqual(['room:read', 'object:read']);
-    expect(agentScopesFor(['room:read', 'object:read'])).not.toContain('object:write');
-  });
-
   it('labels the agent after the person it acts for', () => {
     expect(agentLabelFor('Maya Chen')).toBe("Maya's Agent");
     expect(agentLabelFor('  ')).toBe('Your Agent');

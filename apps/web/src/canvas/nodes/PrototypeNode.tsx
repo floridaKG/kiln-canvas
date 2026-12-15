@@ -1,19 +1,34 @@
-import { useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import type { PinComment, PrototypeCard, Sponsor, ViewportMode } from '@kiln/protocol';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import type { PinComment, PrototypeCard, RoomState, Sponsor, ViewportMode } from '@kiln/protocol';
 import type { NodeProps } from '@xyflow/react';
 import type { CardNode } from '../projection';
 import { CardTypeBadge, CheckPill, CheckSummary, StaleBadge, StaleNotice } from '../badges';
 import { attributionOf, attributionText } from '../attribution';
 import { useRoomActions, useSemanticZoom } from '../context';
 import { canProposeFromPin } from '../attention';
+import {
+  changedKeysFor,
+  handlePrototypeRequest,
+  parsePrototypeRequest,
+  SANDBOX_STATES,
+  stateChangedFor,
+  type SandboxState,
+} from '../sandboxBridge';
+import { sandboxDocument } from '../sandboxDocument';
+import kilnRuntimeUrl from 'virtual:kiln-runtime-url';
 import { cn } from '../../lib/cn';
 
 const MOBILE_WIDTH = 390;
+/** Tablet is the middle viewport the brief asks for, between desktop and 390px. */
+const TABLET_WIDTH = 768;
 
-/** Assembles the sandbox document; `srcdoc` keeps it same-origin-less by sandbox flags. */
-function buildDocument(card: PrototypeCard): string {
-  return `<!doctype html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><style>${card.source.css}</style></head><body>${card.source.html}<script>${card.source.js}<\/script></body></html>`;
-}
+/** The three viewport widths a judge can compare. `mobile` is the 390px gate width. */
+const VIEWPORTS = [
+  { mode: 'desktop', label: 'Desktop', width: null },
+  { mode: 'tablet', label: 'Tablet', width: TABLET_WIDTH },
+  { mode: 'mobile', label: 'Mobile', width: MOBILE_WIDTH },
+] as const;
+type ViewportChoice = (typeof VIEWPORTS)[number]['mode'];
 
 function PinOverlay({
   card,
@@ -137,14 +152,85 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
   if (card.type !== 'prototype') return null;
   const { tier } = useSemanticZoom();
   const { rippleForward, rippleBackFromComment } = useRoomActions();
-  const [mode, setMode] = useState<ViewportMode>(card.viewport);
+  const [mode, setMode] = useState<ViewportChoice>(card.viewport === 'mobile' ? 'mobile' : 'desktop');
+  const [mockupState, setMockupState] = useState<SandboxState>('default');
+  const [stateError, setStateError] = useState<string | null>(null);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  // The bridge host reads the newest state at call time, so a request that lands
+  // after a snapshot sees the snapshot's values rather than the render's.
+  const stateRef = useRef<RoomState>(data.roomState);
+  stateRef.current = data.roomState;
+
+  const { writeState, canWriteState } = useRoomActions();
+  const scope = useMemo(() => ({ cardId: card.id, roomId: card.roomId }), [card.id, card.roomId]);
+
+  // One listener per frame answers reads, performs writes, and reports refusals. It
+  // is bound to this frame's window and this app's origin, so another window's
+  // messages are ignored even if they arrive.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const frame = frameRef.current;
+      if (frame === null || event.source !== frame.contentWindow) return;
+      if (event.origin !== window.location.origin) return;
+      const request = parsePrototypeRequest(event.data);
+      if (request === null) return;
+      void handlePrototypeRequest(
+        {
+          scope,
+          currentState: () => stateRef.current,
+          canWrite: canWriteState,
+          write: (name, value) => writeState(scope.cardId, name, value),
+        },
+        request,
+      ).then((outcome) => {
+        if (outcome.kind === 'wrote') {
+          setStateError(null);
+          return;
+        }
+        if (outcome.kind !== 'reply') return;
+        // A refusal is shown to the human next to the controls, and sent back so the
+        // prototype can roll its optimistic value back if it wants to.
+        if (outcome.message.type === 'kiln.state.refused' && outcome.message.reason !== 'ready') {
+          setStateError(outcome.message.reason);
+        }
+        frame.contentWindow?.postMessage(outcome.message, window.location.origin);
+      });
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [scope, writeState, canWriteState]);
+
+  // The viewport and mockup state travel into the frame whenever either changes, so
+  // a prototype reads them from the bridge instead of from its own URL.
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (frame === null || frame.contentWindow === null) return;
+    frame.contentWindow.postMessage(
+      { type: 'kiln.mode', state: mockupState, viewport: mode },
+      window.location.origin,
+    );
+  }, [mockupState, mode]);
+
+  // A snapshot can change this card's keys; the frame hears about its own only, so a
+  // value another card wrote never appears here.
+  const previousState = useRef<RoomState>(data.roomState);
+  useEffect(() => {
+    const frame = frameRef.current;
+    const before = previousState.current;
+    previousState.current = data.roomState;
+    if (frame === null || frame.contentWindow === null) return;
+    for (const key of changedKeysFor(scope, data.roomState, before)) {
+      const message = stateChangedFor(scope, data.roomState, key);
+      if (message !== null) frame.contentWindow.postMessage(message, window.location.origin);
+    }
+  }, [data.roomState, scope]);
   const [pinning, setPinning] = useState(false);
   const [interactive, setInteractivity] = useState(false);
   // The pin whose reverse ripple the human is composing, keyed by comment id.
   const [quoting, setQuoting] = useState<string | null>(null);
 
   const desktopWidth = card.width;
-  const stageWidth = mode === 'mobile' ? MOBILE_WIDTH : desktopWidth;
+  const stageWidth = VIEWPORTS.find((choice) => choice.mode === mode)?.width ?? desktopWidth;
   const pending = data.checkStatus === null;
   const resultsByCheck = new Map(data.checkResults.map((result) => [result.checkId, result]));
   // Only a pin anchored to a revision of this prototype can teach the brief
@@ -166,22 +252,51 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
         </h2>
         {data.stale ? <StaleBadge reason={data.staleReason} /> : null}
         <div className="flex items-center gap-1 rounded-md border border-rule bg-paper p-0.5">
-          {(['desktop', 'mobile'] as const).map((option) => (
+          {VIEWPORTS.map((option) => (
             <button
-              key={option}
+              key={option.mode}
               type="button"
-              onClick={() => setMode(option)}
+              onClick={() => setMode(option.mode)}
               className={cn(
                 'rounded px-2 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.1em] transition-colors',
-                mode === option ? 'bg-ink text-paper' : 'text-ink-faint hover:text-ink',
+                mode === option.mode ? 'bg-ink text-paper' : 'text-ink-faint hover:text-ink',
               )}
-              aria-pressed={mode === option}
+              aria-pressed={mode === option.mode}
             >
-              {option === 'desktop' ? 'Desktop' : `Mobile ${MOBILE_WIDTH}`}
+              {option.label}
             </button>
           ))}
         </div>
       </header>
+
+      {/* The four states of one mockup, so a judge sees all of them without editing
+          the prototype. The prototype reads this through the bridge. */}
+      <div
+        className="flex items-center gap-1 border-b border-rule bg-paper px-3 py-1.5"
+        role="group"
+        aria-label="Mockup state"
+      >
+        {SANDBOX_STATES.map((option) => (
+          <button
+            key={option}
+            type="button"
+            onClick={() => setMockupState(option)}
+            className={cn(
+              'rounded px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.1em] transition-colors',
+              mockupState === option ? 'bg-accent-soft text-accent' : 'text-ink-faint hover:text-ink',
+            )}
+            aria-pressed={mockupState === option}
+            data-mockup-state={option}
+          >
+            {option}
+          </button>
+        ))}
+        {stateError === null ? null : (
+          <span className="ml-1 truncate text-[10px] text-danger" data-state-error="true">
+            {stateError}
+          </span>
+        )}
+      </div>
 
       {data.stale ? (
         <StaleNotice
@@ -203,8 +318,16 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
             style={{ width: stageWidth, height: tier === 'far' ? 240 : undefined }}
           >
             <iframe
+              ref={frameRef}
               title={`${card.title} live prototype`}
-              srcDoc={buildDocument(card)}
+              srcDoc={sandboxDocument({
+                appOrigin: window.location.origin,
+                cardId: card.id,
+                roomId: card.roomId,
+                runtimeUrl: kilnRuntimeUrl,
+                html: card.source.html,
+                css: card.source.css,
+              })}
               // `allow-forms` is needed for mockups whose JS handles submit; without
               // it the browser refuses the submit event entirely. `allow-same-origin`
               // stays off, so the frame keeps an opaque origin and cannot touch the app.
@@ -233,7 +356,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
                 comments={data.comments}
                 sponsors={data.sponsors}
                 agentLabels={data.agentLabels}
-                mode={mode}
+                mode={mode === 'mobile' ? 'mobile' : 'desktop'}
                 pinning={pinning}
                 onTogglePinning={() => setPinning(false)}
               />
@@ -357,7 +480,3 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
   );
 }
 
-/** Exported for tests: the exact document the sandbox renders. */
-export function prototypeDocumentForTest(card: PrototypeCard): string {
-  return buildDocument(card);
-}

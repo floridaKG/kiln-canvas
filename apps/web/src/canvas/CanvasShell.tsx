@@ -54,6 +54,7 @@ function CanvasInner({
         snapshot.data.sponsors,
         snapshot.data.agentLabels,
         causal,
+        snapshot.data.state,
       ),
     [
       snapshot.data.cards,
@@ -63,6 +64,7 @@ function CanvasInner({
       snapshot.data.sponsors,
       snapshot.data.agentLabels,
       causal,
+      snapshot.data.state,
     ],
   );
 

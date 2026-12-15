@@ -1,6 +1,8 @@
 import { DeterministicVariantGenerator } from './deterministic.ts';
 import { OpenAiCompatibleVariantGenerator } from './openai-compatible.ts';
 import { hasVariantProviderKey, resolveVariantProvider } from './provider.ts';
+import { DeterministicRippleDrafter, type RippleDrafter } from './ripple.ts';
+import { OpenAiCompatibleRippleDrafter } from './ripple-openai.ts';
 import type { VariantGenerator } from './seam.ts';
 
 /**
@@ -54,4 +56,22 @@ export function variantGeneratorFromEnv(env: Env = process.env): VariantGenerato
     );
   }
   return new OpenAiCompatibleVariantGenerator(provider);
+}
+
+/**
+ * The ripple drafter follows the same choice as the variant generator: a configured
+ * key means the OpenAI-compatible client, no key means the deterministic
+ * reconciliation. A provider that is configured but unreachable still falls back, so
+ * the choice never leaves a ripple click with nothing to propose.
+ */
+export function rippleDrafterFromEnv(env: Env = process.env): RippleDrafter {
+  const kind = selectGeneratorKind(env);
+  if (kind === 'deterministic') return new DeterministicRippleDrafter();
+  const provider = resolveVariantProvider(env);
+  if (provider === null) {
+    throw new Error(
+      'KILN_VARIANT_GENERATOR=provider needs KILN_VARIANT_API_KEY (or FIREWORKS_API_KEY, or OPENAI_API_KEY) to be set',
+    );
+  }
+  return new OpenAiCompatibleRippleDrafter(provider);
 }

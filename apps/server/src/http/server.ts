@@ -7,7 +7,8 @@ import { Authority } from '../authority.ts';
 import { authenticate, authorize, bearerSecret, requireMembership } from '../auth.ts';
 import { invalid, notFound, toErrorEnvelope } from '../errors.ts';
 import { LoopRunner } from '../loops.ts';
-import { variantGeneratorFromEnv } from '../generation/select.ts';
+import { rippleDrafterFromEnv, variantGeneratorFromEnv } from '../generation/select.ts';
+import type { RippleDrafter } from '../generation/ripple.ts';
 import type { VariantGenerator } from '../generation/seam.ts';
 import { createRoomToolClient } from '../mcp/room-client.ts';
 import { createStoreTokenVerifier } from '../mcp/verifier.ts';
@@ -26,6 +27,12 @@ export type KilnServerOptions = {
    * handed to both the loop runner and the merge synthesizer.
    */
   readonly variantGenerator?: VariantGenerator;
+  /**
+   * The ripple drafter: what turns a stale card into a real draft of its own content.
+   * Left out, it is selected from the same environment as the variant generator, and
+   * a test injects the deterministic one so no request leaves the process.
+   */
+  readonly rippleDrafter?: RippleDrafter;
 };
 
 export type BoundAddress = {
@@ -93,8 +100,9 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
 export function createKilnServer(options: KilnServerOptions): KilnServer {
   const repository = new Repository(options.databasePath);
   const hub = new RoomHub(repository);
-  const authority = new Authority(repository, hub);
   const generator = options.variantGenerator ?? variantGeneratorFromEnv();
+  const drafter = options.rippleDrafter ?? rippleDrafterFromEnv();
+  const authority = new Authority(repository, hub, drafter);
   const loops = new LoopRunner(repository, hub, authority, generator);
   const merges = new MergeSynthesizer(repository, hub, authority, generator);
   const tools = createRoomToolClient({ authority, repository });

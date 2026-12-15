@@ -26,6 +26,7 @@ import {
   CreateProposalBody,
   CreateRoomBody,
   CreateVariantBody,
+  ForwardRippleBody,
   IssueTokenBody,
   LandRevisionBody,
   McpToolCallBody,
@@ -35,6 +36,7 @@ import {
   RaceBody,
   RecordTrialBody,
   RequestReviewBody,
+  ReverseRippleBody,
   SynthesizeBody,
   TokenIntrospectionResponse,
   UpdateCardBody,
@@ -302,6 +304,44 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
             CreateProposalBody.parse(body),
           ),
         ),
+    },
+    {
+      // One click on a moved brief: the server finds every stale dependent, drafts a
+      // real change to that dependent's own content and persists one proposal per edge.
+      // 201 when at least one row was written, 200 when the same ripples already exist.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'ripples', 'forward'],
+      auth: 'required',
+      handler: async ({ params, body, session }) => {
+        const result = await authority.forwardRipple(
+          session,
+          RoomId.parse(param(params, 'roomId')),
+          ForwardRippleBody.parse(body),
+        );
+        return result.createdProposalIds.length > 0 ? created(result) : ok(result);
+      },
+    },
+    {
+      // A pin comment promoted back to the brief and tasks cards that drove the card.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'ripples', 'reverse'],
+      auth: 'required',
+      handler: async ({ params, body, session }) => {
+        const result = await authority.reverseRipple(
+          session,
+          RoomId.parse(param(params, 'roomId')),
+          ReverseRippleBody.parse(body),
+        );
+        return result.createdProposalIds.length > 0 ? created(result) : ok(result);
+      },
+    },
+    {
+      // Scoped to the caller's sponsor: nothing outside it is ever in the answer.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'attention'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(authority.attention(session, RoomId.parse(param(params, 'roomId')))),
     },
     {
       method: 'POST',

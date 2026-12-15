@@ -124,6 +124,26 @@ export const CreateProposalBody = z.strictObject({
 });
 export type CreateProposalBody = z.infer<typeof CreateProposalBody>;
 
+/**
+ * A forward ripple names the upstream revision that moved and nothing else. The
+ * dependents, their edges and the drafted content are all derived server-side, so
+ * there is no field here a caller could use to claim the ripple's content.
+ */
+export const ForwardRippleBody = z.strictObject({
+  sourceObjectId: ObjectId,
+  sourceRevisionId: RevisionId,
+});
+export type ForwardRippleBody = z.infer<typeof ForwardRippleBody>;
+
+/**
+ * A reverse ripple names the pin comment. The prototype it is pinned to, the
+ * upstream brief and tasks cards, and the drafted content are derived server-side.
+ */
+export const ReverseRippleBody = z.strictObject({
+  commentId: CommentId,
+});
+export type ReverseRippleBody = z.infer<typeof ReverseRippleBody>;
+
 export const PinCommentBody = z.strictObject({
   anchor: CommentAnchor,
   body: boundedString(4000),

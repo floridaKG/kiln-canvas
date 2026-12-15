@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WsServerEvent, type Card, type Room } from '@kiln/protocol';
 import { WebSocket, type RawData } from 'ws';
+import type { RippleDrafter } from '../src/generation/ripple.ts';
 import type { VariantGenerator } from '../src/generation/seam.ts';
 import { createKilnServer } from '../src/index.ts';
 import type { AddedMemberResponse, CreatedRoomResponse, IssuedTokenResponse } from '../src/schemas.ts';
@@ -27,6 +28,8 @@ export type ServerOptions = {
   readonly cleanup?: () => void;
   /** Injected so a test never depends on, or reaches for, the network. */
   readonly variantGenerator?: VariantGenerator;
+  /** Injected for the same reason: a ripple draft must never call out in a test. */
+  readonly rippleDrafter?: RippleDrafter;
 };
 
 export function tempDatabasePath(): { readonly databasePath: string; readonly cleanup: () => void } {
@@ -44,6 +47,7 @@ export async function startServer(options: ServerOptions = {}): Promise<TestServ
   const kiln = createKilnServer({
     databasePath,
     ...(options.variantGenerator === undefined ? {} : { variantGenerator: options.variantGenerator }),
+    ...(options.rippleDrafter === undefined ? {} : { rippleDrafter: options.rippleDrafter }),
   });
   const bound = await kiln.listen(0);
   return {

@@ -1,5 +1,6 @@
 import type { ActorIdentity, CheckResult, LiveCheck } from '@kiln/protocol';
 import { cn } from '../lib/cn';
+import { attributionText, type Attribution, type PresenceGroup } from './attribution';
 
 export function sponsorInitials(displayName: string): string {
   return displayName
@@ -110,6 +111,82 @@ export function CardTypeBadge({ type }: { type: 'brief' | 'prototype' | 'tasks' 
   return (
     <span className="rounded-sm border border-rule bg-paper px-1.5 py-px font-mono text-[9.5px] uppercase tracking-[0.12em] text-ink-faint">
       {label}
+    </span>
+  );
+}
+
+/**
+ * Attribution for one action. A human is their sponsor. An agent is its sponsor
+ * with a named session marker, so an agent's work never reads as the human's own
+ * and two sponsors' agents can never be confused.
+ */
+export function AttributionChip({
+  attribution,
+  compact = false,
+  className,
+}: {
+  attribution: Attribution;
+  compact?: boolean;
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn('inline-flex min-w-0 items-center gap-1.5 text-[11px]', className)}
+      title={attributionText(attribution)}
+      data-attribution={attribution.kind}
+      data-agent-session={attribution.agentSessionId ?? undefined}
+    >
+      <span
+        className="grid size-[18px] flex-none place-items-center rounded-full text-[8.5px] font-semibold text-white"
+        style={{ backgroundColor: attribution.color }}
+        aria-hidden="true"
+      >
+        {attribution.initials}
+      </span>
+      {compact ? null : (
+        <span className="truncate max-w-[120px] text-ink-soft">{attribution.displayName}</span>
+      )}
+      {attribution.kind === 'agent' ? (
+        <span
+          className="inline-flex min-w-0 items-center gap-1 rounded-sm border border-dashed px-1 py-px font-mono text-[9px] tracking-wide"
+          style={{ borderColor: attribution.color, color: attribution.color }}
+        >
+          <span aria-hidden="true">◇</span>
+          <span className="truncate max-w-[110px]">{attribution.agentLabel}</span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * A human and their own agents as one pair: the human first, that sponsor's agents
+ * indented beneath in the same colour.
+ */
+export function SponsorPair({ group }: { group: PresenceGroup }) {
+  return (
+    <span className="inline-flex flex-col leading-tight" data-sponsor={group.badge}>
+      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-ink-soft">
+        <span
+          className="grid size-[18px] place-items-center rounded-full text-[8.5px] font-semibold text-white"
+          style={{ backgroundColor: group.color }}
+          aria-hidden="true"
+        >
+          {group.initials}
+        </span>
+        {group.human === null ? `${group.displayName} (away)` : group.displayName}
+      </span>
+      {group.agents.map((agent) => (
+        <span
+          key={agent.agentSessionId ?? agent.key}
+          className="ml-[9px] inline-flex items-center gap-1 border-l pl-2 font-mono text-[9px] tracking-wide"
+          style={{ borderColor: group.color, color: group.color }}
+          data-agent-session={agent.agentSessionId ?? undefined}
+        >
+          <span aria-hidden="true">◇</span>
+          <span className="truncate max-w-[104px]">{agent.agentLabel}</span>
+        </span>
+      ))}
     </span>
   );
 }

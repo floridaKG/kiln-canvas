@@ -1,4 +1,5 @@
 import {
+  AgentSession,
   Card,
   Room,
   RoomSnapshot,
@@ -20,6 +21,8 @@ export interface BootstrappedRoom {
   ownerSponsor: Sponsor;
   agentToken: string;
   agentScopedToken: ScopedToken;
+  /** The session the issued agent token is bound to, including its display label. */
+  agentSession: AgentSession;
   cards: Card[];
   /** Link another browser can open to join this same room. */
   joinLink: string;
@@ -99,6 +102,9 @@ export async function bootstrapRoom(options: BootstrapOptions = {}): Promise<Boo
   );
   const agentToken = asString(agent['token'], 'agent token');
   const agentScopedToken = ScopedToken.parse(agent['scopedToken']);
+  // The label ("Alex's Agent") only exists on the session, so keep it: attribution
+  // must name the session, never a bare "agent".
+  const agentSession = AgentSession.parse(agent['agentSession']);
 
   const placements = [
     { x: 0, y: 40, width: 400, height: 360, zIndex: 1 },
@@ -137,6 +143,7 @@ export async function bootstrapRoom(options: BootstrapOptions = {}): Promise<Boo
     ownerSponsor,
     agentToken,
     agentScopedToken,
+    agentSession,
     cards,
     joinLink: roomLink({ roomId, token: ownerToken }),
   };
@@ -219,6 +226,7 @@ export async function openRoom(options: BootstrapOptions = {}): Promise<Bootstra
         ownerSponsor,
         agentToken: agent.token,
         agentScopedToken: agent.scopedToken,
+        agentSession: agent.agentSession,
         cards: snapshot.cards,
         joinLink: roomLink({ roomId: stored.roomId, token: stored.token }),
       };
@@ -235,7 +243,7 @@ async function issueAgentToken(
   origin: string,
   roomId: RoomId,
   ownerToken: string,
-): Promise<{ token: string; scopedToken: ScopedToken }> {
+): Promise<{ token: string; scopedToken: ScopedToken; agentSession: AgentSession }> {
   const agent = asRecord(
     await call(origin, 'POST', `/rooms/${roomId}/tokens`, {
       token: ownerToken,
@@ -249,5 +257,6 @@ async function issueAgentToken(
   return {
     token: asString(agent['token'], 'agent token'),
     scopedToken: ScopedToken.parse(agent['scopedToken']),
+    agentSession: AgentSession.parse(agent['agentSession']),
   };
 }

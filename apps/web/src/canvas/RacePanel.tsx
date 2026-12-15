@@ -252,6 +252,7 @@ export function RacePanel({
                 label={keptNode.variant.label}
                 kept={keptNode.state === 'kept'}
                 shot={shot}
+                shotKey={shotRevisionId ?? ''}
                 receipts={keptReceipts}
                 receiptsNote={
                   keptRun === null

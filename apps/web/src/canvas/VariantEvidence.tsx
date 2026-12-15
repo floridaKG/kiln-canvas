@@ -8,8 +8,12 @@ import { cn } from '../lib/cn';
  * object URL. The bearer travels in a header, so the image is fetched rather than
  * pointed at by `src`: a token in a URL is exactly what this app must never do.
  * The URL is revoked when the viewport changes or the panel closes.
+ *
+ * The effect keys on the viewport and a stable request id, not on the request
+ * object: a parent that rebuilds that object each render would otherwise cancel
+ * every in-flight fetch and leave the panel loading forever.
  */
-function useScreenshot(request: ShotRequest | null): ShotState {
+function useScreenshot(request: ShotRequest | null, requestKey: string): ShotState {
   const [state, setState] = useState<ShotState>({ kind: 'loading' });
   const viewport = request?.viewport;
 
@@ -38,7 +42,9 @@ function useScreenshot(request: ShotRequest | null): ShotState {
       live = false;
       if (url !== null) URL.revokeObjectURL(url);
     };
-  }, [request, viewport]);
+    // `request` is read, not tracked: `requestKey` is what identifies it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestKey, viewport]);
 
   return state;
 }
@@ -100,6 +106,8 @@ export interface VariantEvidenceProps {
   kept: boolean;
   /** Null when the variant produced no kept revision at all. */
   shot: ShotRequest | null;
+  /** Stable identity of the revision being shown, so the fetch keys on data not objects. */
+  shotKey: string;
   receipts: readonly CheckReceipt[];
   /** Shown when this tab has no run for the variant, so absence is explained. */
   receiptsNote: string | null;
@@ -110,15 +118,24 @@ export interface VariantEvidenceProps {
  * the evaluator takes, and the named functional receipts from the run that
  * measured it.
  */
-export function VariantEvidence({ label, kept, shot, receipts, receiptsNote }: VariantEvidenceProps) {
+export function VariantEvidence({
+  label,
+  kept,
+  shot,
+  shotKey,
+  receipts,
+  receiptsNote,
+}: VariantEvidenceProps) {
   const [viewport, setViewport] = useState<ScreenshotViewport>('desktop');
   const request = shot === null ? null : { ...shot, viewport };
-  const state = useScreenshot(request);
+  const state = useScreenshot(request, shotKey);
 
   return (
     <section className="rounded-lg border border-rule bg-white" aria-label={`Evidence for ${label}`}>
       <header className="flex items-center gap-2 border-b border-rule-soft px-2.5 py-1.5">
-        <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-faint">Kept variant</span>
+        <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-faint">
+          {kept ? 'Kept variant' : 'Measured variant'}
+        </span>
         <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-ink">{label}</span>
         <div className="flex gap-1" role="tablist" aria-label="Screenshot viewport">
           {(['desktop', 'mobile'] as const).map((mode) => (

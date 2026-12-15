@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { RoomId } from '@kiln/protocol';
+import type { CheckRun } from '@kiln/protocol';
 import { EMPTY_ROOM_STATE } from '@kiln/protocol';
 import { openRoom, postJoinUrl, redeemInvite, type OpenedRoom } from './room/bootstrap';
 import {
@@ -318,18 +319,25 @@ export default function App() {
     loopId: string | null;
     frontier: LoopFrontier | null;
     labels: ReadonlyMap<string, string>;
+    /** Runs read from the room's history, because the snapshot does not carry them. */
+    runs: readonly CheckRun[];
     error: string | null;
-  }>({ loopId: null, frontier: null, labels: new Map(), error: null });
+  }>({ loopId: null, frontier: null, labels: new Map(), runs: [], error: null });
 
-  /** Reads the frontier and its suite; only ever the server's numbers. */
+  /** Reads the frontier, its suite and the room's runs; only ever the server's numbers. */
   const loadFrontier = async (loopId: string) => {
     if (api === null) return;
     try {
-      const [frontier, tree] = await Promise.all([api.frontier(loopId), api.loopTree(loopId)]);
+      const [frontier, tree, runs] = await Promise.all([
+        api.frontier(loopId),
+        api.loopTree(loopId),
+        api.checkRuns(),
+      ]);
       setFrontierPanel({
         loopId,
         frontier,
         labels: checkLabelsOf(tree.suite),
+        runs,
         error: null,
       });
     } catch (error) {
@@ -1156,7 +1164,7 @@ export default function App() {
                     frontier={frontierPanel.frontier}
                     frontierError={frontierPanel.error}
                     checkLabels={frontierPanel.labels}
-                    runs={data.checkRuns}
+                    runs={frontierPanel.runs.length > 0 ? frontierPanel.runs : data.checkRuns}
                     loadShot={
                       api === null
                         ? null

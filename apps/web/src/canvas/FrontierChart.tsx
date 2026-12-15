@@ -37,12 +37,14 @@ export function FrontierChart({ frontier }: { frontier: LoopFrontier }) {
   return (
     <figure className="m-0" aria-label="Score frontier">
       <svg
-        width={WIDTH}
-        height={HEIGHT}
+        // The panel that hosts this is narrow, so the drawing scales to its box
+        // rather than overflowing it: the viewBox carries the coordinates.
+        width="100%"
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+        preserveAspectRatio="xMidYMid meet"
         role="img"
         aria-label={`${frontier.metricName} frontier over ${plot.points.length} trials, ${frontier.direction}`}
-        className="overflow-visible"
+        className="block h-auto overflow-visible"
       >
         {/* The running best, as the server computed it point by point. */}
         <path

@@ -149,6 +149,17 @@ export class RoomApi {
   }
 
   /**
+   * The room's history, which is the only read that carries `checkRuns`: the
+   * snapshot does not, and live run events are gone after a reload. The panel
+   * needs them to show a variant's receipts, so it reads this once per loop.
+   */
+  async checkRuns(): Promise<CheckRun[]> {
+    const body = asRecord(await this.call('GET', `/rooms/${this.roomId}/history`), 'room history');
+    const runs = Array.isArray(body['checkRuns']) ? body['checkRuns'] : [];
+    return runs.map((run) => CheckRun.parse(run));
+  }
+
+  /**
    * The loop's score frontier: the server's own points, in its measurement order,
    * each with the running best it computed. Nothing here re-derives a score.
    */

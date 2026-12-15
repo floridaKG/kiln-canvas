@@ -9,15 +9,19 @@ import {
   Decision,
   PinComment,
   Proposal,
+  ProposalComparison,
   ReviewRequest,
   Revision,
+  RevisionComparison,
   RippleResponse,
   Room,
   RoomMembership,
   RoomSnapshot,
   ScopedToken,
   Sponsor,
+  diffCardContent,
   evaluateStaleness,
+  validateRevisionChain,
   type AttentionEntryKind,
   type CapabilityAction,
   type Card,
@@ -70,8 +74,11 @@ import type { RoomHub } from './realtime/hub.ts';
 import { forwardRippleOrigin, reverseRippleOrigin } from './ripple.ts';
 import {
   DEFAULT_ROOM_SETTINGS,
+  CardHistoryResponse,
+  RestoreResponse,
   type AddMemberBody,
   type AddedMemberResponse,
+  type CompareQuery,
   type CreateBranchBody,
   type CreateCardBody,
   type CreateEdgeBody,
@@ -87,6 +94,7 @@ import {
   type RecordDecisionBody,
   type RecordReviewVerdictBody,
   type RequestReviewBody,
+  type RestoreRevisionBody,
   type ReverseRippleBody,
   type RoomHistoryResponse,
   type UpdateCardBody,
@@ -285,6 +293,143 @@ export class Authority {
 
   currentSeq(roomId: RoomId): RoomSeq {
     return this.repository.seq(roomId);
+  }
+
+  /**
+   * One card's own chain, in `seq` order. The chain is validated before it is
+   * returned, so a gap or a repeat is a server fault rather than a history a UI would
+   * happily list as restorable points.
+   */
+  cardHistory(session: Session, roomId: RoomId, objectId: ObjectId): CardHistoryResponse {
+    const card = this.requireCard(roomId, objectId);
+    this.permit(session, 'room.read', roomId, card.ownerSponsorId);
+    const revisions = this.repository.revisionsForObject(objectId);
+    const chain = validateRevisionChain(revisions);
+    if (!chain.ok) {
+      throw new Error(
+        `card ${objectId} does not have a contiguous revision chain: ${JSON.stringify(chain.errors)}`,
+      );
+    }
+    return CardHistoryResponse.parse({
+      objectId,
+      headRevisionId: chain.head === null ? null : chain.head.revisionId,
+      revisions,
+    });
+  }
+
+  /**
+   * Compare, computed once on the server. Two revisions of one card, or one proposal
+   * against the revision it was drafted on; either way the typed diff is derived here,
+   * so every client renders the same entries instead of re-deriving them.
+   */
+  compare(
+    session: Session,
+    roomId: RoomId,
+    query: CompareQuery,
+  ): RevisionComparison | ProposalComparison {
+    const room = this.requireRoom(roomId);
+    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+
+    if ('proposalId' in query) {
+      const proposal = this.repository.proposal(query.proposalId);
+      if (proposal === null || proposal.roomId !== roomId) {
+        throw notFound(`proposal ${query.proposalId} is not in room ${roomId}`);
+      }
+      this.requireCard(roomId, proposal.objectId);
+      const baseRevision = this.repository.revision(proposal.baseRevisionId);
+      // A proposal whose base no longer resolves has nothing to be compared against:
+      // its diff would be against a revision the room cannot show.
+      if (baseRevision === null || baseRevision.objectId !== proposal.objectId) {
+        throw notFound(
+          `proposal ${proposal.id} names base revision ${proposal.baseRevisionId}, which no longer resolves on card ${proposal.objectId}`,
+        );
+      }
+      return ProposalComparison.parse({
+        objectId: proposal.objectId,
+        baseRevision,
+        proposal,
+        diff: diffCardContent(baseRevision.payload, proposal.payload),
+      });
+    }
+
+    this.requireCard(roomId, query.objectId);
+    const left = this.requireComparableRevision(query.objectId, query.leftRevisionId);
+    const right = this.requireComparableRevision(query.objectId, query.rightRevisionId);
+    return RevisionComparison.parse({
+      objectId: query.objectId,
+      left,
+      right,
+      diff: diffCardContent(left.payload, right.payload),
+    });
+  }
+
+  /**
+   * Restore by appending. The named old revision is never rewritten: its payload comes
+   * back as a new head whose parent is the current head, so the chain stays contiguous
+   * and every landed revision keeps its identity.
+   */
+  restoreRevision(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    input: RestoreRevisionBody,
+  ): RestoreResponse {
+    const card = this.requireCard(roomId, objectId);
+    // `revision.restore` is human-only inside checkCapability, so an agent is refused
+    // here whatever scopes its token carries.
+    this.permit(session, 'revision.restore', roomId, card.ownerSponsorId);
+    const target = this.repository.revision(input.revisionId);
+    if (target === null || target.objectId !== objectId) {
+      throw notFound(`revision ${input.revisionId} is not a revision of card ${objectId}`);
+    }
+    const head = this.repository.headRevision(objectId);
+    if (head === null) throw invalid(`card ${objectId} has no revisions`);
+    if (input.baseRevisionId !== head.revisionId) {
+      throw staleBaseConflict({
+        objectId,
+        baseRevisionId: input.baseRevisionId,
+        currentRevisionId: head.revisionId,
+      });
+    }
+    const decidedBy = requireHuman(session, 'restoring a revision');
+    const createdAt = now();
+    const decision = Decision.parse({
+      id: newDecisionId(),
+      objectId,
+      revisionId: target.revisionId,
+      baseRevisionId: input.baseRevisionId,
+      kind: 'restore',
+      decidedBy,
+      rationale: `Restored revision ${target.revisionId} (seq ${target.seq}) as a new head`,
+      createdAt,
+    });
+    const revision = Revision.parse({
+      revisionId: newRevisionId(),
+      objectId,
+      parentRevisionId: head.revisionId,
+      seq: head.seq + 1,
+      author: decidedBy,
+      payload: target.payload,
+      createdAt,
+    });
+    this.repository.transaction(() => {
+      this.repository.insertDecision(decision, roomId);
+      this.repository.insertRevision(revision, roomId);
+      this.repository.updateCardContent(objectId, target.payload, createdAt);
+    });
+    this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision }));
+    this.hub.publish(roomId, (seq) => ({
+      type: 'server.cardDelta',
+      seq,
+      delta: { op: 'upsert', card: this.requireCard(roomId, objectId) },
+    }));
+    this.publishStaleness(roomId, objectId);
+    this.publishSnapshot(roomId);
+    return RestoreResponse.parse({
+      decision,
+      revision,
+      card: this.requireCard(roomId, objectId),
+    });
   }
 
   // --- cards ----------------------------------------------------------------
@@ -815,6 +960,14 @@ export class Authority {
         currentRevisionId: head.revisionId,
       });
     }
+    if (input.proposalId !== undefined && input.kind === 'restore') {
+      throw invalid(`a restore decision does not answer a proposal; restore the revision itself`);
+    }
+    // A decision answers a proposal when it names one. An approve or a decline that
+    // names none still closes the open proposals drafted on the same base, because a
+    // human answering that base has answered them: a declined proposal is `rejected`
+    // and its card's head is left exactly as it was.
+    const answered = this.answeredProposals(roomId, input);
     const decidedBy = requireHuman(session, 'recording a decision');
     const createdAt = now();
     const decision = Decision.parse({
@@ -829,6 +982,10 @@ export class Authority {
     });
     const restored: Revision | null = this.repository.transaction(() => {
       this.repository.insertDecision(decision, roomId);
+      const status = input.kind === 'decline' ? 'rejected' : 'accepted';
+      for (const proposal of answered) {
+        this.repository.updateProposalStatus(proposal.id, status, createdAt);
+      }
       if (input.kind !== 'restore') return null;
       // Restore appends: the chain is append-only, so the old payload comes back as
       // a new revision rather than as a rewrite of history.
@@ -1159,6 +1316,48 @@ export class Authority {
       throw invalid(`revision ${revisionId} does not belong to ${objectId}`);
     }
     return revision;
+  }
+
+  /** A revision that may take part in a compare: it exists and it is that card's. */
+  private requireComparableRevision(objectId: ObjectId, revisionId: RevisionId): Revision {
+    const revision = this.repository.revision(revisionId);
+    if (revision === null) throw notFound(`revision ${revisionId} does not exist`);
+    if (revision.objectId !== objectId) {
+      throw invalid(`revision ${revisionId} belongs to card ${revision.objectId}, not ${objectId}`);
+    }
+    return revision;
+  }
+
+  /**
+   * The proposals an approve or a decline closes. Naming one is explicit and checked
+   * (it must be this card's and still open); naming none closes the open proposals
+   * drafted on the same base revision, because answering that base answers them.
+   */
+  private answeredProposals(roomId: RoomId, input: RecordDecisionBody): readonly Proposal[] {
+    if (input.kind !== 'approve' && input.kind !== 'decline') return [];
+    if (input.proposalId !== undefined) {
+      const proposal = this.repository.proposal(input.proposalId);
+      if (proposal === null || proposal.roomId !== roomId) {
+        throw notFound(`proposal ${input.proposalId} is not in room ${roomId}`);
+      }
+      if (proposal.objectId !== input.objectId) {
+        throw invalid(
+          `proposal ${proposal.id} is about card ${proposal.objectId}, not ${input.objectId}`,
+        );
+      }
+      if (proposal.status !== 'open') {
+        throw conflict(`proposal ${proposal.id} is already ${proposal.status}`);
+      }
+      return [proposal];
+    }
+    return this.repository
+      .proposals(roomId)
+      .filter(
+        (proposal) =>
+          proposal.status === 'open' &&
+          proposal.objectId === input.objectId &&
+          proposal.baseRevisionId === input.baseRevisionId,
+      );
   }
 
   requireRoom(roomId: RoomId): Room {

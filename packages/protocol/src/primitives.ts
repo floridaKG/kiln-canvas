@@ -20,3 +20,28 @@ export function boundedString(max: number) {
 
 /** CSS selector or section anchor used by checks, findings and merge parts. */
 export const Selector = z.string().min(1).max(300);
+
+/**
+ * A value that survives `JSON.stringify` unchanged. Diff entries carry the before
+ * and after of a field, and a field may be a string, a number, a flag, a whole
+ * object or nothing at all, so the honest type is the JSON one rather than `unknown`:
+ * a client can render an entry without knowing which field it came from.
+ */
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly JsonValue[]
+  | { readonly [key: string]: JsonValue };
+
+export const JsonValue: z.ZodType<JsonValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(JsonValue),
+    z.record(z.string(), JsonValue),
+  ]),
+);

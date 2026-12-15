@@ -7,6 +7,7 @@ export * from './rooms.js';
 export * from './checks.js';
 export * from './cards.js';
 export * from './privacy.js';
+export * from './diff.js';
 export * from './revisions.js';
 export * from './proposals.js';
 export * from './ripples.js';

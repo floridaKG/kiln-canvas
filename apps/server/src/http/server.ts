@@ -130,15 +130,19 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
       if (match === null) throw notFound(`no route for ${method} ${url.pathname}`);
       const body = await readJsonBody(request);
       const bearer = bearerSecret(request.headers.authorization);
+      // Query parameters are strings by construction; a route that reads them parses
+      // them with the protocol schemas, so a malformed value is a 400 like any other.
+      const query = Object.fromEntries(url.searchParams);
       const result =
         match.route.auth === 'required'
           ? await match.route.handler({
               params: match.params,
+              query,
               body,
               bearer,
               session: authenticate(repository, bearer),
             })
-          : await match.route.handler({ params: match.params, body, bearer });
+          : await match.route.handler({ params: match.params, query, body, bearer });
       writeJson(response, result.status, result.body);
     } catch (error) {
       const mapped = toErrorEnvelope(error);

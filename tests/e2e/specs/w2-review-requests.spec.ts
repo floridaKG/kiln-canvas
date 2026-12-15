@@ -258,11 +258,19 @@ test.describe("W2 — review requests", () => {
     // ... but an approval must come from the human reviewer. The protocol is
     // explicit: "An agent may file findings; it may never turn them into an
     // approval." The room lane closed this in L08b (recordReviewVerdict requires a
-    // human for an `approved` verdict), so this is now a real assertion.
+    // human for an `approved` verdict), so this is a real assertion.
     const approval = await request.patch(`${ROOM_URL}/rooms/${seeded.roomId}/reviews/${provisioned.reviewId}`, {
       headers: { authorization: `Bearer ${agent.token}` },
       data: { verdict: "approved", findings: [] },
     });
     expect(approval.status(), await approval.text()).toBe(403);
+    const refusal = (await approval.json()) as { code: string; message: string };
+    expect(refusal.code).toBe("forbidden");
+    expect(refusal.message).toMatch(/human/i);
+
+    // The refusal left the review as the agent found it: findings, no promotion.
+    const afterRefusal = await readReview(request, provisioned.reviewId);
+    expect(afterRefusal.verdict).toBe("changes_suggested");
+    expect(afterRefusal.findings[0]?.message).toBe("agent: rows lack owners");
   });
 });

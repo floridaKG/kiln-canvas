@@ -44,6 +44,8 @@ export interface RoomData {
   presence: PresenceEntry[];
   checkRuns: CheckRun[];
   session: SessionInfo | null;
+  /** Agent session id -> its label, so an agent is always named, never bare. */
+  agentLabels: ReadonlyMap<string, string>;
   error: ErrorEnvelope | null;
 }
 
@@ -61,6 +63,7 @@ export const EMPTY_ROOM_DATA: RoomData = {
   presence: [],
   checkRuns: [],
   session: null,
+  agentLabels: new Map(),
   error: null,
 };
 

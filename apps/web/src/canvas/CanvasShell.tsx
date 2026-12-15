@@ -43,7 +43,15 @@ function CanvasInner({
   const [dragPositions, setDragPositions] = useState<Record<string, XYPosition>>({});
 
   const serverNodes = useMemo(
-    () => toNodes(snapshot.data.cards, snapshot.data.comments, staleCardIds(snapshot.data.stale), snapshot.data.checkRuns),
+    () =>
+      toNodes(
+        snapshot.data.cards,
+        snapshot.data.comments,
+        staleCardIds(snapshot.data.stale),
+        snapshot.data.checkRuns,
+        snapshot.data.sponsors,
+        snapshot.data.agentLabels,
+      ),
     [snapshot.data.cards, snapshot.data.comments, snapshot.data.stale, snapshot.data.checkRuns],
   );
 

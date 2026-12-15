@@ -1,8 +1,9 @@
 import { useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import type { PinComment, PrototypeCard, ViewportMode } from '@kiln/protocol';
+import type { PinComment, PrototypeCard, Sponsor, ViewportMode } from '@kiln/protocol';
 import type { NodeProps } from '@xyflow/react';
 import type { CardNode } from '../projection';
 import { CardTypeBadge, CheckPill, CheckSummary, StaleBadge } from '../badges';
+import { attributionOf, attributionText } from '../attribution';
 import { useRoomActions, useSemanticZoom } from '../context';
 import { cn } from '../../lib/cn';
 
@@ -16,12 +17,16 @@ function buildDocument(card: PrototypeCard): string {
 function PinOverlay({
   card,
   comments,
+  sponsors,
+  agentLabels,
   mode,
   pinning,
   onTogglePinning,
 }: {
   card: PrototypeCard;
   comments: readonly PinComment[];
+  sponsors: readonly Sponsor[];
+  agentLabels: ReadonlyMap<string, string>;
   mode: ViewportMode;
   pinning: boolean;
   onTogglePinning(): void;
@@ -59,7 +64,8 @@ function PinOverlay({
           key={comment.id}
           className="pin-marker"
           style={{ left: `${comment.anchor.x * 100}%`, top: `${comment.anchor.y * 100}%` }}
-          title={`${comment.author.kind === 'agent' ? 'Agent' : 'Human'}: ${comment.body}`}
+          title={`${attributionText(attributionOf(comment.author, sponsors, agentLabels))}: ${comment.body}`}
+          data-attribution={comment.author.kind}
         >
           {index + 1}
         </span>
@@ -202,6 +208,8 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
               <PinOverlay
                 card={card}
                 comments={data.comments}
+                sponsors={data.sponsors}
+                agentLabels={data.agentLabels}
                 mode={mode}
                 pinning={pinning}
                 onTogglePinning={() => setPinning(false)}
@@ -212,7 +220,8 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
                   key={comment.id}
                   className="pin-marker"
                   style={{ left: `${comment.anchor.x * 100}%`, top: `${comment.anchor.y * 100}%` }}
-                  title={`${comment.author.kind === 'agent' ? 'Agent' : 'Human'}: ${comment.body}`}
+                  title={`${attributionText(attributionOf(comment.author, data.sponsors, data.agentLabels))}: ${comment.body}`}
+                  data-attribution={comment.author.kind}
                 >
                   {index + 1}
                 </span>

@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS invites (
   created_at    TEXT NOT NULL,
   expires_at    TEXT NOT NULL,
   used_at       TEXT,
-  used_by       TEXT
+  used_by       TEXT,
+  revoked_at    TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS cards (
@@ -292,4 +293,5 @@ export const COLUMN_MIGRATIONS: readonly {
   { table: 'merges', column: 'merge_branch_id', definition: 'TEXT' },
   { table: 'merges', column: 'attempt_revision_id', definition: 'TEXT' },
   { table: 'agent_sessions', column: 'revoked_at', definition: 'TEXT' },
+  { table: 'invites', column: 'revoked_at', definition: 'TEXT' },
 ];

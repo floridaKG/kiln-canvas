@@ -429,6 +429,11 @@ export function agentSessionFrom(row: Row): StoredAgentSession {
   };
 }
 
+/**
+ * A single-use invite link. `usedAt`/`usedBy` are the burn record, so a code that has
+ * been redeemed can be told apart from one that never existed, and `revokedAt` is the
+ * owner's kill switch for a code that leaked before anyone redeemed it.
+ */
 export type StoredInvite = {
   readonly code: string;
   readonly roomId: RoomId;
@@ -438,6 +443,7 @@ export type StoredInvite = {
   readonly expiresAt: IsoDateTime;
   readonly usedAt: IsoDateTime | null;
   readonly usedBy: SponsorId | null;
+  readonly revokedAt: IsoDateTime | null;
 };
 
 export function inviteFrom(row: Row): StoredInvite {
@@ -450,5 +456,6 @@ export function inviteFrom(row: Row): StoredInvite {
     expiresAt: text(row, 'expires_at'),
     usedAt: optionalText(row, 'used_at'),
     usedBy: optionalText(row, 'used_by') === null ? null : SponsorId.parse(text(row, 'used_by')),
+    revokedAt: optionalText(row, 'revoked_at'),
   };
 }

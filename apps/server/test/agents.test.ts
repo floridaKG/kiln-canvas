@@ -12,6 +12,7 @@ import {
   briefContent,
   createCard,
   expectStatus,
+  socketRejection,
   startServer,
   TestSocket,
   type RoomFixture,
@@ -124,6 +125,14 @@ describe('connected agents', () => {
     const afterRevoke = await moveCard(card, first.token);
     expect(afterRevoke.status).toBe(401);
     expect(asError(afterRevoke.body).code).toBe('unauthorized');
+
+    // Every door is shut: a fresh socket and the MCP transport refuse it too.
+    expect(await socketRejection(server, fixture.roomId, first.token)).toBe(401);
+    const mcp = await api(server, 'POST', `/api/rooms/${fixture.roomId}/mcp/tools/read_room`, {
+      token: first.token,
+      body: { input: {} },
+    });
+    expect(mcp.status).toBe(401);
 
     // The sponsor's other live token is untouched.
     expectStatus(await moveCard(card, second.token), 200);

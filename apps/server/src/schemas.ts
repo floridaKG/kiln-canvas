@@ -106,6 +106,13 @@ export const InviteResponse = z.strictObject({
 });
 export type InviteResponse = z.infer<typeof InviteResponse>;
 
+/** The owner's kill switch receipt: the code and when it stopped being redeemable. */
+export const InviteRevocationResponse = z.strictObject({
+  code: boundedString(120),
+  revokedAt: IsoDateTime,
+});
+export type InviteRevocationResponse = z.infer<typeof InviteRevocationResponse>;
+
 /** A joiner supplies a name; the role comes from the code they hold. */
 export const JoinInviteBody = z.strictObject({
   displayName: boundedString(80),

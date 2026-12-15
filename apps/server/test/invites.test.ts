@@ -138,6 +138,57 @@ describe('invite links', () => {
     expect(countRows('SELECT COUNT(*) FROM sponsors WHERE display_name = ?', 'Someone Else')).toBe(0);
   });
 
+  it('lets exactly one of two concurrent joins win the code', async () => {
+    const code = await invite('member');
+    const membersBefore = countRows('SELECT COUNT(*) FROM room_members WHERE room_id = ?', fixture.roomId);
+    const outcomes = await Promise.all([
+      join<JoinedInviteResponse>(code.code, 'Ana Ruiz'),
+      join<JoinedInviteResponse>(code.code, 'Ben Ito'),
+    ]);
+    const statuses = outcomes.map((outcome) => outcome.status).sort();
+    expect(statuses).toEqual([201, 409]);
+    // One sponsor, one membership: the loser wrote nothing.
+    expect(
+      countRows('SELECT COUNT(*) FROM room_members WHERE room_id = ?', fixture.roomId),
+    ).toBe(membersBefore + 1);
+    expect(countRows('SELECT COUNT(*) FROM sponsors WHERE display_name = ?', 'Ben Ito') +
+      countRows('SELECT COUNT(*) FROM sponsors WHERE display_name = ?', 'Ana Ruiz')).toBe(1);
+  });
+
+  it("revokes a leaked code before anyone redeems it, and says why it cannot be used", async () => {
+    const code = await invite('member');
+    const revoked = expectStatus(
+      await api<{ code: string; revokedAt: string }>(
+        server,
+        'DELETE',
+        `/rooms/${fixture.roomId}/invites/${code.code}`,
+        { token: fixture.ownerToken },
+      ),
+      200,
+    );
+    expect(revoked.code).toBe(code.code);
+
+    const late = await join(code.code, 'Too Late');
+    expect(late.status).toBe(409);
+    expect(asError(late.body).message).toContain('revoked');
+    expect(countRows('SELECT COUNT(*) FROM sponsors WHERE display_name = ?', 'Too Late')).toBe(0);
+
+    // Only the owner may revoke, and revoking twice is not an error.
+    const second = await invite('observer');
+    expectStatus(
+      await api(server, 'DELETE', `/rooms/${fixture.roomId}/invites/${second.code}`, {
+        token: fixture.memberToken,
+      }),
+      403,
+    );
+    expectStatus(
+      await api(server, 'DELETE', `/rooms/${fixture.roomId}/invites/${second.code}`, {
+        token: fixture.ownerToken,
+      }),
+      200,
+    );
+  });
+
   it('refuses an unknown code and an expired code by name', async () => {
     const unknown = await join('inv_does_not_exist', 'Nobody');
     expect(unknown.status).toBe(404);

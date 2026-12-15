@@ -370,7 +370,8 @@ export class Repository {
 
   invite(code: string): StoredInvite | null {
     const row = this.selectOne(
-      `SELECT code, room_id, role, created_by, created_at, expires_at, used_at, used_by
+      `SELECT code, room_id, role, created_by, created_at, expires_at, used_at, used_by,
+              revoked_at
        FROM invites WHERE code = ?`,
       code,
     );
@@ -381,6 +382,14 @@ export class Repository {
    * The single-use gate. The update is conditional on the code still being unused, so
    * a second join racing the first cannot both succeed: exactly one sees a change.
    */
+  /** The owner's kill switch: a leaked code stops being redeemable, unused. */
+  revokeInvite(code: string, revokedAt: IsoDateTime): boolean {
+    const result = this.statement(
+      'UPDATE invites SET revoked_at = ? WHERE code = ? AND used_at IS NULL AND revoked_at IS NULL',
+    ).run(revokedAt, code);
+    return Number(result.changes) === 1;
+  }
+
   burnInvite(code: string, usedAt: IsoDateTime, usedBy: SponsorId): boolean {
     const result = this.statement(
       'UPDATE invites SET used_at = ?, used_by = ? WHERE code = ? AND used_at IS NULL',

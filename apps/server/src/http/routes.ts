@@ -262,6 +262,20 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
         ),
     },
     {
+      // The kill switch for a leaked code: the owner stops an unredeemed link.
+      method: 'DELETE',
+      segments: ['rooms', ':roomId', 'invites', ':code'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          authority.revokeInvite(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            param(params, 'code'),
+          ),
+        ),
+    },
+    {
       // Public by design: the joiner has no token yet, and the code is what proves the
       // owner invited them. The answer carries the joiner's own token, never the
       // owner's.

@@ -1137,6 +1137,7 @@ export async function startFixtureRoomServer(options: FixtureOptions): Promise<F
                         title: proto.title,
                         source: proto.type === "prototype" ? proto.source : { html: "", css: "", js: "" },
                         viewport: proto.type === "prototype" ? proto.viewport : "desktop",
+                        checkBar: proto.type === "prototype" ? proto.checkBar : [],
                       },
                     ]
                   : [],
@@ -1150,6 +1151,9 @@ export async function startFixtureRoomServer(options: FixtureOptions): Promise<F
                       },
                     ]
                   : [],
+                // The authority generates this file; the fixture stands in for the
+                // wire, so it reports an empty list rather than inventing one.
+                tests: [],
               },
             });
             return;

@@ -72,6 +72,7 @@ import {
   unauthorized,
 } from './errors.ts';
 import { inviteSponsorIdentity, newInviteCode } from './invites.ts';
+import { compileTsx } from './runtime/compile.ts';
 import {
   newAgentSessionId,
   newBranchId,
@@ -103,6 +104,8 @@ import {
   CardHistoryResponse,
   ConnectedAgent,
   ConnectedAgentList,
+  CompileFailure,
+  CompiledPrototype,
   InviteResponse,
   InviteRevocationResponse,
   JoinedInviteResponse,
@@ -118,6 +121,7 @@ import {
   type CreateCardBody,
   type CreateEdgeBody,
   type CreateInviteBody,
+  type CompilePrototypeBody,
   type CreateMergeBody,
   type CreateProposalBody,
   type CreateRoomBody,
@@ -749,6 +753,57 @@ export class Authority {
     this.repository.insertCheckRun(run);
     this.hub.publish(roomId, (seq) => ({ type: 'server.checkRunRecorded', seq, run }));
     return run;
+  }
+
+  // --- compile --------------------------------------------------------------
+
+  /**
+   * Compiles one prototype revision's TSX into a runnable ES module. Reading content is
+   * a read: any member may compile what any member can see, and the vendored runtime is
+   * the only thing the result is allowed to import.
+   */
+  async compilePrototype(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    input: CompilePrototypeBody,
+  ): Promise<CompiledPrototype | CompileFailure> {
+    const card = this.requireCard(roomId, objectId);
+    this.permit(session, 'room.read', roomId, card.ownerSponsorId);
+    if (card.type !== 'prototype') {
+      throw invalid(`a compile needs a prototype; ${card.id} is a ${card.type} card`);
+    }
+    const revision =
+      input.revisionId === undefined
+        ? this.repository.headRevision(objectId)
+        : this.repository.revision(input.revisionId);
+    if (revision === null) throw notFound(`card ${objectId} has no revision to compile`);
+    if (revision.objectId !== objectId) {
+      throw invalid(`revision ${revision.revisionId} does not belong to ${objectId}`);
+    }
+    if (revision.payload.type !== 'prototype') {
+      throw invalid(`revision ${revision.revisionId} carries no prototype source`);
+    }
+    // The TSX lives in the source's script field: that is the prototype's module, and
+    // the markup and stylesheet stay what they were.
+    const outcome = await compileTsx(revision.payload.source.js, process.cwd());
+    if (!outcome.ok) {
+      return CompileFailure.parse({
+        status: 'failed',
+        objectId,
+        revisionId: revision.revisionId,
+        message: `this prototype does not compile: ${outcome.diagnostics[0]?.text ?? 'unknown error'}`.slice(0, 500),
+        diagnostics: outcome.diagnostics,
+      });
+    }
+    return CompiledPrototype.parse({
+      status: 'compiled',
+      objectId,
+      revisionId: revision.revisionId,
+      module: outcome.module,
+      imports: outcome.imports,
+      importMap: outcome.importMap,
+    });
   }
 
   // --- live state -----------------------------------------------------------

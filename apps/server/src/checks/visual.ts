@@ -83,13 +83,16 @@ export class PlaywrightVisualEvaluator implements VisualEvaluator {
 
   private async browserInstance(): Promise<Browser> {
     if (this.browser === null) {
-      this.browser = chromium.launch({
+      // Held in a local so the narrowing survives the failure handler below: reading
+      // `this.browser` inside the callback would widen it back to `| null`.
+      const launching = chromium.launch({
         headless: true,
         // The buildathon hosts run as root in a container without a sandbox namespace.
         args: ['--no-sandbox', '--disable-dev-shm-usage'],
       });
+      this.browser = launching;
       // A failed launch must not poison the process: the next call tries again.
-      this.browser.catch(() => {
+      launching.catch(() => {
         this.browser = null;
       });
     }

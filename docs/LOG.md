@@ -199,3 +199,23 @@ two fresh sessions reconnect onto the pre-kill head.
 
 **Not yet proven for L10 (why it stays IN_PROGRESS):** a Review Request between the two agents' sponsors,
 and a `kiln_pull_accepted` export validated as a Project Kit.
+
+## L09 receipt — ripple drafts and attention, proved live (`main` `63b2c25`)
+
+Overseer probe on `:8796`, fresh SQLite, real HTTP (not the lane's tests):
+
+- `POST /cards` brief + prototype, `POST /edges` with `from: {kind: revision, objectId, revisionId}`
+  (an `object`-only edge cannot go stale by design — the edge must pin the revision it was built on).
+- Land a new brief revision → `stale[]` names the prototype with the right `edgeId` and
+  `staleSinceRevisionId`.
+- `POST /ripples/forward {sourceObjectId, sourceRevisionId}` → **201**, one proposal, origin
+  `{kind: forward-ripple, sourceObjectId, sourceRevisionId, edgeId}`, payload a real **231-char
+  prototype source draft** (not a copy of the brief).
+- Pin a comment anchored to the prototype's revision → `POST /ripples/reverse {commentId}` → **201**,
+  one proposal targeting the **brief** with an updated `bodyMarkdown`.
+- `GET /attention` → **3 entries** for the owner (`stale-card`, `proposal-awaiting-human-decision`, …)
+  and **0** for a second sponsor.
+
+Two behaviours worth remembering: a pin comment with `revisionId: null` cannot reverse-ripple (it must
+be anchored to a revision), and a ripple proposal's draft lives in `proposal.payload`, not
+`proposal.draft.payload`.

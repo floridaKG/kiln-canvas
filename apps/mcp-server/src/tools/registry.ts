@@ -87,7 +87,7 @@ const DESCRIPTIONS: Record<McpToolName, string> = {
   read_outcome:
     "Read an autoresearch loop's variants, trials and kept revisions, so a Try -> Measure -> Keep/Discard run is auditable.",
   kiln_pull_accepted:
-    "Export the accepted project kit (SPEC.md plus accepted prototypes and tasks) for the given cards.",
+    "Export the accepted project kit (SPEC.md, accepted prototypes, tasks and a generated Playwright test per passing check) for the given cards.",
 };
 
 const ANNOTATIONS: Record<McpToolName, ToolAnnotations> = {

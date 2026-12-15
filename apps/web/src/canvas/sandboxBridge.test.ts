@@ -1,11 +1,15 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { EMPTY_ROOM_STATE, ObjectId, RoomState, type JsonValue } from '@kiln/protocol';
 import {
   cardSlice,
   changedKeysFor,
   handlePrototypeRequest,
+  isPrototypeFrameMessage,
   localKeyName,
   parsePrototypeRequest,
+  postToPrototypeFrame,
   stateChangedFor,
   stateKeyFor,
   type SandboxBridgeHost,
@@ -16,6 +20,11 @@ const CARD = ObjectId.parse('obj_proto09');
 const OTHER = ObjectId.parse('obj_proto10');
 const ROOM = 'room_kiln01';
 const scope: SandboxScope = { cardId: String(CARD), roomId: ROOM };
+
+/** Source with comments removed, so an explanation of the old bug cannot trip a guard. */
+function code(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+}
 
 /** A host that records writes and can be made read-only. */
 function host(overrides: Partial<SandboxBridgeHost> = {}): SandboxBridgeHost & {
@@ -186,5 +195,64 @@ describe('a prototype cannot address another card', () => {
     expect(parsePrototypeRequest({ type: 'kiln.state.set', requestId: 'r5', key: 'count' })).toBeNull();
     // An explicit null is the room's removal and must survive parsing.
     expect(parsePrototypeRequest({ type: 'kiln.state.set', requestId: 'r6', key: 'count', value: null })).not.toBeNull();
+  });
+});
+
+/**
+ * The channel guard, which is where a control inside a prototype actually stopped
+ * moving room state: the frame is `srcdoc` without `allow-same-origin`, so its
+ * messages arrive with `origin: 'null'` and an equality check against the app origin
+ * dropped every read and write. These tests drive the guard itself, because calling
+ * `handlePrototypeRequest` directly is exactly what hid the defect.
+ */
+describe('the frame guard pins the window, not the opaque origin', () => {
+  const APP_ORIGIN = 'http://127.0.0.1:5191';
+  const ourFrame = { postMessage: () => {} } as unknown as Window;
+  const anotherWindow = { postMessage: () => {} } as unknown as Window;
+
+  it('accepts an opaque-origin message from this frame', () => {
+    // The case that broke: the frame cannot present a real origin.
+    expect(isPrototypeFrameMessage({ source: ourFrame, origin: 'null' }, ourFrame, APP_ORIGIN)).toBe(true);
+  });
+
+  it('accepts a same-origin message from this frame', () => {
+    expect(isPrototypeFrameMessage({ source: ourFrame, origin: APP_ORIGIN }, ourFrame, APP_ORIGIN)).toBe(true);
+  });
+
+  it('ignores the same message from another window', () => {
+    // A control in another tab, or a nested frame, must not drive this card.
+    expect(isPrototypeFrameMessage({ source: anotherWindow, origin: 'null' }, ourFrame, APP_ORIGIN)).toBe(false);
+    expect(isPrototypeFrameMessage({ source: anotherWindow, origin: APP_ORIGIN }, ourFrame, APP_ORIGIN)).toBe(false);
+  });
+
+  it('ignores a foreign concrete origin even from the right window', () => {
+    expect(isPrototypeFrameMessage({ source: ourFrame, origin: 'https://evil.test' }, ourFrame, APP_ORIGIN)).toBe(false);
+  });
+
+  it('ignores everything before the frame exists', () => {
+    expect(isPrototypeFrameMessage({ source: ourFrame, origin: 'null' }, null, APP_ORIGIN)).toBe(false);
+  });
+
+  it('posts into the frame with a wildcard, because a concrete origin is refused', () => {
+    // Proven in Chromium: a concrete targetOrigin to an opaque frame throws and the
+    // message is dropped. The recipient is pinned by window identity instead.
+    const posted: unknown[] = [];
+    const frameWindow = { postMessage: (message: unknown, target: string) => posted.push({ message, target }) } as unknown as Window;
+    expect(postToPrototypeFrame(frameWindow, { type: 'kiln.mode', state: 'default', viewport: 'desktop' })).toBe(true);
+    expect(posted).toEqual([{ message: { type: 'kiln.mode', state: 'default', viewport: 'desktop' }, target: '*' }]);
+  });
+
+  it('posts nothing when the frame has gone', () => {
+    expect(postToPrototypeFrame(null, { type: 'kiln.mode', state: 'default', viewport: 'desktop' })).toBe(false);
+  });
+
+  it('is what the node actually uses, so the guard cannot drift back', () => {
+    // Source guard: the node must not compare event.origin to the app origin again.
+    const node = code(readFileSync(fileURLToPath(new URL('./nodes/PrototypeNode.tsx', import.meta.url)), 'utf8'));
+    expect(node).toContain('isPrototypeFrameMessage(');
+    expect(node).not.toMatch(/event\.origin\s*!==\s*window\.location\.origin/);
+    // And every post into the frame goes through the one helper.
+    expect(node).not.toMatch(/contentWindow\??\.postMessage\(/);
+    expect(node).toMatch(/postToPrototypeFrame\(/);
   });
 });

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AgentSessionId, RoomId, SponsorId, TokenId } from './ids.js';
+import { AgentSessionId, ObjectId, RoomId, SponsorId, TokenId } from './ids.js';
 import { IsoDateTime, boundedString } from './primitives.js';
 import { Scope } from './scopes.js';
 
@@ -53,6 +53,17 @@ export type AgentSession = z.infer<typeof AgentSession>;
  * capability checks read `scopes`/`roomId`/`expiresAt` from here, never from the
  * tool arguments an agent supplies.
  */
+/**
+ * A single-purpose share grant: the token may read this one card and pin a comment
+ * on it, and nothing else, whatever scopes it carries. It is a property of the token
+ * rather than of a route, so every path that authenticates a bearer inherits the
+ * limit instead of each route remembering to check it.
+ */
+export const ShareGrant = z.strictObject({
+  objectId: ObjectId,
+});
+export type ShareGrant = z.infer<typeof ShareGrant>;
+
 export const ScopedToken = z.strictObject({
   tokenId: TokenId,
   sponsorId: SponsorId,
@@ -60,6 +71,8 @@ export const ScopedToken = z.strictObject({
   scopes: z.array(Scope).min(1),
   issuedAt: IsoDateTime,
   expiresAt: IsoDateTime,
+  /** Present only on a share link's token; absent on every session token. */
+  share: ShareGrant.optional(),
 });
 export type ScopedToken = z.infer<typeof ScopedToken>;
 

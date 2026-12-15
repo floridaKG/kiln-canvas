@@ -11,6 +11,10 @@ import {
   type RaceTrial,
 } from './race';
 import { depthOf, formatDelta, type VariantNodeView, type VariantTree } from './variantTree';
+import { receiptsOf, runOf, screenshotTargetOf, type CheckReceipt, type LoopFrontier } from './frontier';
+import { FrontierChart, frontierSummary } from './FrontierChart';
+import { VariantEvidence } from './VariantEvidence';
+import type { ShotRequest } from './shotState';
 import { cn } from '../lib/cn';
 
 const SPARK_WIDTH = 120;
@@ -63,6 +67,21 @@ export interface RacePanelProps {
   /** Set once a merge row exists and the human can accept it. */
   pendingMerge: { id: string; winnerLabel: string } | null;
   targetRevision: Revision | null;
+  /**
+   * The loop's frontier, read from the authority when the panel opens. The chart
+   * plots these points as sent; nothing here re-derives a score.
+   */
+  frontier?: LoopFrontier | null;
+  frontierError?: string | null;
+  /**
+   * Loads a measured revision's screenshot through the authenticated route. Null
+   * when this tab has no run to point at, which the panel reports honestly.
+   */
+  loadShot?: ((objectId: string, revisionId: string, viewport: 'desktop' | 'mobile') => Promise<Blob | null>) | null;
+  /** Check id -> label, from the loop's pinned suite. */
+  checkLabels?: ReadonlyMap<string, string>;
+  /** Every run this tab has received, so a variant's receipts can be named. */
+  runs?: readonly import('@kiln/protocol').CheckRun[];
 }
 
 const STATE_STYLE: Record<VariantNodeView['state'], string> = {
@@ -124,6 +143,11 @@ export function RacePanel({
   onAccept,
   pendingMerge,
   targetRevision,
+  frontier = null,
+  frontierError = null,
+  loadShot = null,
+  checkLabels = new Map<string, string>(),
+  runs = [],
 }: RacePanelProps) {
   const [open, setOpen] = useState(false);
   // The snapshot-projected tree is the durable view; the local race state only has
@@ -134,6 +158,28 @@ export function RacePanel({
   const grouped = trialsByBranch(trials);
   const delta = scoreDelta(series);
   const treeNodes = tree === null ? [] : tree.nodes;
+
+  // Which variant's evidence to show: the one the authority named best, falling
+  // back to the first kept node. The choice is a lookup, never a re-scoring.
+  const keptNode =
+    tree === null
+      ? null
+      : (frontier?.bestVariantId === null || frontier?.bestVariantId === undefined
+          ? (tree.nodes.find((node) => node.state === 'kept') ?? null)
+          : (tree.nodes.find((node) => node.variant.id === frontier.bestVariantId) ?? null)) ??
+        tree.nodes.find((node) => node.state === 'kept') ??
+        null;
+  // The shot is stored against the revision the run measured, so the run is the
+  // source; a variant with no run in this tab has no shot to point at.
+  const keptRun = keptNode === null ? null : runOf(keptNode.trials, runs, keptNode.variant.id);
+  const shotRevisionId =
+    keptRun?.revisionId ??
+    (keptNode === null ? null : (screenshotTargetOf(keptNode.trials, keptNode.variant.id)?.revisionId ?? null));
+  const keptReceipts: CheckReceipt[] = receiptsOf(keptRun, checkLabels);
+  const shot: ShotRequest | null =
+    loadShot === null || shotRevisionId === null
+      ? null
+      : { viewport: 'desktop', load: (viewport) => loadShot(card.id, shotRevisionId, viewport) };
 
   return (
     <section className="border-t border-rule bg-[#fbf8f1]">
@@ -198,6 +244,43 @@ export function RacePanel({
                 );
               })}
             </ul>
+          )}
+
+          {keptNode === null ? null : (
+            <div className="mb-2">
+              <VariantEvidence
+                label={keptNode.variant.label}
+                kept={keptNode.state === 'kept'}
+                shot={shot}
+                shotKey={shotRevisionId ?? ''}
+                receipts={keptReceipts}
+                receiptsNote={
+                  keptRun === null
+                    ? 'This tab has not received the run that measured this variant, so its receipts are not shown.'
+                    : 'The run recorded no check results.'
+                }
+              />
+            </div>
+          )}
+
+          {frontier === null ? (
+            frontierError === null ? null : (
+              <p className="mb-2 rounded-md bg-danger-soft px-2 py-1 text-[10.5px] leading-relaxed text-danger">
+                {frontierError}
+              </p>
+            )
+          ) : (
+            <div className="mb-2 rounded-lg border border-rule-soft bg-white px-2.5 py-2">
+              <div className="mb-1 flex items-baseline gap-2">
+                <h4 className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-faint">
+                  Score frontier
+                </h4>
+                <span className="ml-auto font-mono text-[9px] text-ink-faint">
+                  {frontierSummary(frontier)}
+                </span>
+              </div>
+              <FrontierChart frontier={frontier} />
+            </div>
           )}
 
           {winner !== null && winner.trial.outcome.outcome === 'keep' ? (

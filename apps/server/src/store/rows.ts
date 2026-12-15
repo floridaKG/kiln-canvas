@@ -42,9 +42,9 @@ import {
   Variant,
   BranchId,
   RevisionId,
-  type ActorIdentity,
+  ActorIdentity,
+  IsoDateTime,
   type Card,
-  type IsoDateTime,
 } from '@kiln/protocol';
 import type { SQLOutputValue } from 'node:sqlite';
 import type { RoomProvider } from '../generation/room-provider.ts';
@@ -89,7 +89,7 @@ export function optionalNumeric(row: Row, name: string): number | null {
   return value;
 }
 
-function optionalJson(row: Row, name: string): unknown {
+export function optionalJson(row: Row, name: string): unknown {
   const value = column(row, name);
   if (value === null) return null;
   if (typeof value !== 'string') throw new Error(`column "${name}" is not JSON text or null`);
@@ -178,6 +178,10 @@ export function revisionFrom(row: Row): Revision {
     seq: numeric(row, 'seq'),
     author: json(row, 'author_json'),
     payload: json(row, 'payload_json'),
+    // Absent for content authored in the app; present for an import or a draft.
+    ...(optionalJson(row, 'source_json') === null
+      ? {}
+      : { source: optionalJson(row, 'source_json') }),
     createdAt: text(row, 'created_at'),
   });
 }
@@ -192,6 +196,9 @@ export function proposalFrom(row: Row): Proposal {
     author: json(row, 'author_json'),
     origin: ProposalOrigin.parse(json(row, 'origin_json')),
     status: ProposalStatus.parse(text(row, 'status')),
+    ...(optionalJson(row, 'row_scope_json') === null
+      ? {}
+      : { rowScope: optionalJson(row, 'row_scope_json') }),
     createdAt: text(row, 'created_at'),
     updatedAt: text(row, 'updated_at'),
   });
@@ -278,6 +285,7 @@ export type StoredToken = {
 };
 
 export function storedTokenFrom(row: Row): StoredToken {
+  const shareObjectId = optionalText(row, 'share_object_id');
   const token = ScopedToken.parse({
     tokenId: text(row, 'token_id'),
     sponsorId: text(row, 'sponsor_id'),
@@ -285,6 +293,8 @@ export function storedTokenFrom(row: Row): StoredToken {
     scopes: json(row, 'scopes_json'),
     issuedAt: text(row, 'issued_at'),
     expiresAt: text(row, 'expires_at'),
+    // Present only on a share link's token, so the binding travels with the token.
+    ...(shareObjectId === null ? {} : { share: { objectId: shareObjectId } }),
   });
   const kind = text(row, 'actor_kind');
   const agentSessionId = optionalText(row, 'agent_session_id');
@@ -531,5 +541,24 @@ export function inviteFrom(row: Row): StoredInvite {
     usedAt: optionalText(row, 'used_at'),
     usedBy: optionalText(row, 'used_by') === null ? null : SponsorId.parse(text(row, 'used_by')),
     revokedAt: optionalText(row, 'revoked_at'),
+  };
+}
+
+/** One row of the card-delegate log: a hand-over, or the clearing of one. */
+export type StoredDelegate = {
+  readonly objectId: ObjectId;
+  readonly sponsorId: SponsorId | null;
+  readonly setBy: ActorIdentity;
+  readonly createdAt: IsoDateTime;
+};
+
+export function delegateFrom(row: Row): StoredDelegate {
+  return {
+    objectId: ObjectId.parse(text(row, 'object_id')),
+    sponsorId: optionalText(row, 'sponsor_id') === null
+      ? null
+      : SponsorId.parse(optionalText(row, 'sponsor_id')),
+    setBy: ActorIdentity.parse(json(row, 'set_by_json')),
+    createdAt: IsoDateTime.parse(text(row, 'created_at')),
   };
 }

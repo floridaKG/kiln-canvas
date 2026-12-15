@@ -176,6 +176,18 @@ CREATE TABLE IF NOT EXISTS decisions (
   created_at        TEXT NOT NULL
 ) STRICT;
 
+-- Who may decide one card's proposals besides its owner. Append-only: the newest row
+-- wins, a null sponsor clears the delegation, and nothing is ever rewritten, so the
+-- log shows every hand-over with who made it and when.
+CREATE TABLE IF NOT EXISTS card_delegates (
+  id          TEXT PRIMARY KEY,
+  room_id     TEXT NOT NULL REFERENCES rooms(id),
+  object_id   TEXT NOT NULL REFERENCES cards(id),
+  sponsor_id  TEXT,
+  set_by_json TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS merges (
   id                    TEXT PRIMARY KEY,
   room_id               TEXT NOT NULL REFERENCES rooms(id),
@@ -376,4 +388,13 @@ export const COLUMN_MIGRATIONS: readonly {
   { table: 'room_events', column: 'created_at', definition: 'TEXT' },
   { table: 'proposal_rebases', column: 'seq', definition: 'INTEGER' },
   { table: 'rooms', column: 'state_seq', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  // Where an imported or generated revision came from. Authored revisions read as
+  // null, which is what every row written before this column means.
+  { table: 'revisions', column: 'source_json', definition: 'TEXT' },
+  // The one card a share token is bound to. Null on every session token, which is
+  // what every row written before this column means.
+  { table: 'tokens', column: 'share_object_id', definition: 'TEXT' },
+  // A task proposal's row scope: which row, which fields. Null on a whole-card
+  // proposal, which is what every row written before this column means.
+  { table: 'proposals', column: 'row_scope_json', definition: 'TEXT' },
 ];

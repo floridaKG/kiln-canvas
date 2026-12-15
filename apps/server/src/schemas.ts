@@ -21,7 +21,11 @@ import {
   ObjectId,
   ProposalDraft,
   ProposalId,
+  PinComment,
+  PrototypeCard,
+  TaskStatus,
   PrototypeSource,
+  RevisionSource,
   Proposal,
   ProposalOrigin,
   ReviewFinding,
@@ -33,12 +37,14 @@ import {
   RoomRole,
   RoomSettings,
   ScopedToken,
+  TokenId,
   Scope,
   SharedRevisionPayload,
   Sponsor,
   SponsorBadge,
   SponsorColor,
   SponsorId,
+  BriefCard,
   CausalEdge,
   CherryPickRequest,
   Decision,
@@ -681,3 +687,205 @@ export const RestoreResponse = z.strictObject({
   card: Card,
 });
 export type RestoreResponse = z.infer<typeof RestoreResponse>;
+
+/**
+ * What a client may paste in. A screenshot note travels as text, and the response
+ * says so, because the server does not read images: a client that promises an OCR
+ * import would be promising something this route does not do.
+ */
+export const ImportSourceBody = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('markdown'),
+    // Generous transport bound: the import's own character cap is enforced in the
+    // authority so an over-long paste is refused with `import-limit`, not a field error.
+    text: z.string().min(1).max(200_000),
+    x: FiniteNumber.optional(),
+    y: FiniteNumber.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('note'),
+    text: z.string().min(1).max(200_000),
+    x: FiniteNumber.optional(),
+    y: FiniteNumber.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('url'),
+    url: boundedString(2_000),
+    x: FiniteNumber.optional(),
+    y: FiniteNumber.optional(),
+  }),
+]);
+export type ImportSourceBody = z.infer<typeof ImportSourceBody>;
+
+/**
+ * An import either lands both cards or lands the brief alone with a named reason.
+ * `generation.status` is how a client tells the two apart without inspecting
+ * `prototype === null`, and `note` is the plain-language caveat for the kind that was
+ * imported.
+ */
+export const ImportResponse = z.strictObject({
+  status: z.literal('imported'),
+  source: RevisionSource,
+  brief: BriefCard,
+  prototype: PrototypeCard.nullable(),
+  edge: CausalEdge.nullable(),
+  generation: z.discriminatedUnion('status', [
+    z.strictObject({
+      status: z.literal('generated'),
+      label: boundedString(200),
+      rationale: boundedString(2_000),
+    }),
+    z.strictObject({ status: z.literal('unavailable'), reason: boundedString(500) }),
+  ]),
+  note: boundedString(500),
+});
+export type ImportResponse = z.infer<typeof ImportResponse>;
+
+/**
+ * Minting a preview link. `displayName` is who the link is for (a client, a judge) and
+ * becomes the author name its pins carry; `ttlSeconds` is bounded above by a month so
+ * a link cannot become a permanent grant by accident.
+ */
+export const CreateShareBody = z.strictObject({
+  displayName: boundedString(80).optional(),
+  ttlSeconds: z
+    .number()
+    .int()
+    .min(60)
+    .max(30 * 24 * 60 * 60)
+    .optional(),
+});
+export type CreateShareBody = z.infer<typeof CreateShareBody>;
+
+/** The secret is answered exactly once, at mint; only its hash is stored. */
+export const ShareGrantResponse = z.strictObject({
+  token: z.string().min(1),
+  scopedToken: ScopedToken,
+  share: z.strictObject({
+    objectId: ObjectId,
+    sponsorId: SponsorId,
+    displayName: boundedString(80),
+    expiresAt: IsoDateTime,
+    sharedBy: SponsorId,
+  }),
+});
+export type ShareGrantResponse = z.infer<typeof ShareGrantResponse>;
+
+export const ShareRevocationResponse = z.strictObject({
+  tokenId: TokenId,
+  objectId: ObjectId,
+  revokedAt: IsoDateTime,
+});
+export type ShareRevocationResponse = z.infer<typeof ShareRevocationResponse>;
+
+/**
+ * Everything the standalone preview renders, and nothing else in the room. `authors`
+ * carries the sponsors this page actually names (the head revision's author and every
+ * comment's author), because a guest who pinned a comment is not room presence and so
+ * is not in the snapshot's sponsor list.
+ */
+export const CardPreviewResponse = z.strictObject({
+  card: Card,
+  revision: Revision,
+  comments: z.array(PinComment),
+  authors: z.array(Sponsor),
+});
+export type CardPreviewResponse = z.infer<typeof CardPreviewResponse>;
+
+/**
+ * Row-scoped task operations. `sponsorId` is accepted so an agent that tries to claim
+ * for someone else is refused by name rather than silently claiming for itself.
+ */
+export const ClaimTaskBody = z.strictObject({
+  sponsorId: SponsorId.optional(),
+});
+export type ClaimTaskBody = z.infer<typeof ClaimTaskBody>;
+
+export const UpdateTaskStatusBody = z.strictObject({ status: TaskStatus });
+export type UpdateTaskStatusBody = z.infer<typeof UpdateTaskStatusBody>;
+
+export const SetRowSelfServeBody = z.strictObject({ selfServe: z.boolean() });
+export type SetRowSelfServeBody = z.infer<typeof SetRowSelfServeBody>;
+
+/**
+ * Either the row landed (self-serve, the owner's own edit, or an accepted proposal) or
+ * it is waiting for the owner's decision. A client renders the two differently, so the
+ * answer says which rather than making it guess.
+ */
+export const TaskRowOutcome = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('applied'), card: Card, revision: Revision }),
+  z.strictObject({ status: z.literal('proposed'), proposal: Proposal }),
+]);
+export type TaskRowOutcome = z.infer<typeof TaskRowOutcome>;
+
+/**
+ * The owner's backlog, ordered by what can be cleared now. `ready` is the only field a
+ * client needs to enable a bulk action, and `reason` says why an entry is not ready so
+ * the queue can explain itself without the client re-deriving the rules.
+ */
+export const ApprovalChecks = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('passing'),
+    passed: z.number().int().min(0),
+    total: z.number().int().min(0),
+  }),
+  z.strictObject({ status: z.literal('none') }),
+  z.strictObject({
+    status: z.literal('failing'),
+    passed: z.number().int().min(0),
+    total: z.number().int().min(0),
+    failing: z.array(boundedString(200)),
+  }),
+]);
+export type ApprovalChecks = z.infer<typeof ApprovalChecks>;
+
+export const ApprovalEntry = z.strictObject({
+  proposal: Proposal,
+  card: Card,
+  checks: ApprovalChecks,
+  /** True when the proposal's base is still the card's head. */
+  baseIsHead: z.boolean(),
+  stale: z.boolean(),
+  ready: z.boolean(),
+  reason: boundedString(300),
+});
+export type ApprovalEntry = z.infer<typeof ApprovalEntry>;
+
+export const ApprovalQueue = z.strictObject({
+  roomId: RoomId,
+  entries: z.array(ApprovalEntry),
+});
+export type ApprovalQueue = z.infer<typeof ApprovalQueue>;
+
+export const AcceptApprovalsBody = z.strictObject({
+  proposalIds: z.array(ProposalId).min(1).max(50),
+});
+export type AcceptApprovalsBody = z.infer<typeof AcceptApprovalsBody>;
+
+/** Exactly what was accepted, and a named reason for every id that was not. */
+export const AcceptApprovalsResponse = z.strictObject({
+  roomId: RoomId,
+  accepted: z.array(
+    z.strictObject({ proposalId: ProposalId, revision: Revision, decision: Decision }),
+  ),
+  refused: z.array(
+    z.strictObject({
+      proposalId: ProposalId,
+      code: boundedString(60),
+      reason: boundedString(300),
+    }),
+  ),
+});
+export type AcceptApprovalsResponse = z.infer<typeof AcceptApprovalsResponse>;
+
+/** `null` clears the delegation; the log keeps both rows. */
+export const SetCardDelegateBody = z.strictObject({ sponsorId: SponsorId.nullable() });
+export type SetCardDelegateBody = z.infer<typeof SetCardDelegateBody>;
+
+export const CardDelegateResponse = z.strictObject({
+  objectId: ObjectId,
+  delegate: Sponsor.nullable(),
+  setBy: SponsorId,
+  updatedAt: IsoDateTime,
+});
+export type CardDelegateResponse = z.infer<typeof CardDelegateResponse>;

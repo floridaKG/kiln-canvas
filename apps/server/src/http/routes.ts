@@ -1,5 +1,6 @@
 import {
   AgentSessionId,
+  ItemId,
   RevisionId,
   LoopId,
   MCP_TOOL_NAMES,
@@ -47,6 +48,14 @@ import {
   RestoreRevisionBody,
   ReverseRippleBody,
   CompilePrototypeBody,
+  AcceptApprovalsBody,
+  ClaimTaskBody,
+  SetCardDelegateBody,
+  CreateShareBody,
+  type TaskRowOutcome,
+  SetRowSelfServeBody,
+  UpdateTaskStatusBody,
+  ImportSourceBody,
   SetProviderBody,
   StatePatchBody,
   SynthesizeBody,
@@ -103,6 +112,15 @@ export type RouteDeps = {
   readonly tools: RoomToolClient;
   readonly repository: Repository;
 };
+
+/**
+ * A row operation answers 201 when it landed a revision and 202 when it is waiting for
+ * the owner's decision. The caller did something in both cases, so the body says which
+ * rather than the status code making a client guess.
+ */
+function taskOutcome(outcome: TaskRowOutcome): HandlerResult {
+  return { status: outcome.status === 'applied' ? 201 : 202, body: outcome };
+}
 
 function ok(body: unknown): HandlerResult {
   return { status: 200, body };
@@ -310,6 +328,171 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
         );
         return result.status === 'failed' ? { status: 400, body: result } : ok(result);
       },
+    },
+    {
+      // Drop what the team already has into the room: a pasted PRD, a page fetched
+      // server-side under the SSRF rules, or a note. Lands a brief and a prototype
+      // drafted from it, or the brief alone with a named reason.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'import'],
+      auth: 'required',
+      handler: async ({ params, body, session }) =>
+        created(
+          await authority.importSource(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ImportSourceBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // The owner's backlog, ordered by readiness: passing checks first, then no
+      // checks, then failing, and never a stale proposal as ready.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'approvals'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(authority.approvals(session, RoomId.parse(param(params, 'roomId')))),
+    },
+    {
+      // Accept exactly the ready ones, in one transaction, with a reason for the rest.
+      // A human is the only caller: an agent is refused before any id is read.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'approvals', 'accept'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          authority.acceptApprovals(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            AcceptApprovalsBody.parse(body),
+          ),
+        ),
+    },
+    {
+      // The card owner names the human who may decide this card's proposals. The
+      // hand-over is appended to a log, never rewritten.
+      method: 'PUT',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'delegate'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          authority.setCardDelegate(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            SetCardDelegateBody.parse(body),
+          ),
+        ),
+    },
+    {
+      // A row of a tasks card, worked without touching the rest of the card: a claim
+      // is row-scoped, so two agents on two rows do not collide on one base revision.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'tasks', ':rowId', 'claim'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        taskOutcome(
+          authority.claimTask(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            ItemId.parse(param(params, 'rowId')),
+            ClaimTaskBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'tasks', ':rowId', 'status'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        taskOutcome(
+          authority.updateTaskStatus(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            ItemId.parse(param(params, 'rowId')),
+            UpdateTaskStatusBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // The card owner loosens one row: claim and status on it need no approval.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'tasks', ':rowId', 'self-serve'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        taskOutcome(
+          authority.setRowSelfServe(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            ItemId.parse(param(params, 'rowId')),
+            SetRowSelfServeBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // The owner's decision on a row-scoped proposal. Approving is human-only, so an
+      // agent is refused here even holding every scope.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'proposals', ':proposalId', 'land'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        taskOutcome(
+          authority.landRowProposal(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ProposalId.parse(param(params, 'proposalId')),
+          ),
+        ),
+    },
+    {
+      // A preview link for one card: a token that reads that card and pins a comment
+      // on it, and is refused for everything else by the protocol's share rule.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'share'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.shareCard(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            CreateShareBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // Ending the link deletes the token row, so the next call with it is a 401.
+      method: 'DELETE',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'share', ':tokenId'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          authority.revokeShare(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            param(params, 'tokenId'),
+          ),
+        ),
+    },
+    {
+      // What /p/:roomId/:cardId renders: the card, its head revision, its comments.
+      // A member reads it as themselves; a share token reads only the card it names.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'preview'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          authority.sharePreview(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+          ),
+        ),
     },
     {
       // The vendored browser runtime: React, its renderers, Recharts and lucide, bundled

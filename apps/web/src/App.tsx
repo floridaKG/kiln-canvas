@@ -1,10 +1,10 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { RoomId } from '@kiln/protocol';
+import type { CheckRun } from '@kiln/protocol';
 import { EMPTY_ROOM_STATE } from '@kiln/protocol';
 import { openRoom, postJoinUrl, redeemInvite, type OpenedRoom } from './room/bootstrap';
 import {
   agentLabelFor,
-  agentScopesFor,
   createInvite,
   inviteLink,
   mintAgentToken,
@@ -12,6 +12,13 @@ import {
   type InviteRole,
   type MintedAgent,
 } from './room/session';
+import { scopesForPreset, type AgentPresetId } from './room/agentConnect';
+import {
+  listConnectedAgents,
+  revokeConnectedAgent,
+  withoutRevoked,
+  type ConnectedAgentRow,
+} from './room/agents';
 import { CanvasShell } from './canvas/CanvasShell';
 import { presenceLabel, type CausalState } from './canvas/projection';
 import type { RoomActions } from './canvas/context';
@@ -28,6 +35,8 @@ import { RevisionId } from '@kiln/protocol';
 import { bestTrial, type RaceTrial } from './canvas/race';
 import { RoomApi, RoomApiError } from './room/roomApi';
 import { forkAndRace, synthesize } from './room/fork';
+import { buildVariantTree } from './canvas/variantTree';
+import { checkLabelsOf, type LoopFrontier } from './canvas/frontier';
 import { ConnectAgentModal } from './ui/ConnectAgentModal';
 import { InviteModal, type InviteOutcome } from './ui/InviteModal';
 import { JoinGate } from './ui/JoinGate';
@@ -203,10 +212,15 @@ export default function App() {
   }>({ trials: [], labels: new Map(), forkCardId: null, error: null, busy: false });
   const [pendingMerge, setPendingMerge] = useState<{ id: string; winnerLabel: string } | null>(null);
   // The agent this human connected, if any. Null on every page load: minting is the
-  // Connect My Agent click, never a side effect of opening the board.
+  // Connect My Agent confirm click, never a side effect of opening the board.
   const [connectedAgent, setConnectedAgent] = useState<MintedAgent | null>(null);
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentError, setAgentError] = useState<string | null>(null);
+  // The owner's connected-agents panel: read from the authority when the dialog
+  // opens, so it shows live rows rather than anything this tab remembers.
+  const [agentRows, setAgentRows] = useState<ConnectedAgentRow[] | null>(null);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
+  const [revokingAgent, setRevokingAgent] = useState<string | null>(null);
   const [joinBusy, setJoinBusy] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   // The History panel's own state: the chain is read from the authority when it
@@ -263,6 +277,9 @@ export default function App() {
   // the membership role at join time.
   const contributing = canContribute(data.session);
   const mayInvite = canInvite(data.session);
+  // The human the agent acts for: the socket's own sponsor once it is known,
+  // otherwise the one this browser booted as. Never a fixed name.
+  const agentSponsor = data.session?.sponsor ?? boot.room?.sponsor ?? null;
 
   /** Selecting a card binds it, and rebinding is what clears a stale context. */
   const selectCard = (cardId: string | null) => {
@@ -278,6 +295,69 @@ export default function App() {
       boot.room === null ? null : new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, boot.room.token),
     [boot.room],
   );
+
+  // The variant tree is projected from the snapshot the room already sends, so a
+  // reload shows the same tree the live events did. The frontier and the loop's
+  // pinned suite are read from the authority when the panel opens: the chart
+  // plots the server's points, and the suite names each check result.
+  const variantTree = useMemo(
+    () =>
+      selectedId === null
+        ? null
+        : buildVariantTree(
+            {
+              loops: data.loops,
+              variants: data.variants,
+              trials: data.trials,
+              revisions: data.revisions,
+            },
+            selectedId,
+          ),
+    [selectedId, data.loops, data.variants, data.trials, data.revisions],
+  );
+  const [frontierPanel, setFrontierPanel] = useState<{
+    loopId: string | null;
+    frontier: LoopFrontier | null;
+    labels: ReadonlyMap<string, string>;
+    /** Runs read from the room's history, because the snapshot does not carry them. */
+    runs: readonly CheckRun[];
+    error: string | null;
+  }>({ loopId: null, frontier: null, labels: new Map(), runs: [], error: null });
+
+  /** Reads the frontier, its suite and the room's runs; only ever the server's numbers. */
+  const loadFrontier = async (loopId: string) => {
+    if (api === null) return;
+    try {
+      const [frontier, tree, runs] = await Promise.all([
+        api.frontier(loopId),
+        api.loopTree(loopId),
+        api.checkRuns(),
+      ]);
+      setFrontierPanel({
+        loopId,
+        frontier,
+        labels: checkLabelsOf(tree.suite),
+        runs,
+        error: null,
+      });
+    } catch (error) {
+      setFrontierPanel((state) => ({
+        ...state,
+        loopId,
+        frontier: null,
+        error: error instanceof Error ? error.message : 'could not read the score frontier',
+      }));
+    }
+  };
+
+  /** The panel asks for the frontier of whatever loop this card has, once per loop. */
+  const loopIdForCard = variantTree?.loop.id ?? null;
+  useEffect(() => {
+    if (loopIdForCard === null || frontierPanel.loopId === loopIdForCard) return;
+    void loadFrontier(loopIdForCard);
+    // `loadFrontier` closes over `api`, which is stable for a given room session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loopIdForCard, frontierPanel.loopId]);
 
   const actions = useMemo<RoomActions>(
     () => ({
@@ -369,12 +449,12 @@ export default function App() {
   };
 
   /**
-   * The Connect My Agent click. The scopes are intersected with this human's own,
-   * so an observer's agent asks for — and gets — a read-only token. Minting waits
-   * for the socket's `server.session`: before it arrives this tab does not yet know
-   * the human's scopes, and guessing would ask for more than they hold.
+   * The Connect My Agent confirm click, and the only caller of the token route.
+   * The label and the scope preset come from the dialog, so the token names the
+   * agent the human described and carries exactly the scopes they picked — capped
+   * by their own role, which the server re-checks.
    */
-  const connectAgent = async () => {
+  const connectAgent = async (input: { label: string; presetId: AgentPresetId }) => {
     if (boot.room === null) return;
     if (data.session === null) {
       setAgentError('Waiting for the room to confirm your identity. Try again in a moment.');
@@ -387,16 +467,73 @@ export default function App() {
         origin: ROOM_SERVER_ORIGIN,
         roomId: boot.room.roomId,
         token: boot.room.token,
-        agentLabel: agentLabelFor(boot.room.sponsor.displayName),
-        scopes: agentScopesFor(data.session.token.scopes),
-        fetchImpl: (input, init) => window.fetch(input, init),
+        agentLabel: input.label.length === 0 ? agentLabelFor(boot.room.sponsor.displayName) : input.label,
+        scopes: scopesForPreset(input.presetId, data.session.token.scopes),
+        fetchImpl: (input_, init) => window.fetch(input_, init),
       });
       setConnectedAgent(minted);
       setAgentBusy(false);
+      void loadAgents();
     } catch (error) {
       setAgentBusy(false);
       setAgentError(error instanceof Error ? error.message : 'could not connect an agent');
     }
+  };
+
+  /**
+   * Reads the connected-agents panel. The route is the owner's, so a member sees
+   * the refusal the authority gave rather than an empty list that would read as
+   * "nobody is connected".
+   */
+  const loadAgents = async () => {
+    if (boot.room === null) return;
+    try {
+      const list = await listConnectedAgents({
+        origin: ROOM_SERVER_ORIGIN,
+        roomId: boot.room.roomId,
+        token: boot.room.token,
+        fetchImpl: (input, init) => window.fetch(input, init),
+      });
+      setAgentRows(list.agents);
+      setAgentsError(null);
+    } catch (error) {
+      setAgentRows((rows) => rows ?? []);
+      setAgentsError(error instanceof Error ? error.message : 'could not read connected agents');
+    }
+  };
+
+  /**
+   * Revoking is the owner's act; the row leaves the panel when the authority
+   * confirms, and the agent's next call is refused because its tokens are gone.
+   */
+  const revokeAgent = async (agentSessionId: string) => {
+    if (boot.room === null) return;
+    setRevokingAgent(agentSessionId);
+    setAgentsError(null);
+    try {
+      await revokeConnectedAgent({
+        origin: ROOM_SERVER_ORIGIN,
+        roomId: boot.room.roomId,
+        token: boot.room.token,
+        agentSessionId,
+        fetchImpl: (input, init) => window.fetch(input, init),
+      });
+      setAgentRows((rows) => (rows === null ? rows : withoutRevoked(rows, agentSessionId)));
+      if (connectedAgent !== null && connectedAgent.session.id === agentSessionId) {
+        setConnectedAgent(null);
+      }
+      setRevokingAgent(null);
+    } catch (error) {
+      setRevokingAgent(null);
+      setAgentsError(error instanceof Error ? error.message : 'could not revoke this agent');
+    }
+  };
+
+  /** Opening the dialog reads the panel; it never mints a token. */
+  const openAgentDialog = () => {
+    setAgentOpen(true);
+    setAgentError(null);
+    void loadAgents();
   };
 
   /**
@@ -922,11 +1059,7 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              setAgentOpen(true);
-              // Minting happens on this click, never on page load.
-              if (connectedAgent === null && !agentBusy) void connectAgent();
-            }}
+            onClick={openAgentDialog}
             disabled={boot.room === null || agentBusy || !contributing}
             title={
               !contributing
@@ -1024,9 +1157,20 @@ export default function App() {
                   <RacePanel
                     card={selectedCard}
                     trials={race.trials}
+                    tree={variantTree}
                     branchLabels={race.labels}
                     busy={race.busy}
                     error={race.error}
+                    frontier={frontierPanel.frontier}
+                    frontierError={frontierPanel.error}
+                    checkLabels={frontierPanel.labels}
+                    runs={frontierPanel.runs.length > 0 ? frontierPanel.runs : data.checkRuns}
+                    loadShot={
+                      api === null
+                        ? null
+                        : (objectId, revisionId, viewport) =>
+                            api.screenshot(objectId, revisionId, viewport)
+                    }
                     onFork={() => void runFork(selectedCard)}
                     onSynthesize={(winner) => void runSynthesize(selectedCard, winner)}
                     onAccept={() => {
@@ -1108,12 +1252,20 @@ export default function App() {
         </div>
       </main>
 
-      {agentOpen ? (
+      {agentOpen && agentSponsor !== null ? (
         <ConnectAgentModal
+          sponsor={agentSponsor}
+          humanScopes={data.session?.token.scopes ?? []}
           token={agentToken}
           mcpUrl={MCP_URL}
           busy={agentBusy}
           error={agentError}
+          agents={agentRows}
+          agentsError={agentsError}
+          revoking={revokingAgent}
+          onConnect={(input) => void connectAgent(input)}
+          onRevoke={(agentSessionId) => void revokeAgent(agentSessionId)}
+          onReloadAgents={() => void loadAgents()}
           onClose={() => setAgentOpen(false)}
         />
       ) : null}

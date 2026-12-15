@@ -112,6 +112,11 @@ export function newRebaseId(): RebaseId {
   return RebaseId.parse(`reb_${idBody()}`);
 }
 
+/** One row of the append-only card-delegate log. */
+export function newDelegateId(): string {
+  return `dlg_${idBody()}`;
+}
+
 export function newTokenId(): TokenId {
   return TokenId.parse(`tok_${idBody()}`);
 }

@@ -135,7 +135,7 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
   const generatorFor = (roomId: RoomId): VariantGenerator =>
     roomVariantGenerator(repository, roomId, generator);
   const drafter = options.rippleDrafter ?? rippleDrafterFromEnv();
-  const authority = new Authority(repository, hub, drafter);
+  const authority = new Authority(repository, hub, drafter, generatorFor);
   const visual = options.visualEvaluator ?? visualEvaluatorFromEnv();
   const loops = new LoopRunner(repository, hub, authority, generatorFor, undefined, visual);
   const merges = new MergeSynthesizer(repository, hub, authority, generatorFor);

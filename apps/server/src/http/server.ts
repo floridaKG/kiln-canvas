@@ -19,6 +19,7 @@ import { RoomHub } from '../realtime/hub.ts';
 import { attachRoomSocket } from '../realtime/session.ts';
 import { Repository } from '../store/repository.ts';
 import { createRoutes, matchRoute } from './routes.ts';
+import { createStaticHandler } from './static.ts';
 
 export type KilnServerOptions = {
   readonly databasePath: string;
@@ -42,6 +43,12 @@ export type KilnServerOptions = {
    * deterministic way.
    */
   readonly visualEvaluator?: VisualEvaluator;
+  /**
+   * The built canvas (`apps/web/dist`). When set, a request that matched no API route
+   * falls through to these files, so one process and one SQLite file are the whole
+   * product. Left out, an unknown path is a 404 exactly as before.
+   */
+  readonly webRoot?: string;
 };
 
 export type BoundAddress = {
@@ -141,6 +148,12 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
   const merges = new MergeSynthesizer(repository, hub, authority, generatorFor);
   const tools = createRoomToolClient({ authority, repository });
   const routes = createRoutes({ authority, loops, merges, tools, repository });
+  // Routes first: a real API route always wins over a file of the same name, because
+  // the static handler is only asked once `matchRoute` has found nothing. A POST to a
+  // path that happens to be a file therefore still reaches the router's 404 rather
+  // than being served.
+  const staticFiles =
+    options.webRoot === undefined ? null : createStaticHandler({ root: options.webRoot });
   // Decision D3: the MCP transport runs inside this process, so tool calls reach
   // the same `Authority` the REST routes do and no second authorization path exists.
   const mcp = createStreamableHttpHandler({
@@ -161,7 +174,12 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
       const segments = url.pathname.split('/').filter((segment) => segment.length > 0);
       const method = request.method ?? 'GET';
       const match = matchRoute(routes, method, segments);
-      if (match === null) throw notFound(`no route for ${method} ${url.pathname}`);
+      if (match === null) {
+        // Only now is the built canvas consulted, and only for GET and HEAD: a path it
+        // does not answer is still the router's own 404.
+        if (staticFiles !== null && (await staticFiles(request, response))) return;
+        throw notFound(`no route for ${method} ${url.pathname}`);
+      }
       const body = await readJsonBody(request);
       const bearer = bearerSecret(request.headers.authorization);
       // Query parameters are strings by construction; a route that reads them parses

@@ -33,6 +33,8 @@ export type ServerOptions = {
   readonly rippleDrafter?: RippleDrafter;
   /** The Tier-2 browser evaluator, when a test wants the real browser behind the seam. */
   readonly visualEvaluator?: VisualEvaluator;
+  /** The built canvas to serve, when a test is about the authority serving the app. */
+  readonly webRoot?: string;
 };
 
 export function tempDatabasePath(): { readonly databasePath: string; readonly cleanup: () => void } {
@@ -52,6 +54,7 @@ export async function startServer(options: ServerOptions = {}): Promise<TestServ
     ...(options.variantGenerator === undefined ? {} : { variantGenerator: options.variantGenerator }),
     ...(options.rippleDrafter === undefined ? {} : { rippleDrafter: options.rippleDrafter }),
     ...(options.visualEvaluator === undefined ? {} : { visualEvaluator: options.visualEvaluator }),
+    ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
   });
   const bound = await kiln.listen(0);
   return {

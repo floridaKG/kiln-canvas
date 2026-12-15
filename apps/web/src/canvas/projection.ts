@@ -212,6 +212,13 @@ export const EDGE_STROKE: Readonly<Record<EdgeRelation, string>> = {
 export type CausalEdgeFlow = Edge<{ relation: EdgeRelation; label: string }, 'causal'>;
 
 /**
+ * The handle ids every card node renders. React Flow places an edge by measuring
+ * the source and target handle elements inside each node, so the projection and
+ * the node components have to agree on these names or the edge is dropped.
+ */
+export const CARD_HANDLE_IDS = { source: 'card-out', target: 'card-in' } as const;
+
+/**
  * Projects the room's typed causal edges onto the canvas.
  *
  * The edge is the product's central visual claim: a `drives` edge from a brief to
@@ -239,8 +246,8 @@ export function toEdges(edges: readonly CausalEdge[], cards: readonly Card[]): C
       type: 'causal',
       // A card is one node whatever revision an endpoint names, so the edge lands on
       // the card; the revision it was pinned to is the stale base, not a second node.
-      sourceHandle: null,
-      targetHandle: null,
+      sourceHandle: CARD_HANDLE_IDS.source,
+      targetHandle: CARD_HANDLE_IDS.target,
       animated: false,
       data: { relation: edge.relation, label: meaning.label },
       style: { stroke: EDGE_STROKE[edge.relation] },

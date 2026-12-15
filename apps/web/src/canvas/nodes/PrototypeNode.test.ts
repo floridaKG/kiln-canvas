@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ReactFlowProvider } from '@xyflow/react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CheckId, ObjectId, PrototypeCard } from '@kiln/protocol';
 import { PrototypeNode } from './PrototypeNode';
@@ -68,11 +69,16 @@ function nodeFor(card: PrototypeCard): CardNode {
 
 function renderNode(node: CardNode, tier: SemanticZoomTier = 'near'): string {
   // The component reads only `data` and `selected`; NodeProps also carries React
-  // Flow callbacks this static render never invokes.
-  const tree = createElement(PrototypeNode, {
-    data: node.data,
-    selected: false,
-  } as Parameters<typeof PrototypeNode>[0]);
+  // Flow callbacks this static render never invokes. The handles it renders need a
+  // flow provider, as they always have one inside the canvas.
+  const tree = createElement(
+    ReactFlowProvider,
+    null,
+    createElement(PrototypeNode, {
+      data: node.data,
+      selected: false,
+    } as Parameters<typeof PrototypeNode>[0]),
+  );
   if (tier === 'near') return renderToStaticMarkup(tree);
   return renderToStaticMarkup(
     createElement(

@@ -20,6 +20,7 @@ import {
 } from '../sandboxBridge';
 import { sandboxDocument } from '../sandboxDocument';
 import { cn } from '../../lib/cn';
+import { CardHandles } from './CardHandles';
 
 const MOBILE_WIDTH = 390;
 /** Tablet is the middle viewport the brief asks for, between desktop and 390px. */
@@ -288,6 +289,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
 
   return (
     <article className={`card-frame${selected ? ' is-selected' : ''}${data.stale ? ' is-stale' : ''}`}>
+      <CardHandles />
       <header className="card-header">
         <CardTypeBadge type="prototype" />
         <h2 className="min-w-0 flex-1 truncate font-display text-[16px] font-semibold leading-tight">

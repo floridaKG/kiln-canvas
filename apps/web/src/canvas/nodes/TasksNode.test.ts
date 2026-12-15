@@ -1,5 +1,6 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ReactFlowProvider } from '@xyflow/react';
 import { describe, expect, it } from 'vitest';
 import { ItemId, ObjectId, type TasksCard } from '@kiln/protocol';
 import { TasksNode } from './TasksNode';
@@ -59,9 +60,14 @@ function renderNode(card: TasksCard): string {
     },
   } as unknown as CardNode;
   // The component reads only `data` and `selected`; NodeProps also carries React
-  // Flow callbacks this static render never invokes.
+  // Flow callbacks this static render never invokes. The handles it renders need a
+  // flow provider, as they always have one inside the canvas.
   return renderToStaticMarkup(
-    createElement(TasksNode, { data: node.data, selected: false } as Parameters<typeof TasksNode>[0]),
+    createElement(
+      ReactFlowProvider,
+      null,
+      createElement(TasksNode, { data: node.data, selected: false } as Parameters<typeof TasksNode>[0]),
+    ),
   );
 }
 

@@ -26,9 +26,9 @@ Every step prints `PASS` or `FAIL` with its exit code and wall clock, then the r
 | `KILN_TMPDIR` | `/tmp` | Where the temp clone is created |
 | `KILN_KEEP` | `0` | `1` keeps the temp directory for debugging |
 
-Requires Node 26 and pnpm 10 (`packageManager` pins pnpm; the run above was measured on Node v26.13.1, pnpm 10.0.0): **14.9 s wall clock**, 8 of 8 steps, on a warm pnpm store. With an empty store the same run takes 23.3 s, almost all of it `pnpm build`.
+Requires Node 26 and pnpm 10 (`packageManager` pins pnpm; the run above was measured on Node v26.13.1, pnpm 10.0.0): **18.5 s wall clock**, 8 of 8 steps, on a warm pnpm store — clone 0.8 s, install 2.0 s, build 11.5 s, authority 1.6 s, canvas 1.7 s, hero journey 0.7 s. With a cold pnpm store the install is network-bound (20-60 s); the build stays about the same.
 
-The step that moves most is the build: it went from 7.4 s to 8.5 s as the workspace grew. Nothing else drifted by more than a few hundred milliseconds.
+The step that moves most is the build, which grows with the workspace. Nothing else drifts by more than a few hundred milliseconds.
 
 ## Running it by hand
 

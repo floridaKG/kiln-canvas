@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type { PinComment, PrototypeCard, RoomState, Sponsor, ViewportMode } from '@kiln/protocol';
 import type { NodeProps } from '@xyflow/react';
-import type { CardNode } from '../projection';
+import { prototypeStageHeight, type CardNode } from '../projection';
 import { CardTypeBadge, CheckPill, CheckSummary, StaleBadge, StaleNotice } from '../badges';
 import { attributionOf, attributionText } from '../attribution';
 import { useRoomActions, useSemanticZoom } from '../context';
@@ -375,7 +375,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
               // stays off, so the frame keeps an opaque origin and cannot touch the app.
               sandbox="allow-scripts allow-forms"
               className="block w-full bg-white"
-              style={{ height: tier === 'far' ? 240 : card.height - 190 }}
+              style={{ height: prototypeStageHeight(card, tier) }}
               loading="lazy"
             />
             {/* Wheel and drag events inside an iframe never reach the canvas, so the

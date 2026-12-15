@@ -89,6 +89,7 @@ import {
 } from './errors.ts';
 import { inviteSponsorIdentity, newInviteCode } from './invites.ts';
 import { compileTsx } from './runtime/compile.ts';
+import { sectionIndexOf } from './merge/sections.ts';
 import { buildKitDelta, buildKitManifest, buildProjectKit } from './export/kit.ts';
 import {
   newAgentSessionId,
@@ -150,6 +151,7 @@ import {
   AcceptApprovalsResponse,
   CardPreviewResponse,
   CardDelegateResponse,
+  PrototypeSectionIndex,
   type ClaimTaskBody,
   PullAcceptedOutput,
   type CreateShareBody,
@@ -1997,6 +1999,36 @@ export class Authority {
     this.repository.insertComment(comment);
     this.hub.publish(roomId, (seq) => ({ type: 'server.commentPinned', seq, comment }));
     return comment;
+  }
+
+  // --- sections --------------------------------------------------------------
+
+  /**
+   * The sections a prototype revision is made of, read out of its TSX by the same parser
+   * a compose uses. The rule is the protocol's (`PrototypeSection`): the JSX elements
+   * directly inside the root the default export returns, keyed by `id`, then
+   * `data-section`, then `<tag>#<n>`.
+   */
+  sections(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    revisionId: RevisionId,
+  ): PrototypeSectionIndex {
+    const card = this.requireCard(roomId, objectId);
+    this.permit(session, 'room.read', roomId, card.ownerSponsorId);
+    const revision = this.repository.revision(revisionId);
+    if (revision === null || revision.objectId !== objectId) {
+      throw notFound(`revision ${revisionId} does not belong to ${objectId}`);
+    }
+    if (revision.payload.type !== 'prototype') {
+      throw invalid(`revision ${revisionId} is a ${revision.payload.type}, which has no sections`);
+    }
+    return PrototypeSectionIndex.parse({
+      objectId,
+      revisionId,
+      sections: sectionIndexOf(revision.payload.source.js),
+    });
   }
 
   // --- the kit, and the kit after a kit --------------------------------------

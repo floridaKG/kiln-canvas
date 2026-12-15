@@ -49,6 +49,7 @@ import {
   ReverseRippleBody,
   CompilePrototypeBody,
   AcceptApprovalsBody,
+  ComposeSectionsBody,
   ClaimTaskBody,
   SetCardDelegateBody,
   CreateShareBody,
@@ -356,6 +357,37 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
             session,
             RoomId.parse(param(params, 'roomId')),
             ImportSourceBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // What a prototype revision is made of: the sections a compose can name.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'revisions', ':revisionId', 'sections'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          authority.sections(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            RevisionId.parse(param(params, 'revisionId')),
+          ),
+        ),
+    },
+    {
+      // Compose a candidate from chosen sections of two branches. It measures and stores
+      // the candidate; it never accepts, so a human still decides.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'merges', ':mergeId', 'compose'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          merges.composeSections(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            MergeRequestId.parse(param(params, 'mergeId')),
+            ComposeSectionsBody.parse(body),
           ),
         ),
     },

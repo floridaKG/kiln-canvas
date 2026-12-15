@@ -8,7 +8,10 @@ import {
   type CheckStatus,
   type LoopId,
   type MergeRequestId,
+  type BranchId,
   type ObjectId,
+  type PrototypeSource,
+  type RevisionId,
   type RoomId,
   type RunStatus,
 } from '@kiln/protocol';
@@ -27,7 +30,10 @@ import type { VariantGeneratorFor } from '../generation/room-provider.ts';
 import { newBranchId, newRevisionId, newRunId } from '../ids.ts';
 import type { RoomHub } from '../realtime/hub.ts';
 import type { Repository } from '../store/repository.ts';
-import type { SynthesizeBody, SynthesizeResponse } from '../schemas.ts';
+import { composeSections } from './sections.ts';
+import { composeIncomplete, sectionDuplicate, sectionNotKept, sectionUnknown } from '../errors.ts';
+import { ComposeSectionsResponse } from '../schemas.ts';
+import type { ComposeSectionsBody, SynthesizeBody, SynthesizeResponse } from '../schemas.ts';
 
 function exitCode(status: CheckStatus): number | null {
   if (status === 'passed') return 0;
@@ -209,6 +215,154 @@ export class MergeSynthesizer {
   }
 
   /** The branch the candidate is built on: created on the first attempt, reused after. */
+
+  /**
+   * Compose a candidate from chosen sections rather than whole branches.
+   *
+   * Each part names a branch, its kept revision, and the sections to take from it; the
+   * server reads those sections out of that revision's TSX and splices them in the order
+   * given, so the same list composes byte-identical source and a human can diff two
+   * compositions. It records a real `CheckRun` against the composed source and stores the
+   * candidate as the merge's attempt — and it never accepts: promotion stays a human act.
+   */
+  composeSections(
+    session: Session,
+    roomId: RoomId,
+    mergeId: MergeRequestId,
+    input: ComposeSectionsBody,
+  ): ComposeSectionsResponse {
+    const merge = this.repository.merge(mergeId);
+    if (merge === null || merge.roomId !== roomId) {
+      throw notFound(`merge ${mergeId} is not in room ${roomId}`);
+    }
+    const targetCard = this.authority.requireCard(roomId, merge.targetObjectId);
+    // Composing is a proposal: it measures a candidate and promotes nothing.
+    this.authority.permit(session, 'revision.propose', roomId, targetCard.ownerSponsorId);
+    if (merge.status === 'accepted') throw invalid(`merge ${mergeId} is already accepted`);
+    if (merge.status === 'rejected') throw invalid(`merge ${mergeId} was rejected`);
+
+    const branches = new Set(input.parts.map((part) => part.fromBranchId));
+    if (branches.size < 2) {
+      throw composeIncomplete(
+        `a compose needs two branches: this one names only ${[...branches].join(', ')}`,
+      );
+    }
+
+    const resolved: {
+      readonly fromBranchId: BranchId;
+      readonly revisionId: RevisionId;
+      readonly sectionKeys: readonly string[];
+      readonly tsx: string;
+      readonly source: PrototypeSource;
+    }[] = [];
+    for (const part of input.parts) {
+      const branch = this.repository.branch(part.fromBranchId);
+      if (branch === null || branch.roomId !== roomId) {
+        throw notFound(`branch ${part.fromBranchId} is not in room ${roomId}`);
+      }
+      if (branch.id !== merge.sourceBranchId && branch.objectId !== merge.targetObjectId) {
+        throw invalid(`branch ${part.fromBranchId} is not one of merge ${mergeId}'s branches`);
+      }
+      if (branch.headRevisionId !== part.revisionId) {
+        throw sectionNotKept(
+          `branch ${part.fromBranchId} keeps revision ${branch.headRevisionId}, not ${part.revisionId}: sections come from the kept revision`,
+        );
+      }
+      const revision = this.requireRevisionOf(branch.objectId, part.revisionId);
+      if (revision.payload.type !== 'prototype') {
+        throw invalid(`revision ${part.revisionId} is a ${revision.payload.type}, which has no sections`);
+      }
+      resolved.push({
+        fromBranchId: branch.id,
+        revisionId: revision.revisionId,
+        sectionKeys: part.sectionKeys,
+        tsx: revision.payload.source.js,
+        source: revision.payload.source,
+      });
+    }
+
+    const frame = resolved[0];
+    if (frame === undefined) throw composeIncomplete('a compose needs at least one part');
+    const composed = composeSections({ parts: resolved, frame: frame.source });
+    if (!composed.ok) {
+      throw composed.refusal.kind === 'unknown-section'
+        ? sectionUnknown(composed.refusal.reason)
+        : sectionDuplicate(composed.refusal.reason);
+    }
+
+    const loop = this.latestLoop(roomId, merge.targetObjectId);
+    const suite = this.requireSuite(loop.suiteId);
+    const startedAt = now();
+    const startedAtMs = performance.now();
+    const outcomes = this.evaluator.evaluate(composed.source, suite.checks);
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAtMs));
+    const finishedAt = now();
+    const results: CheckResult[] = outcomes.map((outcome) => ({
+      checkId: outcome.checkId,
+      status: outcome.status,
+      exitCode: exitCode(outcome.status),
+      detail: outcome.detail.slice(0, 1000),
+      durationMs,
+    }));
+    const failed = outcomes.filter((outcome) => outcome.status === 'failed').length;
+    const skipped = outcomes.filter((outcome) => outcome.status === 'skipped').length;
+    const green = outcomes.length > 0 && failed === 0 && skipped === 0;
+
+    const head = this.repository.headRevision(merge.targetObjectId);
+    if (head === null) throw invalid(`card ${merge.targetObjectId} has no revisions`);
+    const targetRevision = this.requireRevisionOf(merge.targetObjectId, merge.targetRevisionId);
+    if (targetRevision.payload.type !== 'prototype') {
+      throw invalid('the merge target revision must carry prototype source');
+    }
+    const branch = this.mergeBranch(roomId, merge, targetRevision, session);
+    const candidate = Revision.parse({
+      revisionId: newRevisionId(),
+      objectId: merge.targetObjectId,
+      parentRevisionId: head.revisionId,
+      seq: head.seq + 1,
+      author: session.actor,
+      payload: { ...targetRevision.payload, source: composed.source },
+      createdAt: finishedAt,
+    });
+    const run = CheckRun.parse({
+      id: newRunId(),
+      suiteId: suite.id,
+      roomId,
+      objectId: merge.targetObjectId,
+      revisionId: candidate.revisionId,
+      status: failed === 0 ? 'passed' : 'failed',
+      results,
+      startedAt,
+      finishedAt,
+    });
+
+    this.repository.transaction(() => {
+      this.repository.insertRevision(candidate, roomId);
+      this.repository.insertCheckRun(run);
+      this.repository.updateBranchHead(branch.id, candidate.revisionId);
+      this.repository.recordSynthesis(merge.id, {
+        candidateRevisionId: green ? candidate.revisionId : null,
+        status: green ? 'synthesized' : merge.status === 'synthesized' ? 'ready' : merge.status,
+        mergeBranchId: branch.id,
+        attemptRevisionId: candidate.revisionId,
+        conflict: 'none',
+        updatedAt: finishedAt,
+      });
+    });
+    this.hub.publish(roomId, (seq) => ({ type: 'server.checkRunRecorded', seq, run }));
+    this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision: candidate }));
+    this.authority.publishSnapshot(roomId);
+
+    return ComposeSectionsResponse.parse({
+      mergeId: merge.id,
+      revisionId: candidate.revisionId,
+      source: composed.source,
+      sections: composed.sections,
+      run,
+      green,
+    });
+  }
+
   private mergeBranch(
     roomId: RoomId,
     merge: CherryPickRequest,

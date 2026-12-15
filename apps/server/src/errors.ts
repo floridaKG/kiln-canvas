@@ -126,6 +126,26 @@ export function manifestForeignRoom(message: string): ApiError {
   return new ApiError(403, 'manifest-foreign-room', message);
 }
 
+/** 400 for a section key the named revision does not have. */
+export function sectionUnknown(message: string): ApiError {
+  return new ApiError(400, 'section-unknown', message);
+}
+
+/** 400 for sections asked of a revision that is not the branch's kept revision. */
+export function sectionNotKept(message: string): ApiError {
+  return new ApiError(400, 'section-not-kept', message);
+}
+
+/** 400 for the same section taken from both branches: one section, one origin. */
+export function sectionDuplicate(message: string): ApiError {
+  return new ApiError(400, 'section-duplicate', message);
+}
+
+/** 400 for a compose that names one branch: that is a copy, not a merge. */
+export function composeIncomplete(message: string): ApiError {
+  return new ApiError(400, 'compose-incomplete', message);
+}
+
 /**
  * 409 for "the room is not in the state this act requires" when no conflict body is
  * owed: a ripple over a card that is not stale, for instance. `invalid` is for a

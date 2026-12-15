@@ -11,6 +11,7 @@ export * from './cards.js';
 export * from './privacy.js';
 export * from './diff.js';
 export * from './revisions.js';
+export * from './sections.js';
 export * from './proposals.js';
 export * from './ripples.js';
 export * from './comments.js';

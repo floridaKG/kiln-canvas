@@ -85,3 +85,44 @@ Receipts only. One entry per landed ledger row: row id, lane, commit SHA, the ex
   snapshot on every (re)connect. `VITE_ROOM_WS_URL` selects the real room socket
   (`ws://host/rooms/:id/ws?token=…`); without it the app uses a local two-tab hub.
 - Two-browser realtime, refresh and reconnect recovery are asserted by the L07 exit gate.
+
+## L04b receipt — `/mcp` mounted on the room authority (`main` `cf8368c`)
+
+- `createKilnServer` mounts `createStreamableHttpHandler({ roomClient, verifier, path: '/mcp' })`
+  with a verifier over the server's own scoped-token store — one authorization path, no tool logic
+  duplicated (D3).
+- Live probe by the Overseer on `:8792` (independent of the lane's test):
+  - `POST /mcp` with no `Authorization` → **401** + `www-authenticate: Bearer realm="kiln"`, JSON-RPC
+    error envelope `-32001`;
+  - `Bearer bogus.token` → **401**;
+  - with a real room token: `initialize` → **200** (SSE, protocolVersion 2025-06-18),
+    `tools/list` → **200** with exactly `read_room, read_object, read_selection, place_card_beside,
+    propose_revision, request_review, read_outcome, kiln_pull_accepted`.
+- Server suite: 8 files / 66 tests PASS, including 5 real MCP exchanges and an agent asking for a
+  human-only promotion act refused with no row written.
+
+## Build fix — declarations instead of a double build (`main` `3001e4c`)
+
+`apps/mcp-server/tsconfig.build.json` had `declaration: false` while `types`/`exports` pointed at
+`dist/src/*.d.ts`, so `apps/server` could not see the package types and the lane worked around it by
+building the package twice. Declarations are now emitted by the package build and the workaround is
+gone. Proof from a removed `dist` on both packages: `pnpm typecheck` exit 0, `pnpm test` 244 PASS.
+
+## Realtime contract receipt — two live WebSocket clients (`main` `6c08672`)
+
+Overseer probe (not a lane test) against a real `apps/server` boot on `:8793`, fresh SQLite:
+
+- `POST /rooms` → 201 (room + sponsor + scoped token) · `POST /rooms/:id/cards` → 201.
+- Two independent `ws` clients on `/rooms/:id/ws?token=…` both received `server.snapshot`
+  containing the created card.
+- Client A sent `client.moveCard`; **both** clients received `server.cardDelta` at the **same
+  sequence (seq 5)**, and `GET /rooms/:id` then reported the persisted `x=111, y=222`.
+- Canvas bootstrap calls only routes that exist (`POST /rooms`, `/members`, `/tokens`, `/cards`,
+  `/edges`, `GET /rooms/:id`); there is no `GET /rooms/:id/cards`.
+
+## Gap recorded for L08 — no Nexus variant generation yet
+
+`grep -r "fireworks\|FIREWORKS" apps/server/src apps/web/src` matches only a comment in
+`checks/evaluator.ts`: the loop measures and keeps/discards, but nothing *generates* variants, so
+Race Directions is absent. `acceptMerge` also lands a client-supplied `input.candidate`, so
+Synthesize composes nothing server-side. Both assigned to the room lane as L08a.

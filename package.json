@@ -5,8 +5,7 @@
   "packageManager": "pnpm@10.0.0",
   "scripts": {
     "build": "pnpm -r build",
-    "build:mcp-server": "pnpm --filter @kiln/mcp-server build && pnpm --filter @kiln/mcp-server exec tsc -p tsconfig.build.json --declaration --emitDeclarationOnly",
-    "typecheck": "pnpm --filter @kiln/protocol build && pnpm build:mcp-server && pnpm -r typecheck",
-    "test": "pnpm --filter @kiln/protocol build && pnpm build:mcp-server && pnpm -r test"
+    "typecheck": "pnpm --filter @kiln/protocol build && pnpm --filter @kiln/mcp-server build && pnpm -r typecheck",
+    "test": "pnpm --filter @kiln/protocol build && pnpm --filter @kiln/mcp-server build && pnpm -r test"
   }
 }

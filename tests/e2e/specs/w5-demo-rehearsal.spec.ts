@@ -166,6 +166,32 @@ test("the demo room is alive the moment a judge opens it", async ({ browser, req
       "Show the per-seat maths",
     );
 
+    const tasksCard = cardNode(page, seed.tasksId);
+    await expect(tasksCard, "the tasks card must be on the board").toBeVisible();
+    for (const row of seed.rows) {
+      await expect(tasksCard, `the tasks card must list "${row.title}"`).toContainText(row.title);
+    }
+    await expect(
+      tasksCard.locator("li"),
+      "the tasks card must show one row per task, not a summary",
+    ).toHaveCount(4);
+    // The owners the seed printed, as the card renders them.
+    await expect(tasksCard, "the row the member claimed must show a human owner").toContainText("Human");
+    await expect(tasksCard, "the row the agent claimed must show an agent owner").toContainText("Agent");
+    await expect(tasksCard, "the unclaimed row must say it is unassigned").toContainText("unassigned");
+    // The self-serve marker is a fact the seed prints and the demo depends on.
+    expect(
+      await tasksCard.innerText(),
+      "the tasks card must mark the self-serve row",
+    ).toMatch(/self[- ]serve/i);
+
+    // The typed edge is the reason the prototype goes stale, so the board must draw it:
+    // React Flow puts data-id on the edge wrapper, the same way it does on a node.
+    await expect(
+      page.locator(`.react-flow__edge[data-id="${seed.edgeId}"]`),
+      `the board must draw the typed drives edge ${seed.edgeId} from the brief's revision to the prototype`,
+    ).toBeVisible();
+
     const prototypeCard = cardNode(page, seed.prototypeId);
     await expect(prototypeCard, "the prototype must be on the board").toBeVisible();
     const frame = prototypeCard.locator("iframe").contentFrame();
@@ -189,31 +215,6 @@ test("the demo room is alive the moment a judge opens it", async ({ browser, req
       frame.getByRole("button", { name: /choose team/i }),
       "the compiled prototype must render its controls",
     ).toBeVisible();
-
-    const tasksCard = cardNode(page, seed.tasksId);
-    await expect(tasksCard, "the tasks card must be on the board").toBeVisible();
-    for (const row of seed.rows) {
-      await expect(tasksCard, `the tasks card must list "${row.title}"`).toContainText(row.title);
-    }
-    await expect(
-      tasksCard.locator("li"),
-      "the tasks card must show one row per task, not a summary",
-    ).toHaveCount(4);
-    // The owners the seed printed, as the card renders them.
-    await expect(tasksCard, "the row the member claimed must show a human owner").toContainText("Human");
-    await expect(tasksCard, "the row the agent claimed must show an agent owner").toContainText("Agent");
-    await expect(tasksCard, "the unclaimed row must say it is unassigned").toContainText("unassigned");
-    // The self-serve marker is a fact the seed prints and the demo depends on.
-    expect(
-      await tasksCard.innerText(),
-      "the tasks card must mark the self-serve row",
-    ).toMatch(/self[- ]serve/i);
-
-    // The typed edge is the reason the prototype goes stale; the board must draw it.
-    expect(
-      await page.locator(".react-flow__edge").count(),
-      "the board must draw the typed drives edge",
-    ).toBeGreaterThan(0);
 
     // ---- 3. the causal surfaces are populated, not empty ---------------------------
     const inbox = page.locator('[data-attention-inbox="true"]');

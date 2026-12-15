@@ -33,6 +33,7 @@ import {
   type SharedRevisionPayload,
   type StaleBaseConflict,
 } from '@kiln/protocol';
+import type { LoopFrontier } from '../canvas/frontier';
 
 /** What a compare call names: two revisions of one card, or one open proposal. */
 export type CompareQuery =
@@ -145,6 +146,90 @@ export class RoomApi {
   async readState(): Promise<RoomState> {
     const body = await this.call<{ state: unknown }>('GET', `/rooms/${this.roomId}/state`);
     return RoomStateSchema.parse(asRecord(body, 'state response')['state']);
+  }
+
+  /**
+   * The loop's score frontier: the server's own points, in its measurement order,
+   * each with the running best it computed. Nothing here re-derives a score.
+   */
+  async frontier(loopId: string): Promise<LoopFrontier> {
+    const body = asRecord(
+      await this.call('GET', `/rooms/${this.roomId}/loops/${loopId}/frontier`),
+      'score frontier',
+    );
+    const points = Array.isArray(body['points']) ? body['points'] : [];
+    return {
+      loopId: typeof body['loopId'] === 'string' ? body['loopId'] : loopId,
+      objectId: typeof body['objectId'] === 'string' ? body['objectId'] : '',
+      direction: body['direction'] === 'minimize' ? 'minimize' : 'maximize',
+      metricName: typeof body['metricName'] === 'string' ? body['metricName'] : 'score',
+      bestScore: typeof body['bestScore'] === 'number' ? body['bestScore'] : null,
+      bestVariantId: typeof body['bestVariantId'] === 'string' ? body['bestVariantId'] : null,
+      points: points.map((value) => {
+        const point = asRecord(value, 'frontier point');
+        return {
+          variantId: String(point['variantId']),
+          parentVariantId:
+            typeof point['parentVariantId'] === 'string' ? point['parentVariantId'] : null,
+          label: typeof point['label'] === 'string' ? point['label'] : String(point['variantId']),
+          trialSeq: typeof point['trialSeq'] === 'number' ? point['trialSeq'] : 1,
+          trialId: String(point['trialId']),
+          score: typeof point['score'] === 'number' ? point['score'] : 0,
+          scoreDelta: typeof point['scoreDelta'] === 'number' ? point['scoreDelta'] : null,
+          frontierScore: typeof point['frontierScore'] === 'number' ? point['frontierScore'] : 0,
+          state:
+            point['state'] === 'kept' || point['state'] === 'discarded' ? point['state'] : 'pending',
+        };
+      }),
+    };
+  }
+
+  /**
+   * A measured revision's screenshot. The route is bearer-authenticated and answers
+   * PNG bytes, so this is a fetch rather than an `<img src>`: the token never goes
+   * into a URL. A missing shot is the server's named 404, surfaced as null so the
+   * panel can say "not captured" instead of showing a broken image.
+   */
+  async screenshot(
+    objectId: string,
+    revisionId: string,
+    viewport: 'desktop' | 'mobile',
+  ): Promise<Blob | null> {
+    const response = await fetch(
+      `${this.origin}/rooms/${this.roomId}/cards/${objectId}/revisions/${revisionId}/screenshot?viewport=${viewport}`,
+      { method: 'GET', headers: { authorization: `Bearer ${this.token}` } },
+    );
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      const text = await response.text();
+      let parsed: unknown;
+      try {
+        parsed = text.length === 0 ? undefined : JSON.parse(text);
+      } catch {
+        parsed = undefined;
+      }
+      throw failureFrom(response.status, parsed);
+    }
+    return response.blob();
+  }
+
+  /**
+   * The loop's tree: its pinned suite (so a check result can be named) and every
+   * variant with the trials that measured it.
+   */
+  async loopTree(loopId: string): Promise<{ suite: CheckSuite; trials: Trial[] }> {
+    const body = asRecord(
+      await this.call('GET', `/rooms/${this.roomId}/loops/${loopId}`),
+      'loop tree',
+    );
+    const variants = Array.isArray(body['variants']) ? body['variants'] : [];
+    const trials: Trial[] = [];
+    for (const value of variants) {
+      const node = asRecord(value, 'loop variant');
+      const measured = Array.isArray(node['trials']) ? node['trials'] : [];
+      for (const trial of measured) trials.push(Trial.parse(trial));
+    }
+    return { suite: CheckSuite.parse(body['suite']), trials };
   }
 
   async createBranch(objectId: string, name: string, fromRevisionId: RevisionId): Promise<Branch> {

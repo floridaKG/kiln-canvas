@@ -76,6 +76,16 @@ export function invalid(message: string): ApiError {
 }
 
 /**
+ * 409 for "the room is not in the state this act requires" when no conflict body is
+ * owed: a ripple over a card that is not stale, for instance. `invalid` is for a
+ * request that cannot be right about anything; this is for one that is wrong only
+ * because the room moved.
+ */
+export function conflict(message: string): ApiError {
+  return new ApiError(409, 'conflict', message);
+}
+
+/**
  * 409 for a superseded base revision. `currentRevisionId` is the object's head at
  * the moment of the attempt, so the UI can show both sides of the conflict.
  */

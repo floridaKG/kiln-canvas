@@ -1,5 +1,8 @@
 import {
   AgentSession,
+  AttentionEntry,
+  AttentionReport,
+  ATTENTION_ENTRY_ORDER,
   Branch,
   CausalEdge,
   CherryPickRequest,
@@ -8,12 +11,14 @@ import {
   Proposal,
   ReviewRequest,
   Revision,
+  RippleResponse,
   Room,
   RoomMembership,
   RoomSnapshot,
   ScopedToken,
   Sponsor,
   evaluateStaleness,
+  type AttentionEntryKind,
   type CapabilityAction,
   type Card,
   type CommentAnchor,
@@ -21,12 +26,14 @@ import {
   type IsoDateTime,
   type MergeRequestId,
   type ObjectId,
+  type ProposalId,
   type ProposalOrigin,
   type ReviewId,
   type RevisionId,
   type RoomId,
   type RoomSeq,
   type Scope,
+  type SharedRevisionPayload,
   type SponsorId,
 } from '@kiln/protocol';
 import {
@@ -37,7 +44,7 @@ import {
   type Session,
 } from './auth.ts';
 import { afterSeconds, now } from './clock.ts';
-import { forbidden, invalid, notFound, staleBaseConflict } from './errors.ts';
+import { conflict, forbidden, invalid, notFound, staleBaseConflict } from './errors.ts';
 import {
   newAgentSessionId,
   newBranchId,
@@ -54,7 +61,13 @@ import {
   newTokenId,
   newTokenSecret,
 } from './ids.ts';
+import {
+  deterministicRipplePayload,
+  type RippleDraftRequest,
+  type RippleDrafter,
+} from './generation/ripple.ts';
 import type { RoomHub } from './realtime/hub.ts';
+import { forwardRippleOrigin, reverseRippleOrigin } from './ripple.ts';
 import {
   DEFAULT_ROOM_SETTINGS,
   type AddMemberBody,
@@ -65,6 +78,7 @@ import {
   type CreateMergeBody,
   type CreateProposalBody,
   type CreateRoomBody,
+  type ForwardRippleBody,
   type CreatedRoomResponse,
   type IssuedTokenResponse,
   type IssueTokenBody,
@@ -73,6 +87,7 @@ import {
   type RecordDecisionBody,
   type RecordReviewVerdictBody,
   type RequestReviewBody,
+  type ReverseRippleBody,
   type RoomHistoryResponse,
   type UpdateCardBody,
 } from './schemas.ts';
@@ -119,10 +134,12 @@ type MintedToken = {
 export class Authority {
   private readonly repository: Repository;
   private readonly hub: RoomHub;
+  private readonly drafter: RippleDrafter;
 
-  constructor(repository: Repository, hub: RoomHub) {
+  constructor(repository: Repository, hub: RoomHub, drafter: RippleDrafter) {
     this.repository = repository;
     this.hub = hub;
+    this.drafter = drafter;
   }
 
   // --- bootstrap ------------------------------------------------------------
@@ -422,22 +439,273 @@ export class Authority {
       throw invalid(`base revision ${draft.baseRevisionId} does not belong to ${draft.objectId}`);
     }
     this.validateOrigin(roomId, draft.objectId, input.origin);
-    const createdAt = now();
-    const proposal = Proposal.parse({
-      id: newProposalId(),
-      roomId,
+    return this.persistProposal(session, roomId, {
       objectId: draft.objectId,
       baseRevisionId: draft.baseRevisionId,
       payload: draft.payload,
-      author: session.actor,
       origin: input.origin,
-      status: 'open',
-      createdAt,
-      updatedAt: createdAt,
     });
-    this.repository.insertProposal(proposal);
-    this.hub.publish(roomId, (seq) => ({ type: 'server.proposalCreated', seq, proposal }));
-    return proposal;
+  }
+
+  /**
+   * Forward ripple. The caller names the upstream revision that moved; the server
+   * finds every dependent card whose `drives`/`revises` edge is stale against it,
+   * drafts a real change to that dependent's own content through the generation seam,
+   * and persists one proposal per edge pinned to the edge and to that revision.
+   *
+   * Idempotent per (edge, sourceRevisionId): a repeat answers with the proposals that
+   * already exist and writes no second row, and the draft is never regenerated for a
+   * proposal that is already there.
+   */
+  async forwardRipple(
+    session: Session,
+    roomId: RoomId,
+    input: ForwardRippleBody,
+  ): Promise<RippleResponse> {
+    const source = this.requireCard(roomId, input.sourceObjectId);
+    this.permit(session, 'revision.propose', roomId, source.ownerSponsorId);
+    const head = this.repository.headRevision(source.id);
+    if (head === null) throw invalid(`card ${source.id} has no revisions`);
+    const named = this.repository.revision(input.sourceRevisionId);
+    if (named === null || named.objectId !== source.id) {
+      throw invalid(`revision ${input.sourceRevisionId} does not belong to ${source.id}`);
+    }
+    if (head.revisionId !== named.revisionId) {
+      // Only the head carries the intent a dependent card should reconcile with; an
+      // older revision was already superseded by a later one.
+      throw staleBaseConflict({
+        objectId: source.id,
+        baseRevisionId: named.revisionId,
+        currentRevisionId: head.revisionId,
+      });
+    }
+
+    const edges = this.repository.edges(roomId);
+    const downstream = edges.filter(
+      (edge) =>
+        edge.from.kind === 'revision' &&
+        edge.from.objectId === source.id &&
+        edge.to.objectId !== source.id &&
+        (edge.relation === 'drives' || edge.relation === 'revises'),
+    );
+    if (downstream.length === 0) {
+      throw invalid(
+        `card ${source.id} has no downstream drives or revises edge, so nothing can ripple forward`,
+      );
+    }
+    // Stale *against this revision*: `staleSinceRevisionId` is the source card's
+    // current head, so a record naming any other head belongs to a later ripple.
+    const stale = evaluateStaleness(edges, this.repository.headsForRoom(roomId), now()).filter(
+      (record) =>
+        record.sourceObjectId === source.id &&
+        record.staleSinceRevisionId === named.revisionId,
+    );
+    if (stale.length === 0) {
+      throw conflict(
+        `no dependent card is stale against revision ${named.revisionId}; nothing to ripple forward`,
+      );
+    }
+
+    const existing = this.repository.proposals(roomId);
+    const proposals: Proposal[] = [];
+    const createdProposalIds: ProposalId[] = [];
+    for (const record of stale) {
+      const already = existing.find(
+        (proposal) =>
+          proposal.origin.kind === 'forward-ripple' &&
+          proposal.origin.edgeId === record.edgeId &&
+          proposal.origin.sourceRevisionId === record.staleSinceRevisionId,
+      );
+      if (already !== undefined) {
+        proposals.push(already);
+        continue;
+      }
+      const dependent = this.requireCard(roomId, record.objectId);
+      const dependentHead = this.repository.headRevision(dependent.id);
+      if (dependentHead === null) throw invalid(`card ${dependent.id} has no revisions`);
+      const payload = await this.draftRipple({
+        dependent,
+        dependentHead,
+        source,
+        sourceRevision: named,
+      });
+      const proposal = this.persistProposal(session, roomId, {
+        objectId: dependent.id,
+        // The proposal is a change against the dependent's current head, which is the
+        // revision a decision on it will name.
+        baseRevisionId: dependentHead.revisionId,
+        payload,
+        origin: forwardRippleOrigin(record),
+      });
+      proposals.push(proposal);
+      createdProposalIds.push(proposal.id);
+    }
+    return RippleResponse.parse({ proposals, createdProposalIds });
+  }
+
+  /**
+   * Reverse ripple from a pin comment. The comment names the prototype and the
+   * revision it was pinned on; the server walks the causal edges that point at that
+   * prototype and proposes the comment's insight back to *every* upstream brief and
+   * tasks card it reaches, pinned to each target's head revision.
+   *
+   * Idempotent per comment: a comment promotes at most once, and a repeat answers with
+   * the proposals it already became.
+   */
+  async reverseRipple(
+    session: Session,
+    roomId: RoomId,
+    input: ReverseRippleBody,
+  ): Promise<RippleResponse> {
+    const comment = this.repository.comment(input.commentId);
+    if (comment === null || comment.roomId !== roomId) {
+      throw notFound(`comment ${input.commentId} is not in room ${roomId}`);
+    }
+    const anchoredObjectId = comment.anchor.objectId;
+    if (anchoredObjectId === null) {
+      throw invalid(`comment ${comment.id} is not anchored to a card in room ${roomId}`);
+    }
+    const anchored = this.requireCard(roomId, anchoredObjectId);
+    if (anchored.type !== 'prototype') {
+      throw invalid(`comment ${comment.id} is pinned to a ${anchored.type}, not a prototype`);
+    }
+    const anchoredRevisionId = comment.anchor.revisionId;
+    if (anchoredRevisionId === null) {
+      throw invalid(`comment ${comment.id} is not anchored to a revision of ${anchored.id}`);
+    }
+    this.requireRevisionOf(anchored.id, anchoredRevisionId);
+
+    const edges = this.repository.edges(roomId);
+    const upstream = edges.filter(
+      (edge) =>
+        edge.to.objectId === anchored.id &&
+        edge.from.objectId !== anchored.id &&
+        (edge.relation === 'drives' || edge.relation === 'revises') &&
+        this.canReceiveReverseRipple(roomId, edge.from.objectId),
+    );
+    if (upstream.length === 0) {
+      throw invalid(
+        `comment ${comment.id} has no reverse edge from ${anchored.id} to a brief or tasks card`,
+      );
+    }
+    // Both reachable upstream cards are proposed to: a brief and the tasks derived
+    // from it are separate cards, and the comment usually concerns both.
+    const targets = new Map<ObjectId, (typeof upstream)[number]>();
+    for (const edge of upstream) {
+      if (targets.has(edge.from.objectId)) continue;
+      targets.set(edge.from.objectId, edge);
+    }
+
+    const existing = this.repository.proposals(roomId);
+    const proposals: Proposal[] = [];
+    const createdProposalIds: ProposalId[] = [];
+    for (const edge of targets.values()) {
+      const target = this.requireCard(roomId, edge.from.objectId);
+      this.permit(session, 'revision.propose', roomId, target.ownerSponsorId);
+      const already = existing.find(
+        (proposal) =>
+          proposal.origin.kind === 'reverse-ripple' &&
+          proposal.origin.commentId === comment.id &&
+          proposal.objectId === target.id,
+      );
+      if (already !== undefined) {
+        proposals.push(already);
+        continue;
+      }
+      const targetHead = this.repository.headRevision(target.id);
+      if (targetHead === null) throw invalid(`card ${target.id} has no revisions`);
+      const origin = reverseRippleOrigin({
+        sourceObjectId: anchored.id,
+        sourceRevisionId: anchoredRevisionId,
+        edgeId: edge.id,
+        commentId: comment.id,
+      });
+      this.validateOrigin(roomId, target.id, origin);
+      const payload = await this.draftRipple({
+        dependent: target,
+        dependentHead: targetHead,
+        source: anchored,
+        sourceRevision: this.requireRevisionOf(anchored.id, anchoredRevisionId),
+        comment,
+      });
+      const proposal = this.persistProposal(session, roomId, {
+        objectId: target.id,
+        baseRevisionId: targetHead.revisionId,
+        payload,
+        origin,
+      });
+      proposals.push(proposal);
+      createdProposalIds.push(proposal.id);
+    }
+    return RippleResponse.parse({ proposals, createdProposalIds });
+  }
+
+  /**
+   * "Needs my attention": only what this caller's sponsor must act on, every entry
+   * naming the revision it is about. The query is sponsor-scoped, not actor-scoped, so
+   * the sponsor's own agent reads the same inbox: the promotion entry is named as a
+   * human act in its kind rather than hidden from the agent.
+   */
+  attention(session: Session, roomId: RoomId): AttentionReport {
+    const room = this.requireRoom(roomId);
+    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    const sponsorId = session.actor.sponsorId;
+    const owned = new Set<ObjectId>();
+    for (const card of this.repository.cards(roomId)) {
+      if (card.ownerSponsorId === sponsorId) owned.add(card.id);
+    }
+    const heads = this.repository.headsForRoom(roomId);
+    const entries: AttentionEntry[] = [];
+
+    for (const review of this.repository.reviews(roomId)) {
+      if (review.reviewerSponsorId !== sponsorId) continue;
+      if (review.verdict !== 'pending' && review.verdict !== 'changes_suggested') continue;
+      entries.push({
+        kind: 'review-awaiting-verdict',
+        objectId: review.objectId,
+        revisionId: review.revisionId,
+        reviewId: review.id,
+        verdict: review.verdict,
+        requestedBy: review.requestedBy,
+        createdAt: review.createdAt,
+      });
+    }
+
+    for (const record of evaluateStaleness(this.repository.edges(roomId), heads, now())) {
+      if (!owned.has(record.objectId)) continue;
+      const head = heads.get(record.objectId);
+      if (head === undefined) continue;
+      entries.push({
+        kind: 'stale-card',
+        objectId: record.objectId,
+        revisionId: head,
+        edgeId: record.edgeId,
+        sourceObjectId: record.sourceObjectId,
+        staleSinceRevisionId: record.staleSinceRevisionId,
+        detectedAt: record.detectedAt,
+      });
+    }
+
+    for (const proposal of this.repository.proposals(roomId)) {
+      if (proposal.status !== 'open' || !owned.has(proposal.objectId)) continue;
+      entries.push({
+        kind: 'proposal-awaiting-human-decision',
+        objectId: proposal.objectId,
+        revisionId: proposal.baseRevisionId,
+        proposalId: proposal.id,
+        origin: proposal.origin,
+        author: proposal.author,
+        createdAt: proposal.createdAt,
+      });
+    }
+
+    const rank = (kind: AttentionEntryKind): number => ATTENTION_ENTRY_ORDER.indexOf(kind);
+    entries.sort((left, right) => {
+      const byKind = rank(left.kind) - rank(right.kind);
+      return byKind !== 0 ? byKind : attentionKey(left).localeCompare(attentionKey(right));
+    });
+
+    return AttentionReport.parse({ roomId, sponsorId, actor: session.actor, entries });
   }
 
   // --- pin comments ---------------------------------------------------------
@@ -772,7 +1040,75 @@ export class Authority {
     }
   }
 
-  private validateOrigin(roomId: RoomId, targetObjectId: ObjectId, origin: ProposalOrigin): void {
+  /**
+   * The one place a proposal row is written. Every origin lands through here, so a
+   * derived ripple is published exactly like a client-proposed draft and there is no
+   * second write path that could skip the broadcast.
+   */
+  private persistProposal(
+    session: Session,
+    roomId: RoomId,
+    draft: {
+      readonly objectId: ObjectId;
+      readonly baseRevisionId: RevisionId;
+      readonly payload: SharedRevisionPayload;
+      readonly origin: ProposalOrigin;
+    },
+  ): Proposal {
+    const createdAt = now();
+    const proposal = Proposal.parse({
+      id: newProposalId(),
+      roomId,
+      objectId: draft.objectId,
+      baseRevisionId: draft.baseRevisionId,
+      payload: draft.payload,
+      author: session.actor,
+      origin: draft.origin,
+      status: 'open',
+      createdAt,
+      updatedAt: createdAt,
+    });
+    this.repository.insertProposal(proposal);
+    this.hub.publish(roomId, (seq) => ({ type: 'server.proposalCreated', seq, proposal }));
+    return proposal;
+  }
+
+  /**
+   * One draft through the seam, checked at the boundary: it must be the dependent
+   * card's own type and it must actually change that card. A provider that answers
+   * with a copy of the head, or with the wrong card shape, is replaced by the
+   * deterministic reconciliation rather than persisted as a no-op "ripple".
+   */
+  private async draftRipple(request: RippleDraftRequest): Promise<SharedRevisionPayload> {
+    const drafted = await this.drafter.draft(request);
+    if (
+      drafted.type === request.dependent.type &&
+      !samePayload(drafted, request.dependentHead.payload)
+    ) {
+      return drafted;
+    }
+    const fallback = deterministicRipplePayload(request);
+    if (samePayload(fallback, request.dependentHead.payload)) {
+      throw invalid(
+        `no change could be derived for ${request.dependent.id}: the draft equals its head revision`,
+      );
+    }
+    return fallback;
+  }
+
+  /** Only a brief or a tasks card can receive what a prototype comment teaches. */
+  private canReceiveReverseRipple(roomId: RoomId, objectId: ObjectId): boolean {
+    const card = this.repository.card(objectId);
+    return (
+      card !== null && card.roomId === roomId && (card.type === 'brief' || card.type === 'tasks')
+    );
+  }
+
+  private validateOrigin(
+    roomId: RoomId,
+    targetObjectId: ObjectId,
+    origin: ProposalOrigin,
+  ): void {
     if (origin.kind === 'direct') return;
     const sourceRevision = this.repository.revision(origin.sourceRevisionId);
     if (sourceRevision === null || sourceRevision.objectId !== origin.sourceObjectId) {
@@ -874,4 +1210,32 @@ export class Authority {
       stored: { token, actor: input.actor },
     };
   }
+}
+
+/**
+ * The stable secondary sort key of an attention entry: two entries of the same kind
+ * are ordered by when they appeared, then by their own id, so a client that renders
+ * the list in the order it receives is stable across calls.
+ */
+function attentionKey(entry: AttentionEntry): string {
+  switch (entry.kind) {
+    case 'review-awaiting-verdict':
+      return `${entry.createdAt}|${entry.reviewId}`;
+    case 'stale-card':
+      return `${entry.detectedAt}|${entry.objectId}`;
+    case 'proposal-awaiting-human-decision':
+      return `${entry.createdAt}|${entry.proposalId}`;
+  }
+}
+
+/**
+ * Structural equality of two payloads, used to refuse a "ripple" that changes
+ * nothing. Compared as the stored JSON so a draft and the revision it claims to
+ * change are compared by what a client would read.
+ */
+function samePayload(
+  left: SharedRevisionPayload,
+  right: SharedRevisionPayload,
+): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
 }

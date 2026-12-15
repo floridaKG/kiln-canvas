@@ -74,3 +74,14 @@ Receipts only. One entry per landed ledger row: row id, lane, commit SHA, the ex
   `@kiln/mcp-server` now has real `exports`/`types`/`bins` over `dist` and needs no `tsx` loader.
 - `pnpm test` → 7 files / 63 tests PASS (adds `mount.test.ts`); stdio demo session 12/12 SESSION OK.
 - Open seam: `apps/server` does not yet mount it at `/mcp` (tracked as L04b).
+
+## L05 receipt — spatial studio canvas (`main` `ac463a7`)
+
+- `pnpm typecheck` → exit 0 across 5 projects · `pnpm test` → **25 web** tests PASS
+  (90 protocol + 25 web + 63 mcp-server + 61 server = 239 total).
+- `pnpm --filter @kiln/web build` → `✓ built in 381ms`, exit 0.
+- The board renders real `@kiln/protocol` values; `RoomTransport` carries
+  `WsServerEvent`/`WsClientIntent` with exponential backoff and re-syncs from the server
+  snapshot on every (re)connect. `VITE_ROOM_WS_URL` selects the real room socket
+  (`ws://host/rooms/:id/ws?token=…`); without it the app uses a local two-tab hub.
+- Two-browser realtime, refresh and reconnect recovery are asserted by the L07 exit gate.

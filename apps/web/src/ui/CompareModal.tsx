@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ActorIdentity, CompareResult, Sponsor, StaleBaseConflict } from '@kiln/protocol';
 import {
   compareView,
@@ -11,6 +11,7 @@ import {
 import { attributionOf } from '../canvas/attribution';
 import type { AgentLabelMap } from '../canvas/attribution';
 import type { PromotionGate, StaleSides } from '../canvas/promotion';
+import { useDialogFocus } from '../lib/useDialogFocus';
 import { EmptyState, LoadingState } from './states';
 import { cn } from '../lib/cn';
 
@@ -193,14 +194,18 @@ export function CompareModal({
       return { key: viewKey, bySection: { ...bySection, [section.id]: !isOpen(section) } };
     });
   };
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(panelRef, onClose);
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
+        ref={panelRef}
         className="modal-panel max-w-[860px]"
         role="dialog"
         aria-modal="true"
         aria-labelledby="compare-title"
+        tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
         <header className="flex items-start gap-3 border-b border-rule-soft px-6 py-4">

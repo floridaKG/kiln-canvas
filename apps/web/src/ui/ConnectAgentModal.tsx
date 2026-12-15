@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ScopedToken, Sponsor } from '@kiln/protocol';
 import {
   defaultPresetId,
@@ -9,6 +9,7 @@ import {
 import { SNIPPET_CLIENTS, type SnippetClientId } from '../room/agentSnippets';
 import type { ConnectedAgentRow } from '../room/agents';
 import { agentLabelFor } from '../room/session';
+import { useDialogFocus } from '../lib/useDialogFocus';
 import { EmptyState, LoadingState } from './states';
 import { cn } from '../lib/cn';
 
@@ -67,6 +68,8 @@ export function ConnectAgentModal({
   const [presetId, setPresetId] = useState<AgentPresetId>(() => defaultPresetId(offered));
   const [client, setClient] = useState<SnippetClientId>('claude-code');
   const [copied, setCopied] = useState<string | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(panelRef, onClose);
 
   const copy = async (value: string, which: string) => {
     try {
@@ -86,10 +89,12 @@ export function ConnectAgentModal({
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
+        ref={panelRef}
         className="modal-panel max-h-[88vh] overflow-y-auto"
         role="dialog"
         aria-modal="true"
         aria-labelledby="connect-agent-title"
+        tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
         <header className="flex items-start gap-3 border-b border-rule-soft px-6 py-5">

@@ -1112,7 +1112,14 @@ export default function App() {
       </header>
 
       <main className="relative min-h-0 flex-1">
-        <CanvasShell snapshot={snapshot} actions={actions} causal={causalState} onSelect={selectCard} compileFor={compileFor} />
+        <CanvasShell
+          snapshot={snapshot}
+          actions={actions}
+          causal={causalState}
+          selectedId={selectedId}
+          onSelect={selectCard}
+          compileFor={compileFor}
+        />
 
         <aside className="pointer-events-none absolute left-4 top-4 w-[264px] rounded-xl border border-rule bg-[#fffdf8]/95 p-3.5 shadow-[0_10px_30px_rgb(27_35_48_/_0.08)] backdrop-blur">
           <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-ink-faint">Selection</p>

@@ -1,12 +1,15 @@
 import type {
   Sponsor,
   Card,
+  CausalEdge,
   CheckResult,
   CheckRun,
+  EdgeRelation,
   PinComment,
   RoomState,
+  StalenessRecord,
 } from '@kiln/protocol';
-import type { Node } from '@xyflow/react';
+import type { Edge, Node } from '@xyflow/react';
 import { EMPTY_ROOM_STATE } from '@kiln/protocol';
 import type { CompileCacheEntry } from './compileCache';
 
@@ -147,6 +150,9 @@ export function toNodes(
       style: { width: card.width, height: card.height, zIndex: card.zIndex },
       draggable: true,
       selectable: true,
+      // React Flow gives every node a tab stop; without a name a screen reader
+      // announces "node, group" and the board is unnavigable by keyboard.
+      ariaLabel: `${card.type} card: ${card.title}`,
     };
   });
 }
@@ -154,6 +160,79 @@ export function toNodes(
 
 export function staleCardIds(stale: ReadonlyArray<{ objectId: string }>): Set<string> {
   return new Set(stale.map((record) => record.objectId));
+}
+
+/** What a typed edge means, in the words the canvas shows beside it. */
+export const EDGE_RELATIONS: Readonly<Record<EdgeRelation, { label: string; description: string }>> = {
+  drives: { label: 'drives', description: 'this card sets the work downstream of it' },
+  revises: { label: 'revises', description: 'this card changes what downstream carries' },
+  verifies: { label: 'verifies', description: 'this card checks that downstream is right' },
+  merges: { label: 'merges', description: 'this card combines the branches below it' },
+};
+
+/** The stroke of one relation, so a drives edge is not read as a verifies edge. */
+export const EDGE_STROKE: Readonly<Record<EdgeRelation, string>> = {
+  drives: '#2f5d8a',
+  revises: '#b4522d',
+  verifies: '#1f7a4d',
+  merges: '#6b4d8a',
+};
+
+export type CausalEdgeFlow = Edge<{ relation: EdgeRelation; label: string }, 'causal'>;
+
+/**
+ * Projects the room's typed causal edges onto the canvas.
+ *
+ * The edge is the product's central visual claim: a `drives` edge from a brief to
+ * the prototype is what makes the board a causal blueprint rather than a set of
+ * sticky notes. It is drawn from the endpoint the room recorded — the whole card,
+ * or the revision an edge was pinned to — and it is only drawn when both cards are
+ * on the board, because an edge to a card this tab has not received would point at
+ * nothing.
+ *
+ * The arrow runs from `from` to `to`, which is the direction the room evaluates
+ * staleness in: when the source moves, the target is what goes stale.
+ */
+export function toEdges(edges: readonly CausalEdge[], cards: readonly Card[]): CausalEdgeFlow[] {
+  const present = new Set(cards.map((card) => String(card.id)));
+  const flows: CausalEdgeFlow[] = [];
+  for (const edge of edges) {
+    const source = String(edge.from.objectId);
+    const target = String(edge.to.objectId);
+    if (!present.has(source) || !present.has(target)) continue;
+    const meaning = EDGE_RELATIONS[edge.relation];
+    flows.push({
+      id: String(edge.id),
+      source,
+      target,
+      type: 'causal',
+      // A card is one node whatever revision an endpoint names, so the edge lands on
+      // the card; the revision it was pinned to is the stale base, not a second node.
+      sourceHandle: null,
+      targetHandle: null,
+      animated: false,
+      data: { relation: edge.relation, label: meaning.label },
+      style: { stroke: EDGE_STROKE[edge.relation] },
+      // React Flow owns the edge group's attributes and already labels it with its
+      // source and target cards; the relation is carried in `data` and written on
+      // the line by the edge component.
+      ariaRole: 'group',
+    });
+  }
+  return flows;
+}
+
+/** One sentence naming the edges a card depends on, for its own footer. */
+export function edgeSummary(edges: readonly CausalEdge[], cardId: string): string | null {
+  const incoming = edges.filter((edge) => String(edge.to.objectId) === cardId);
+  if (incoming.length === 0) return null;
+  const relations = [...new Set(incoming.map((edge) => EDGE_RELATIONS[edge.relation].label))];
+  return `from ${relations.join(' + ')} upstream`;
+}
+
+/** The edges whose source revision has moved, so a stale edge can read as stale. */
+export function staleEdgeIds(stale: readonly StalenessRecord[]): Set<string> {
+  return new Set(stale.map((record) => String(record.edgeId)));
 }
 
 

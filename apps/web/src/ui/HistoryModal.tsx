@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { Card, Revision } from '@kiln/protocol';
 import { historyRows, restoreBlocker, type HistoryRow } from '../canvas/history';
 import type { CardHistory } from '../room/roomApi';
 import type { PromotionGate } from '../canvas/promotion';
+import { useDialogFocus } from '../lib/useDialogFocus';
 import { EmptyState, LoadingState } from './states';
 import { cn } from '../lib/cn';
 
@@ -118,14 +119,18 @@ export function HistoryModal({
 }: HistoryModalProps) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const rows = history === null ? [] : historyRows(history);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(panelRef, onClose);
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
+        ref={panelRef}
         className="modal-panel max-w-[560px]"
         role="dialog"
         aria-modal="true"
         aria-labelledby="history-title"
+        tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
         <header className="flex items-start gap-3 border-b border-rule-soft px-6 py-5">

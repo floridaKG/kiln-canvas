@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { cn } from '../lib/cn';
+import { useDialogFocus } from '../lib/useDialogFocus';
 import type { InviteRole } from '../room/session';
 
 export interface InviteOutcome {
@@ -30,6 +31,8 @@ export function InviteModal({
 }) {
   const [role, setRole] = useState<InviteRole>('member');
   const [copied, setCopied] = useState(false);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(panelRef, onClose);
 
   const copy = async () => {
     if (invite === null) return;
@@ -45,10 +48,12 @@ export function InviteModal({
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
+        ref={panelRef}
         className="modal-panel"
         role="dialog"
         aria-modal="true"
         aria-labelledby="invite-title"
+        tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
         <header className="flex items-start gap-3 border-b border-rule-soft px-6 py-5">

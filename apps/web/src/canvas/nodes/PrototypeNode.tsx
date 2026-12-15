@@ -83,6 +83,11 @@ function PinOverlay({
           className="pin-marker"
           style={{ left: `${comment.anchor.x * 100}%`, top: `${comment.anchor.y * 100}%` }}
           title={`${attributionText(attributionOf(comment.author, sponsors, agentLabels))}: ${comment.body}`}
+          // A pin is a mark on the mockup, not a control: it announces itself as an
+          // image with its note and author, rather than taking a tab stop that
+          // would do nothing when pressed.
+          role="img"
+          aria-label={`Pin ${index + 1}: ${attributionText(attributionOf(comment.author, sponsors, agentLabels))} — ${comment.body}`}
           data-attribution={comment.author.kind}
         >
           {index + 1}
@@ -140,9 +145,19 @@ function PinOverlay({
         <div
           ref={stageRef}
           onClick={handleStageClick}
+          onKeyDown={(event) => {
+            // The stage is the only place a pin can be placed, so the keyboard gets
+            // the same act: Enter or Space drops it at the centre of the mockup.
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            if (draft !== null) return;
+            setDraft({ x: 0.5, y: 0.5 });
+          }}
+          role="button"
+          tabIndex={0}
           className="absolute inset-0 cursor-crosshair"
           title="Click anywhere to pin a comment"
-          aria-label="Pin comment surface"
+          aria-label="Place a pin comment on the prototype"
         />
       ) : null}
     </>
@@ -394,6 +409,8 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
                   className="pin-marker"
                   style={{ left: `${comment.anchor.x * 100}%`, top: `${comment.anchor.y * 100}%` }}
                   title={`${attributionText(attributionOf(comment.author, data.sponsors, data.agentLabels))}: ${comment.body}`}
+                  role="img"
+                  aria-label={`Pin ${index + 1}: ${attributionText(attributionOf(comment.author, data.sponsors, data.agentLabels))} — ${comment.body}`}
                   data-attribution={comment.author.kind}
                 >
                   {index + 1}

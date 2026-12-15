@@ -126,3 +126,23 @@ Overseer probe (not a lane test) against a real `apps/server` boot on `:8793`, f
 `checks/evaluator.ts`: the loop measures and keeps/discards, but nothing *generates* variants, so
 Race Directions is absent. `acceptMerge` also lands a client-supplied `input.candidate`, so
 Synthesize composes nothing server-side. Both assigned to the room lane as L08a.
+
+## L07 gate run — RED, not merged (Overseer, `main` `2d788fb`)
+
+Ran `tests/e2e` myself instead of trusting the lane's "22 passed": **exit 1, 4 failed, 2 skipped,
+18 passed**. Two defects, both in the harness lane:
+
+1. **Variable contract mismatch (fixed on main `2d788fb`).** The config set `VITE_ROOM_WS_URL`, which
+   nothing reads. The app reads `VITE_ROOM_SERVER_ORIGIN` and the Vite proxy read the same variable
+   with a default of `:8787`, while the gate's authority listens on `:8890`. Direct proof:
+   `curl http://127.0.0.1:5174/rooms/room_kiln01` → **502** with only `VITE_ROOM_WS_URL` set.
+   The proxy target is now `KILN_PROXY_TARGET` (server-side only) so the browser bundle stays
+   same-origin, which it must because the authority sends no CORS headers.
+2. **Spec assumes a room the app does not join.** `w1-two-browser.spec.ts` expects the seeded
+   `room_kiln01`, but `openRoom()` mints a fresh room per browser when there is no stored session and
+   no `?room=&token=` link. The failure log shows both contexts in different rooms
+   (`/rooms/room_57c574e46bd60efd/ws`) with no `obj_kilnbrief1`. The spec must drive the shipped
+   journey: open A, take its room link, open B with that link, then assert sync and recovery.
+
+Note for future runs: `pnpm exec playwright test | tail -60` reports **tail's** exit code, so a red
+gate looks green. Run it without a pipe, or with `set -o pipefail`.

@@ -3,6 +3,7 @@ import type { NodeProps } from '@xyflow/react';
 import type { CardNode } from '../projection';
 import { ActorChip, CardTypeBadge, StaleBadge, StaleNotice } from '../badges';
 import { useRoomActions } from '../context';
+import { EmptyState } from '../../ui/states';
 import { cn } from '../../lib/cn';
 
 const STATUS_STYLE: Record<TaskRow['status'], { label: string; pill: string; dot: string }> = {
@@ -53,8 +54,16 @@ export function TasksNode({ data, selected }: NodeProps<CardNode>) {
         />
       ) : null}
       <div className="card-body">
-        <ul className="divide-y divide-rule-soft">
-          {card.rows.map((row) => {
+        {card.rows.length === 0 ? (
+          <div className="px-4 py-3">
+            <EmptyState
+              title="No tasks on this card yet."
+              body="An agent's task proposal lands here once a human accepts it."
+            />
+          </div>
+        ) : (
+          <ul className="divide-y divide-rule-soft">
+            {card.rows.map((row) => {
             const status = STATUS_STYLE[row.status];
             const acceptanceDone = row.acceptanceCriteria.filter((item) => item.done).length;
             return (
@@ -83,7 +92,7 @@ export function TasksNode({ data, selected }: NodeProps<CardNode>) {
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span
                         className={cn(
-                          'inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[9.5px] font-semibold font-medium',
+                          'inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[9.5px] font-medium',
                           status.pill,
                         )}
                       >
@@ -101,8 +110,9 @@ export function TasksNode({ data, selected }: NodeProps<CardNode>) {
                 </div>
               </li>
             );
-          })}
-        </ul>
+            })}
+          </ul>
+        )}
       </div>
       <footer className="card-footer">
         <span className="font-mono text-[9.5px] uppercase tracking-[0.12em] text-ink-faint">

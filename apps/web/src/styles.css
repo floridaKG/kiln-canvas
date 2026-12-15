@@ -20,6 +20,9 @@
   --font-display: 'Fraunces', 'Iowan Old Style', Georgia, serif;
   --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  /* The focus ring is its own token: it must clear the paper stock (5.3:1),
+     the deep stock (4.9:1) and the panel white (5.4:1) wherever it lands. */
+  --color-focus: #a8471f;
 }
 
 html,
@@ -33,8 +36,79 @@ body {
   background: var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  font-feature-settings: 'kern' 1, 'liga' 1, 'calt' 1;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+/*
+ * Type rhythm: display faces get a tighter leading and a hair of negative
+ * tracking so a 16px card title and a 22px dialog title sit on the same beat;
+ * running text gets `pretty` wrapping so a two-line sentence does not leave an
+ * orphan word on its own line.
+ */
+h1,
+h2,
+h3,
+h4 {
+  line-height: 1.18;
+  letter-spacing: -0.011em;
+  text-wrap: balance;
+}
+
+p,
+li {
+  text-wrap: pretty;
+}
+
+code,
+kbd,
+pre {
+  font-variant-ligatures: none;
+}
+
+/*
+ * One focus treatment for the whole studio. It is a real outline rather than a
+ * box-shadow so it survives on top of the accent, the ink and the paper stock
+ * without being clipped by a card's `overflow: hidden`; the offset keeps it off
+ * the glyphs. `:where()` holds specificity at zero, so a component can still
+ * narrow it deliberately.
+ */
+:where(a, button, input, textarea, select, summary, [role='button'], [role='tab'], [role='radio'], [tabindex]):focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Hover and press feedback, so a control answers the pointer before it acts. */
+:where(button, [role='button'], [role='tab'], [role='radio']) {
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease,
+    box-shadow 120ms ease,
+    opacity 120ms ease;
+}
+
+:where(button, [role='button'], [role='tab'], [role='radio']):active:not(:disabled, [aria-disabled='true']) {
+  transform: translateY(0.5px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  :where(button, [role='button'], [role='tab'], [role='radio']):active:not(:disabled) {
+    transform: none;
+  }
 }
 
 ::selection {
@@ -148,6 +222,36 @@ body {
 .card-frame.is-dragging {
   box-shadow: 0 0 0 1px var(--color-accent), 0 22px 50px rgb(27 35 48 / 0.22);
   cursor: grabbing;
+}
+
+/* A card lifts a little under the pointer; the press state settles it back down. */
+.card-frame:hover {
+  box-shadow: 0 1px 2px rgb(27 35 48 / 0.07), 0 14px 36px rgb(27 35 48 / 0.1);
+}
+
+.card-frame.is-selected:hover {
+  box-shadow: 0 0 0 1px var(--color-ink), 0 18px 44px rgb(27 35 48 / 0.18);
+}
+
+/*
+ * React Flow makes every node a focusable element, so the board is reachable by
+ * keyboard. Its default treatment is a faint box; this is the same ring the rest
+ * of the studio uses, drawn outside the card so it is never hidden by the
+ * frame's own overflow.
+ */
+.react-flow__node:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+  border-radius: 14px;
+}
+
+.react-flow__node:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* An inert control still has to read as a control: no pointer, no hover lift. */
+:where(button, [role='button'], [role='tab'], [role='radio']):disabled {
+  cursor: not-allowed;
 }
 
 .card-header {
@@ -301,4 +405,20 @@ kbd {
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--color-ink-soft);
+}
+
+/* A quiet rule used to break an empty state from the copy that explains it. */
+.empty-rule {
+  display: block;
+  width: 24px;
+  height: 1px;
+  background: var(--color-rule);
+}
+
+/* Modal footer actions never wrap onto a second line at 560px. */
+.modal-panel footer .modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
 }

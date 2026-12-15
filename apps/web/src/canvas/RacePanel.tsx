@@ -15,6 +15,7 @@ import { receiptsOf, runOf, screenshotTargetOf, type CheckReceipt, type LoopFron
 import { FrontierChart, frontierSummary } from './FrontierChart';
 import { VariantEvidence } from './VariantEvidence';
 import type { ShotRequest } from './shotState';
+import { EmptyState } from '../ui/states';
 import { cn } from '../lib/cn';
 
 const SPARK_WIDTH = 120;
@@ -186,7 +187,7 @@ export function RacePanel({
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
-        className="flex w-full items-center gap-2 px-3 py-1.5 text-left"
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-paper active:bg-paper-deep"
         aria-expanded={open}
       >
         <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-ink-faint">Variants</span>
@@ -212,10 +213,11 @@ export function RacePanel({
               ))}
             </ul>
           ) : trials.length === 0 ? (
-            <p className="mb-2 text-[11px] leading-relaxed text-ink-soft">
-              No trial has been measured for this card. Forking creates a sibling prototype and races
-              parameter sets through the room's own check suite.
-            </p>
+            <EmptyState
+              className="mb-2"
+              title="No trial has been measured for this card."
+              body="Forking creates a sibling prototype and races parameter sets through the room's own check suite."
+            />
           ) : (
             <ul className="mb-2 space-y-1">
               {[...grouped.entries()].map(([branchId, entries]) => {
@@ -300,7 +302,7 @@ export function RacePanel({
               type="button"
               onClick={onFork}
               disabled={busy}
-              className="rounded-md border border-ink bg-ink px-2.5 py-1 text-[10.5px] font-semibold text-paper disabled:opacity-40"
+              className="rounded-md border border-ink bg-ink px-2.5 py-1 text-[10.5px] font-semibold text-paper transition-colors hover:bg-slate-deep active:bg-ink disabled:opacity-40"
             >
               {busy ? 'Racing…' : trials.length === 0 ? 'Fork & race variants' : 'Race again'}
             </button>
@@ -309,7 +311,7 @@ export function RacePanel({
                 type="button"
                 onClick={() => onSynthesize(winner)}
                 disabled={busy || targetRevision === null}
-                className="rounded-md border border-accent bg-accent-soft px-2.5 py-1 text-[10.5px] font-semibold text-accent disabled:opacity-40"
+                className="rounded-md border border-accent bg-accent-soft px-2.5 py-1 text-[10.5px] font-semibold text-accent transition-colors hover:bg-accent/10 active:bg-accent-soft disabled:opacity-40"
               >
                 Synthesize cherry-pick
               </button>
@@ -319,7 +321,7 @@ export function RacePanel({
                 type="button"
                 onClick={onAccept}
                 disabled={busy}
-                className="rounded-md border border-ok bg-ok-soft px-2.5 py-1 text-[10.5px] font-semibold text-ok disabled:opacity-40"
+                className="rounded-md border border-ok bg-ok-soft px-2.5 py-1 text-[10.5px] font-semibold text-ok transition-colors hover:bg-ok/10 active:bg-ok-soft disabled:opacity-40"
                 title="Only a human can accept a cherry-pick"
               >
                 Accept “{pendingMerge.winnerLabel}” into this card

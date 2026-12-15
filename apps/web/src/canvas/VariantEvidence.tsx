@@ -147,8 +147,10 @@ export function VariantEvidence({
               disabled={shot === null}
               onClick={() => setViewport(mode)}
               className={cn(
-                'rounded border px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.08em] disabled:opacity-40',
-                viewport === mode ? 'border-ink bg-paper text-ink' : 'border-rule bg-white text-ink-faint',
+                'rounded border px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.08em] transition-colors disabled:opacity-40',
+                viewport === mode
+                  ? 'border-ink bg-paper text-ink'
+                  : 'border-rule bg-white text-ink-faint hover:border-ink-faint hover:text-ink',
               )}
             >
               {mode}

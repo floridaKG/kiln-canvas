@@ -4,6 +4,7 @@ export * from './scopes.js';
 export * from './identity.js';
 export * from './merge3.js';
 export * from './permissions.js';
+export * from './state.js';
 export * from './rooms.js';
 export * from './checks.js';
 export * from './cards.js';

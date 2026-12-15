@@ -176,6 +176,18 @@ CREATE TABLE IF NOT EXISTS decisions (
   created_at        TEXT NOT NULL
 ) STRICT;
 
+-- Who may decide one card's proposals besides its owner. Append-only: the newest row
+-- wins, a null sponsor clears the delegation, and nothing is ever rewritten, so the
+-- log shows every hand-over with who made it and when.
+CREATE TABLE IF NOT EXISTS card_delegates (
+  id          TEXT PRIMARY KEY,
+  room_id     TEXT NOT NULL REFERENCES rooms(id),
+  object_id   TEXT NOT NULL REFERENCES cards(id),
+  sponsor_id  TEXT,
+  set_by_json TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS merges (
   id                    TEXT PRIMARY KEY,
   room_id               TEXT NOT NULL REFERENCES rooms(id),

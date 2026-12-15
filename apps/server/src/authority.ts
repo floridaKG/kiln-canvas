@@ -91,6 +91,7 @@ import {
   newBranchId,
   newCommentId,
   newDecisionId,
+  newDelegateId,
   newEdgeId,
   newMergeRequestId,
   newObjectId,
@@ -140,7 +141,11 @@ import {
   type CreateRoomBody,
   type ForwardRippleBody,
   type JoinInviteBody,
+  ApprovalQueue,
+  type AcceptApprovalsBody,
+  AcceptApprovalsResponse,
   CardPreviewResponse,
+  CardDelegateResponse,
   type ClaimTaskBody,
   type CreateShareBody,
   type CreatedRoomResponse,
@@ -156,6 +161,7 @@ import {
   type RestoreRevisionBody,
   type ReverseRippleBody,
   type RoomHistoryResponse,
+  type SetCardDelegateBody,
   type SetRowSelfServeBody,
   ShareGrantResponse,
   ShareRevocationResponse,
@@ -1988,6 +1994,284 @@ export class Authority {
     return comment;
   }
 
+  // --- the approval queue ----------------------------------------------------
+
+  /**
+   * The owner's backlog, ordered by what can actually be cleared: proposals whose
+   * checks all pass first, then those with no checks to run, then failing ones, and
+   * stale ones last because they are not ready at all. The order is computed on every
+   * read, not stored, so it cannot go out of date.
+   */
+  approvals(session: Session, roomId: RoomId): ApprovalQueue {
+    this.permit(session, 'room.read', roomId, this.requireRoom(roomId).ownerSponsorId);
+    const decider = session.actor.sponsorId;
+    const heads = new Map<ObjectId, RevisionId>();
+    for (const card of this.repository.cards(roomId)) {
+      const head = this.repository.headRevision(card.id);
+      if (head !== null) heads.set(card.id, head.revisionId);
+    }
+    const entries: ApprovalEntryInput[] = [];
+    for (const proposal of this.repository.proposals(roomId)) {
+      if (proposal.status !== 'open') continue;
+      const card = this.repository.card(proposal.objectId);
+      if (card === null) continue;
+      // Only the sponsor who must decide sees it: the card's owner, or the human the
+      // owner delegated it to. Nobody else's backlog is anybody else's business.
+      if (this.deciderOf(card) !== decider) continue;
+      const head = heads.get(card.id);
+      const baseIsHead = head !== undefined && head === proposal.baseRevisionId;
+      // A row-scoped proposal lands by applying its row to the head, so a moved head
+      // does not make it stale: that is L12c-1's whole point.
+      const stale = !baseIsHead && proposal.rowScope === undefined;
+      const checks = this.approvalChecks(proposal);
+      const ready = !stale && checks.status === 'passing';
+      const rank = stale ? 3 : checks.status === 'passing' ? 0 : checks.status === 'none' ? 1 : 2;
+      entries.push({
+        proposal,
+        card,
+        checks,
+        baseIsHead,
+        stale,
+        ready,
+        reason: stale
+          ? 'the card moved past the revision this proposal was drafted on, so it needs a re-base before it can be decided'
+          : checks.status === 'failing'
+            ? `its checks are failing (${checks.failing.join('; ')}), so it is not ready to accept`
+            : checks.status === 'none'
+              ? 'it has no checks to run, so accepting it is a judgement call rather than a measured pass'
+              : 'every check passes',
+        rank,
+      });
+    }
+    entries.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      const byCreated = a.proposal.createdAt.localeCompare(b.proposal.createdAt);
+      return byCreated !== 0 ? byCreated : a.proposal.id.localeCompare(b.proposal.id);
+    });
+    return ApprovalQueue.parse({
+      roomId,
+      entries: entries.map(({ rank: _rank, ...entry }) => entry),
+    });
+  }
+
+  /**
+   * Clears the backlog in one transaction: exactly the proposals that are ready are
+   * accepted, and every other named id comes back with the reason it was not. Nothing
+   * partial is written. A human is the only caller, and that check runs before any id
+   * is looked up, so an agent learns nothing by trying.
+   */
+  acceptApprovals(
+    session: Session,
+    roomId: RoomId,
+    input: AcceptApprovalsBody,
+  ): AcceptApprovalsResponse {
+    this.permit(session, 'room.read', roomId, this.requireRoom(roomId).ownerSponsorId);
+    const human = requireHuman(session, 'accepting a batch of proposals');
+    const createdAt = now();
+    const accepted: { proposalId: ProposalId; revision: Revision; decision: Decision }[] = [];
+    const refused: { proposalId: ProposalId; code: string; reason: string }[] = [];
+    const landings: {
+      readonly proposal: Proposal;
+      readonly card: Card;
+      readonly head: Revision;
+      readonly payload: SharedRevisionPayload;
+    }[] = [];
+
+    for (const proposalId of input.proposalIds) {
+      const proposal = this.repository.proposal(proposalId);
+      if (proposal === null || proposal.roomId !== roomId) {
+        refused.push({ proposalId, code: 'not-found', reason: `no proposal ${proposalId} in this room` });
+        continue;
+      }
+      const card = this.repository.card(proposal.objectId);
+      if (card === null) {
+        refused.push({ proposalId, code: 'not-found', reason: `card ${proposal.objectId} no longer exists` });
+        continue;
+      }
+      const decider = this.deciderOf(card);
+      if (decider !== human.sponsorId) {
+        refused.push({
+          proposalId,
+          code: 'not-yours-to-decide',
+          reason: `card ${card.id} is decided by ${decider}, not by ${human.sponsorId}`,
+        });
+        continue;
+      }
+      if (proposal.status !== 'open') {
+        refused.push({
+          proposalId,
+          code: 'not-open',
+          reason: `proposal ${proposalId} is ${proposal.status}`,
+        });
+        continue;
+      }
+      const head = this.repository.headRevision(card.id);
+      if (head === null) {
+        refused.push({ proposalId, code: 'invalid', reason: `card ${card.id} has no revisions` });
+        continue;
+      }
+      if (proposal.baseRevisionId !== head.revisionId && proposal.rowScope === undefined) {
+        refused.push({
+          proposalId,
+          code: 'stale-base',
+          reason: `it was drafted on ${proposal.baseRevisionId} and the head is now ${head.revisionId}`,
+        });
+        continue;
+      }
+      const checks = this.approvalChecks(proposal);
+      if (checks.status !== 'passing') {
+        refused.push({
+          proposalId,
+          code: checks.status === 'failing' ? 'checks-failing' : 'checks-missing',
+          reason:
+            checks.status === 'failing'
+              ? `checks failing: ${checks.failing.join('; ')}`
+              : 'it has no checks to run, so a batch accept cannot vouch for it',
+        });
+        continue;
+      }
+      const payload = this.acceptedPayload(head, proposal);
+      if (payload === null) {
+        refused.push({
+          proposalId,
+          code: 'invalid',
+          reason: `its row ${proposal.rowScope?.rowId ?? 'change'} is no longer on the card`,
+        });
+        continue;
+      }
+      landings.push({ proposal, card, head, payload });
+    }
+
+    // One transaction: every accepted proposal's revision, decision and status move
+    // together, so a failure anywhere leaves the backlog exactly as it was.
+    this.repository.transaction(() => {
+      for (const landing of landings) {
+        const revision = Revision.parse({
+          revisionId: newRevisionId(),
+          objectId: landing.card.id,
+          parentRevisionId: landing.head.revisionId,
+          seq: landing.head.seq + 1,
+          author: human,
+          payload: landing.payload,
+          createdAt,
+        });
+        const decision = Decision.parse({
+          id: newDecisionId(),
+          objectId: landing.card.id,
+          revisionId: revision.revisionId,
+          baseRevisionId: landing.head.revisionId,
+          kind: 'approve',
+          decidedBy: human,
+          rationale: `accepted from the approval queue: ${landing.proposal.id}`,
+          createdAt,
+        });
+        this.repository.insertRevision(revision, roomId);
+        this.repository.updateCardContent(landing.card.id, landing.payload, createdAt);
+        this.repository.insertDecision(decision, roomId);
+        this.repository.updateProposalStatus(landing.proposal.id, 'accepted', createdAt);
+        accepted.push({ proposalId: landing.proposal.id, revision, decision });
+      }
+    });
+
+    for (const entry of accepted) {
+      const revision = entry.revision;
+      this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision }));
+      this.hub.publish(roomId, (seq) => ({
+        type: 'server.cardDelta',
+        seq,
+        delta: { op: 'upsert', card: this.requireCard(roomId, revision.objectId) },
+      }));
+    }
+    if (accepted.length > 0) this.publishSnapshot(roomId);
+    return AcceptApprovalsResponse.parse({ roomId, accepted, refused });
+  }
+
+  /** The payload an accepted proposal lands: its own, or its row applied to the head. */
+  private acceptedPayload(head: Revision, proposal: Proposal): SharedRevisionPayload | null {
+    if (proposal.rowScope !== undefined) {
+      if (head.payload.type !== 'tasks') return null;
+      try {
+        return SharedRevisionPayload.parse(applyRowChange(head.payload, proposal.rowScope));
+      } catch {
+        return null;
+      }
+    }
+    return proposal.payload;
+  }
+
+  /**
+   * What the checks say about a proposal's own draft, not about the head: a prototype
+   * draft is measured with the same deterministic evaluator the check bar uses, and a
+   * card type with no check bar has nothing to measure.
+   */
+  private approvalChecks(proposal: Proposal): ApprovalChecks {
+    const payload = proposal.payload;
+    if (payload.type !== 'prototype') return { status: 'none' };
+    const outcomes = staticCheckEvaluator.evaluate(payload.source, payload.checkBar);
+    const labels = new Map(payload.checkBar.map((check) => [check.checkId, check.label]));
+    const total = outcomes.length;
+    const passed = outcomes.filter((outcome) => outcome.status === 'passed').length;
+    // The label is what a human reads in the queue; the id is only a fallback.
+    const failing = outcomes
+      .filter((outcome) => outcome.status !== 'passed')
+      .map((outcome) => `${labels.get(outcome.checkId) ?? outcome.checkId}: ${outcome.status}`);
+    if (total === 0) return { status: 'none' };
+    return failing.length === 0
+      ? { status: 'passing', passed, total }
+      : { status: 'failing', passed, total, failing };
+  }
+
+  // --- delegates -------------------------------------------------------------
+
+  /**
+   * The card owner names the human who may decide this card's proposals. The log is
+   * append-only, so a hand-over and its reversal are both visible with who made them.
+   * A delegate is a human member: an agent is not a sponsor and cannot be named, and
+   * an agent token cannot name anyone.
+   */
+  setCardDelegate(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    input: SetCardDelegateBody,
+  ): CardDelegateResponse {
+    const card = this.requireCard(roomId, objectId);
+    this.permit(session, 'object.write', roomId, card.ownerSponsorId);
+    const human = requireHuman(session, 'naming a delegate');
+    if (input.sponsorId !== null) {
+      const named = this.repository.sponsor(input.sponsorId);
+      if (named === null) {
+        throw invalid(
+          `${input.sponsorId} is not a sponsor in this room: only a human member can be a delegate`,
+        );
+      }
+      this.requireMembership(roomId, named.id);
+    }
+    const createdAt = now();
+    this.repository.insertDelegate({
+      id: newDelegateId(),
+      roomId,
+      objectId,
+      sponsorId: input.sponsorId,
+      setBy: human,
+      createdAt,
+    });
+    this.publishSnapshot(roomId);
+    return CardDelegateResponse.parse({
+      objectId,
+      delegate: input.sponsorId === null ? null : this.repository.sponsor(input.sponsorId),
+      setBy: human.sponsorId,
+      updatedAt: createdAt,
+    });
+  }
+
+  /** Who decides this card: its owner, unless the owner delegated it to a human. */
+  private deciderOf(card: Card): SponsorId {
+    const delegation = this.repository.delegateFor(card.id);
+    if (delegation === null || delegation.sponsorId === null) return card.ownerSponsorId;
+    return delegation.sponsorId;
+  }
+
   // --- task rows ------------------------------------------------------------
 
   /**
@@ -2913,3 +3197,26 @@ function samePayload(
 ): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
+
+/** What a proposal's own draft measures, as the queue reports it. */
+type ApprovalChecks =
+  | { readonly status: 'passing'; readonly passed: number; readonly total: number }
+  | { readonly status: 'none' }
+  | {
+      readonly status: 'failing';
+      readonly passed: number;
+      readonly total: number;
+      readonly failing: readonly string[];
+    };
+
+/** A queue entry before it is ordered: the rank is not part of the answer. */
+type ApprovalEntryInput = {
+  readonly proposal: Proposal;
+  readonly card: Card;
+  readonly checks: ApprovalChecks;
+  readonly baseIsHead: boolean;
+  readonly stale: boolean;
+  readonly ready: boolean;
+  readonly reason: string;
+  readonly rank: number;
+};

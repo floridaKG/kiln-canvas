@@ -77,10 +77,12 @@ import {
   text,
   trialFrom,
   variantFrom,
+  delegateFrom,
   variantSourceFrom,
   type MergeAttemptRow,
   type Row,
   type StoredAgentSession,
+  type StoredDelegate,
   type StoredInvite,
   type StoredProposalRebase,
   type StoredScreenshot,
@@ -784,6 +786,46 @@ export class Repository {
   }
 
   // --- decisions ------------------------------------------------------------
+
+  /** One row per hand-over; the newest row is the current delegate. */
+  insertDelegate(input: {
+    readonly id: string;
+    readonly roomId: RoomId;
+    readonly objectId: ObjectId;
+    readonly sponsorId: SponsorId | null;
+    readonly setBy: ActorIdentity;
+    readonly createdAt: IsoDateTime;
+  }): void {
+    this.run(
+      `INSERT INTO card_delegates (id, room_id, object_id, sponsor_id, set_by_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      input.id,
+      input.roomId,
+      input.objectId,
+      input.sponsorId,
+      JSON.stringify(input.setBy),
+      input.createdAt,
+    );
+  }
+
+  /** The delegate in force for a card: the newest row, null when it was cleared. */
+  delegateFor(objectId: ObjectId): StoredDelegate | null {
+    const row = this.selectOne(
+      `SELECT object_id, sponsor_id, set_by_json, created_at FROM card_delegates
+       WHERE object_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`,
+      objectId,
+    );
+    return row === null ? null : delegateFrom(row);
+  }
+
+  /** The whole hand-over log for a room, oldest first: what an audit reads. */
+  delegates(roomId: RoomId): StoredDelegate[] {
+    return this.select(
+      `SELECT object_id, sponsor_id, set_by_json, created_at FROM card_delegates
+       WHERE room_id = ? ORDER BY created_at, id`,
+      roomId,
+    ).map(delegateFrom);
+  }
 
   insertDecision(decision: Decision, roomId: RoomId): void {
     this.run(

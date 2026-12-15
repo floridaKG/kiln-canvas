@@ -817,3 +817,75 @@ export const TaskRowOutcome = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('proposed'), proposal: Proposal }),
 ]);
 export type TaskRowOutcome = z.infer<typeof TaskRowOutcome>;
+
+/**
+ * The owner's backlog, ordered by what can be cleared now. `ready` is the only field a
+ * client needs to enable a bulk action, and `reason` says why an entry is not ready so
+ * the queue can explain itself without the client re-deriving the rules.
+ */
+export const ApprovalChecks = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('passing'),
+    passed: z.number().int().min(0),
+    total: z.number().int().min(0),
+  }),
+  z.strictObject({ status: z.literal('none') }),
+  z.strictObject({
+    status: z.literal('failing'),
+    passed: z.number().int().min(0),
+    total: z.number().int().min(0),
+    failing: z.array(boundedString(200)),
+  }),
+]);
+export type ApprovalChecks = z.infer<typeof ApprovalChecks>;
+
+export const ApprovalEntry = z.strictObject({
+  proposal: Proposal,
+  card: Card,
+  checks: ApprovalChecks,
+  /** True when the proposal's base is still the card's head. */
+  baseIsHead: z.boolean(),
+  stale: z.boolean(),
+  ready: z.boolean(),
+  reason: boundedString(300),
+});
+export type ApprovalEntry = z.infer<typeof ApprovalEntry>;
+
+export const ApprovalQueue = z.strictObject({
+  roomId: RoomId,
+  entries: z.array(ApprovalEntry),
+});
+export type ApprovalQueue = z.infer<typeof ApprovalQueue>;
+
+export const AcceptApprovalsBody = z.strictObject({
+  proposalIds: z.array(ProposalId).min(1).max(50),
+});
+export type AcceptApprovalsBody = z.infer<typeof AcceptApprovalsBody>;
+
+/** Exactly what was accepted, and a named reason for every id that was not. */
+export const AcceptApprovalsResponse = z.strictObject({
+  roomId: RoomId,
+  accepted: z.array(
+    z.strictObject({ proposalId: ProposalId, revision: Revision, decision: Decision }),
+  ),
+  refused: z.array(
+    z.strictObject({
+      proposalId: ProposalId,
+      code: boundedString(60),
+      reason: boundedString(300),
+    }),
+  ),
+});
+export type AcceptApprovalsResponse = z.infer<typeof AcceptApprovalsResponse>;
+
+/** `null` clears the delegation; the log keeps both rows. */
+export const SetCardDelegateBody = z.strictObject({ sponsorId: SponsorId.nullable() });
+export type SetCardDelegateBody = z.infer<typeof SetCardDelegateBody>;
+
+export const CardDelegateResponse = z.strictObject({
+  objectId: ObjectId,
+  delegate: Sponsor.nullable(),
+  setBy: SponsorId,
+  updatedAt: IsoDateTime,
+});
+export type CardDelegateResponse = z.infer<typeof CardDelegateResponse>;

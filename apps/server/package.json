@@ -14,11 +14,13 @@
     "start": "node src/main.ts"
   },
   "dependencies": {
+    "@kiln/mcp-server": "workspace:*",
     "@kiln/protocol": "workspace:*",
     "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
     "typescript": "^5.9.3",

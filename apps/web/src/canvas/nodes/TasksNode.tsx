@@ -27,6 +27,15 @@ function OwnerChip({ row }: { row: TaskRow }) {
   );
 }
 
+/**
+ * Whether a row shows its self-serve badge. The flag is optional on the protocol
+ * (rows written before it existed carry no `selfServe` at all), so absence and
+ * `false` both mean "needs approval" and only an explicit true is the badge.
+ */
+export function isSelfServe(row: Pick<TaskRow, 'selfServe'>): boolean {
+  return row.selfServe === true;
+}
+
 export function TasksNode({ data, selected }: NodeProps<CardNode>) {
   const { card } = data;
   const { rippleForward } = useRoomActions();
@@ -100,6 +109,15 @@ export function TasksNode({ data, selected }: NodeProps<CardNode>) {
                         {status.label}
                       </span>
                       <OwnerChip row={row} />
+                      {isSelfServe(row) ? (
+                        <span
+                          className="inline-flex items-center rounded-full border border-ok bg-ok-soft px-1.5 py-px font-mono text-[9px] font-semibold uppercase tracking-[0.08em] text-ok"
+                          title="The owner marked this row self-serve: claiming it or moving its status needs no approval"
+                          data-self-serve="true"
+                        >
+                          self-serve
+                        </span>
+                      ) : null}
                       {row.acceptanceCriteria.length > 0 ? (
                         <span className="font-mono text-[9.5px] text-ink-faint">
                           acc {acceptanceDone}/{row.acceptanceCriteria.length}

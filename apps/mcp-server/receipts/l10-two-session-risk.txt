@@ -1,0 +1,32 @@
+L10 risk gate — two real external MCP sessions on one Brief, one killed mid-flight
+node v26.13.1 · server apps/server/src/main.ts
+room authority: http://127.0.0.1:45527
+room room_e910c721928a88e8 · brief obj_595fc59b99c47c85 (rev rev_7e2707c24f4b4dfa) · two sponsors, two agent tokens
+  PASS  the observer socket is live and sees the room snapshot — 1 presence join(s), 3 frame(s)
+  PASS  session A (stdio process) and session B (Streamable HTTP) are connected — 518ms
+  PASS  both sessions expose the same eight protocol tools — A 8 / B 8
+  PASS  session A places a card beside the Brief — obj_192807f1fce47fa6
+  PASS  session B sees session A's card and the shared Brief through read_room — 2 card(s)
+  PASS  both sessions open a proposal against the same Brief — prp_9acec4a0a104dbc2 (agent) / prp_6f4affda14dfefb2
+  PASS  two proposals are recorded and neither moved the Brief's head — 2 proposal(s), head rev_7e2707c24f4b4dfa
+  PASS  session A reads the Brief and sees its head unchanged by B's proposal — head rev_7e2707c24f4b4dfa
+  PASS  session A sees session B's card through read_room — obj_af2ed9c6bad6b411 among 3 card(s)
+  PASS  session A is killed mid-flight (SIGKILL) and its in-flight call dies with it — 6ms, signal SIGKILL, call rejected
+  PASS  session B's next tool call succeeds after the kill — 14ms
+  PASS  session B can still write to the room after the kill — obj_139563fff1fb63ac
+  PASS  the room holds exactly the Brief plus the survivors' cards — 4 card(s), 0 from the killed call: none
+  PASS  a card written by the killed call is complete (it has revision 1), never partial — the killed call did not land
+  PASS  the room's sequence advanced only by real writes — seq 9 -> 11
+  PASS  the Brief's head survived the kill unchanged — rev_7e2707c24f4b4dfa
+  PASS  neither MCP session ever held a presence entry, so the kill strands none — 1 presence join(s), all the observer's
+  PASS  the realtime fan-out still delivers the survivor's write after the kill — 1 delta(s) for obj_139563fff1fb63ac
+  PASS  session B's in-flight HTTP request is aborted mid-call — AbortError
+  PASS  the HTTP adapter process survived the aborted request — 200
+  PASS  two fresh sessions reconnect (the killed session's own token works) — 487ms
+  PASS  a reconnect snapshot contains the Brief and every card the survivors wrote — 4 card(s)
+  PASS  the reconnect sees the Brief with its pre-kill head — head rev_7e2707c24f4b4dfa, 1 revision(s)
+  PASS  the reconnected HTTP session sees the same room state as the stdio one — 4 card(s)
+  PASS  nothing was promoted or decided by the kill: state is the sessions' work only — 2 proposal(s), 0 comment(s), 0 decision(s)
+
+RISK GATE OK — the survivor kept working, state is intact, the reconnect saw its work
+receipt: apps/mcp-server/receipts/l10-two-session-risk.txt

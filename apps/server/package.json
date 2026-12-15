@@ -16,12 +16,19 @@
   "dependencies": {
     "@kiln/mcp-server": "workspace:*",
     "@kiln/protocol": "workspace:*",
+    "esbuild": "0.28.2",
+    "lucide-react": "^1.92.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "recharts": "^3.11.3",
     "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "^26.6.12",
+    "@types/react": "18",
+    "@types/react-dom": "18",
     "@types/ws": "^8.18.2",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"

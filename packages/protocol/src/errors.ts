@@ -11,6 +11,7 @@ export const ErrorCode = z.enum([
   'conflict',
   'stale-base-revision',
   'rebase-conflict',
+  'state-limit',
   'stale-sequence',
   'invalid',
   'internal',

@@ -62,6 +62,15 @@ function writeJson(response: ServerResponse, status: number, body: unknown): voi
   response.end(payload);
 }
 
+/** The vendored runtime answers with module text, so it writes the body verbatim. */
+function writeText(response: ServerResponse, status: number, body: string, contentType: string): void {
+  response.writeHead(status, {
+    'content-type': contentType,
+    'content-length': Buffer.byteLength(body),
+  });
+  response.end(body);
+}
+
 function rejectUpgrade(socket: Duplex, status: number, envelope: ErrorEnvelope): void {
   const payload = JSON.stringify(envelope);
   const reason = STATUS_CODES[status] ?? 'Error';
@@ -149,6 +158,10 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
               session: authenticate(repository, bearer),
             })
           : await match.route.handler({ params: match.params, query, body, bearer });
+      if (result.contentType !== undefined) {
+        writeText(response, result.status, String(result.body), result.contentType);
+        return;
+      }
       writeJson(response, result.status, result.body);
     } catch (error) {
       const mapped = toErrorEnvelope(error);

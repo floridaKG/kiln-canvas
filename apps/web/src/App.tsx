@@ -65,6 +65,7 @@ import type { CardHistory, CompareQuery } from './room/roomApi';
 import type { CompareResult, Proposal as ProposalValue, StaleBaseConflict } from '@kiln/protocol';
 import type { StaleSides } from './canvas/promotion';
 import { useMountEffect } from './lib/useMountEffect';
+import { CompileCache } from './canvas/compileCache';
 import { cn } from './lib/cn';
 
 /** Base origin of the room authority; empty means same-origin through the dev proxy. */
@@ -295,6 +296,37 @@ export default function App() {
       boot.room === null ? null : new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, boot.room.token),
     [boot.room],
   );
+
+  /**
+   * One compile per (card, revision) for the whole board, so a repaint never
+   * recompiles. The revision arrives at call time, so the loader never captures the
+   * snapshot from boot, when the board had no revisions yet.
+   */
+  const compileCache = useMemo(() => {
+    if (api === null) return null;
+    return new CompileCache(async (revision) => {
+      const [outcome, runtimeSource] = await Promise.all([
+        api.compile(revision.objectId, revision.revisionId),
+        api.runtimeSource(),
+      ]);
+      return { outcome, runtimeSource };
+    });
+  }, [api]);
+
+  /** The loader for one card: its head revision, compiled once. */
+  const compileFor = useMemo(() => {
+    if (compileCache === null) return null;
+    return (card: { id: string }) => {
+      const revisions = data.revisions.filter((revision) => revision.objectId === card.id);
+      const head = revisions.reduce<(typeof revisions)[number] | null>(
+        (best, revision) => (best === null || revision.seq > best.seq ? revision : best),
+        null,
+      );
+      if (head === null) return null;
+      const revision = head;
+      return () => compileCache.get(revision);
+    };
+  }, [compileCache, data.revisions]);
 
   // The variant tree is projected from the snapshot the room already sends, so a
   // reload shows the same tree the live events did. The frontier and the loop's
@@ -1077,7 +1109,7 @@ export default function App() {
       </header>
 
       <main className="relative min-h-0 flex-1">
-        <CanvasShell snapshot={snapshot} actions={actions} causal={causalState} onSelect={selectCard} />
+        <CanvasShell snapshot={snapshot} actions={actions} causal={causalState} onSelect={selectCard} compileFor={compileFor} />
 
         <aside className="pointer-events-none absolute left-4 top-4 w-[264px] rounded-xl border border-rule bg-[#fffdf8]/95 p-3.5 shadow-[0_10px_30px_rgb(27_35_48_/_0.08)] backdrop-blur">
           <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-ink-faint">Selection</p>

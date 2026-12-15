@@ -34,6 +34,12 @@ import {
   type StaleBaseConflict,
 } from '@kiln/protocol';
 import type { LoopFrontier } from '../canvas/frontier';
+import kilnRuntimeUrl from 'virtual:kiln-runtime-url';
+
+/** The result of compiling one prototype revision, for a frame to mount or report. */
+export type CompiledOutcome =
+  | { readonly ok: true; readonly module: string; readonly revisionId: string }
+  | { readonly ok: false; readonly message: string; readonly lines: readonly string[] };
 
 /** What a compare call names: two revisions of one card, or one open proposal. */
 export type CompareQuery =
@@ -110,6 +116,62 @@ export class RoomApi {
       (head, revision) => (head === null || revision.seq > head.seq ? revision : head),
       null,
     );
+  }
+
+  /**
+   * Compiles one prototype revision into a runnable ES module.
+   *
+   * A compile failure is an answer, not an exception: the room sends the compiler's
+   * own diagnostics and the canvas renders them where the mockup would be, so a
+   * broken prototype is legible instead of blank.
+   */
+  async compile(objectId: string, revisionId?: RevisionId): Promise<CompiledOutcome> {
+    const response = await fetch(
+      `${this.origin}/rooms/${this.roomId}/cards/${objectId}/compile`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${this.token}`,
+        },
+        body: JSON.stringify(revisionId === undefined ? {} : { revisionId }),
+      },
+    );
+    const text = await response.text();
+    let parsed: unknown;
+    try {
+      parsed = text.length === 0 ? undefined : JSON.parse(text);
+    } catch {
+      parsed = undefined;
+    }
+    const record = parsed === null || typeof parsed !== 'object' ? {} : (parsed as Record<string, unknown>);
+    if (record['status'] === 'compiled' && typeof record['module'] === 'string') {
+      return { ok: true, module: record['module'], revisionId: String(record['revisionId'] ?? '') };
+    }
+    if (record['status'] === 'failed') {
+      const diagnostics = Array.isArray(record['diagnostics']) ? record['diagnostics'] : [];
+      return {
+        ok: false,
+        message: typeof record['message'] === 'string' ? record['message'] : 'this prototype does not compile',
+        lines: diagnostics.map((diagnostic) => {
+          const entry = diagnostic === null || typeof diagnostic !== 'object' ? {} : (diagnostic as Record<string, unknown>);
+          const text = typeof entry['text'] === 'string' ? entry['text'] : 'unknown compiler error';
+          const line = typeof entry['line'] === 'number' ? entry['line'] : null;
+          return line === null ? text : `line ${line}: ${text}`;
+        }),
+      };
+    }
+    // Anything else is the transport or the room refusing, and the envelope's own
+    // message is the honest thing to show.
+    const failure = failureFrom(response.status, parsed);
+    return { ok: false, message: failure.message, lines: [] };
+  }
+
+  /** The app's own runtime chunk, which the frame cannot fetch for itself. */
+  async runtimeSource(): Promise<string> {
+    const response = await fetch(kilnRuntimeUrl);
+    if (!response.ok) throw new Error(`the runtime chunk did not load (HTTP ${response.status})`);
+    return response.text();
   }
 
   /** A fork is a real sibling card, so a cherry-pick has distinct source and target. */

@@ -31,6 +31,7 @@ describe("streamable http transport", () => {
       {
         serverUrl: roomServer.url,
         tokenSecret: TEST_SECRET,
+        tokenVerification: "hmac",
         requestTimeoutMs: 5000,
         http: { host: "127.0.0.1", port: 0, path: "/mcp" },
       },

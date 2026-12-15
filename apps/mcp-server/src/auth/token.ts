@@ -20,8 +20,21 @@ export type VerifiedToken = z.infer<typeof ScopedToken>;
 
 export const TOKEN_PREFIX = "kiln_v1";
 
-/** Why a token was refused. Surfaced to the caller in the error message only. */
-export type TokenRefusal = "missing" | "malformed" | "bad-signature" | "expired" | "invalid-claims";
+/**
+ * Why a token was refused. Surfaced to the caller in the error message only.
+ *
+ * `inactive` and `unavailable` only arise from the remote verifier: the authority
+ * does not distinguish unknown, revoked and expired tokens, and a network failure
+ * is not the caller's fault but still must not authenticate anyone.
+ */
+export type TokenRefusal =
+  | "missing"
+  | "malformed"
+  | "bad-signature"
+  | "expired"
+  | "invalid-claims"
+  | "inactive"
+  | "unavailable";
 
 export class TokenError extends Error {
   readonly refusal: TokenRefusal;

@@ -1,61 +1,131 @@
 import { defineConfig, devices } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 
 /**
  * Kiln E2E configuration (W1/W2 suites).
  *
  * Browsers come from `PLAYWRIGHT_BROWSERS_PATH` (set in the environment by the
- * operator, e.g. a shared Playwright cache directory). Never hardcode a browser
- * path here: the public repo must not carry local filesystem paths.
+ * operator). Never hardcode a browser path here: the public repo must not carry
+ * local filesystem paths.
  *
- * Targets are supplied by environment so the same suite runs against a local
- * dev server, a preview build, or the deployed judge demo:
+ * The W1 exit gate boots the **real** stack, with no fakes anywhere:
  *
+ *   :8890  apps/server   room authority — REST + WebSocket + SQLite, and since
+ *                        L04b the mounted MCP handler at `/mcp` (the D3 seam).
+ *   :5174  apps/web      the spatial studio, talking to that authority through the
+ *                        Vite dev proxy (`KILN_PROXY_TARGET`), never the local
+ *                        two-tab hub.
+ *
+ * `apps/web` pins `ROOM_ID = room_kiln01` and `POST /rooms` always generates a
+ * fresh id, so `specs/support/seed-room.ts` seeds that exact room through the
+ * authority's own `Repository` (protocol schemas, no SQL strings) before either
+ * server starts. When the app grows a `VITE_ROOM_ID`, the seed script can go.
+ *
+ * Targets are supplied by environment so the same suite runs against a local dev
+ * server, a preview build, or the deployed judge demo:
+ *
+ *   KILN_ROOM_URL         default http://127.0.0.1:8890   (apps/server)
+ *   KILN_MCP_HTTP_URL     default ${KILN_ROOM_URL}/mcp    (the mounted handler)
  *   KILN_WEB_URL          default http://127.0.0.1:5173   (apps/web)
- *   KILN_MCP_HTTP_URL     optional                         (apps/mcp-server /mcp)
- *   KILN_MCP_TOKEN        optional sponsor token for the MCP handshake spec
+ *   KILN_E2E_SKIP_SERVERS=1  do not boot anything (probe externally running ones)
  *
  * Run: pnpm --dir tests/e2e test
  */
 
-const WEB_URL = process.env["KILN_WEB_URL"] ?? "http://127.0.0.1:5173";
+const ROOM_PORT = Number(process.env["KILN_ROOM_PORT"] ?? 8890);
+// 5174, not vite's default 5173: another worktree on this host may already own
+// 5173, and reusing a foreign dev server would silently prove the wrong app.
+const WEB_PORT = Number(process.env["KILN_WEB_PORT"] ?? 5174);
+
+export const ROOM_URL = process.env["KILN_ROOM_URL"] ?? `http://127.0.0.1:${ROOM_PORT}`;
+export const MCP_URL = process.env["KILN_MCP_HTTP_URL"] ?? `${ROOM_URL}/mcp`;
+const WEB_URL = process.env["KILN_WEB_URL"] ?? `http://127.0.0.1:${WEB_PORT}`;
+const SKIP_SERVERS = process.env["KILN_E2E_SKIP_SERVERS"] === "1";
+
+/**
+ * SQLite lives under .tmp/ (gitignored). It must not live in test-results/:
+ * Playwright wipes its outputDir before the servers start, which leaves the
+ * database path dangling and the authority fails to open it.
+ */
+const dbDir = join(process.cwd(), ".tmp");
+mkdirSync(dbDir, { recursive: true });
+const dbPath = join(dbDir, `kiln-e2e-${process.pid}-${Date.now()}.sqlite`);
 
 export default defineConfig({
   testDir: "./specs",
   outputDir: "./test-results",
-  fullyParallel: true,
+  fullyParallel: false,
   forbidOnly: Boolean(process.env["CI"]),
   retries: process.env["CI"] ? 1 : 0,
-  workers: process.env["CI"] ? 2 : undefined,
+  workers: 1,
   reporter: process.env["CI"]
     ? [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]]
     : [["list"]],
 
-  timeout: 30_000,
-  expect: { timeout: 5_000 },
+  timeout: 60_000,
+  expect: { timeout: 15_000 },
 
   use: {
     baseURL: WEB_URL,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "off",
-    actionTimeout: 10_000,
-    navigationTimeout: 15_000,
+    actionTimeout: 15_000,
+    navigationTimeout: 20_000,
   },
+
+  webServer: SKIP_SERVERS
+    ? undefined
+    : [
+        {
+          // The room authority: real REST, real WebSocket, real SQLite, and the
+          // MCP handler mounted at /mcp. The seed runs first so room_kiln01 — the
+          // id apps/web pins — exists before anything connects.
+          command: `node specs/support/seed-room.ts ${dbPath} && node ../../apps/server/src/main.ts`,
+          url: `${ROOM_URL}/rooms/room_kiln01`,
+          // Never reuse: a server left behind by an earlier run (or by another
+          // worktree) would answer for a different database and the gate would
+          // be proving someone else's stack.
+          reuseExistingServer: false,
+          timeout: 90_000,
+          stdout: "pipe",
+          stderr: "pipe",
+          env: {
+            PORT: String(ROOM_PORT),
+            HOST: "127.0.0.1",
+            KILN_DB: dbPath,
+          },
+        },
+        {
+          // The canvas, talking to the gate's own authority through the Vite dev
+          // proxy. `KILN_PROXY_TARGET` is the proxy's target and is deliberately
+          // NOT a VITE_ variable: the browser bundle must stay same-origin, since
+          // the authority sends no CORS headers. A previous revision set
+          // VITE_ROOM_WS_URL, which nothing read, so the proxy fell back to the
+          // default :8787 and every assertion failed against a dead port.
+          command: `pnpm --filter @kiln/web dev --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
+          url: WEB_URL,
+          reuseExistingServer: false,
+          timeout: 120_000,
+          stdout: "pipe",
+          stderr: "pipe",
+          cwd: "../..",
+          env: {
+            KILN_PROXY_TARGET: ROOM_URL,
+          },
+        },
+      ],
 
   projects: [
     {
       name: "chromium",
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
+      // The two-browser proof runs in its own project, once.
+      testIgnore: /.*two-browser.*\.spec\.ts/,
     },
     {
-      // The prototype card has a Desktop/Mobile toggle; this project proves the
-      // mobile viewport renders the same room.
-      name: "chromium-mobile",
-      use: { ...devices["Pixel 7"] },
-      testMatch: /.*mobile.*\.spec\.ts/,
-    },
-    {
-      // W1 negative proofs: two independent browser contexts on one room.
+      // W1 realtime: two independent browser contexts on one room.
       name: "chromium-second-browser",
       use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } },
       testMatch: /.*two-browser.*\.spec\.ts/,

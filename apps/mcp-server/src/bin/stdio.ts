@@ -10,7 +10,8 @@
  */
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { HmacTokenVerifier, tokenFromEnv } from "../auth/token.js";
+import { tokenFromEnv } from "../auth/token.js";
+import { createTokenVerifier } from "../auth/verifier.js";
 import { loadConfig } from "../config.js";
 import { HttpRoomClient } from "../kiln/client.js";
 import { createKilnServer } from "../server.js";
@@ -21,7 +22,7 @@ async function main(): Promise<void> {
     baseUrl: config.serverUrl,
     timeoutMs: config.requestTimeoutMs,
   });
-  const verifier = new HmacTokenVerifier({ secret: config.tokenSecret });
+  const verifier = createTokenVerifier(config);
   const server = createKilnServer({ client, verifier, token: () => tokenFromEnv() });
 
   const transport = new StdioServerTransport();

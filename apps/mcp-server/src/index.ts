@@ -45,6 +45,8 @@ export {
   type VerifiedToken,
 } from "./auth/token.js";
 export { mintDevToken, type MintDevTokenInput } from "./auth/dev-token.js";
+export { RemoteTokenVerifier, type RemoteTokenVerifierOptions } from "./auth/remote.js";
+export { createTokenVerifier } from "./auth/verifier.js";
 
 export {
   ToolFailure,

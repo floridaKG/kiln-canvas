@@ -1,0 +1,55 @@
+L08 agent journey — real room authority, real stdio and Streamable HTTP adapters
+node v26.13.1 · server apps/server/src/main.ts
+room authority: http://127.0.0.1:46339
+room room_b149524cc9a831b7 · brief obj_f8f50af7094407c6 (rev rev_d22ed883b4e8d373) · agent token issued
+
+=== stdio adapter (dist/src/bin/stdio.js) ===
+  PASS  tools/list — 8 tools: read_room, read_object, read_selection, place_card_beside, propose_revision, request_review, read_outcome, kiln_pull_accepted
+  PASS  no promotion tool on the agent surface
+  PASS  read_room — room room_b149524cc9a831b7
+  PASS  read_room scoped to the token's sponsor — 1 sponsor(s)
+  PASS  place_card_beside — card obj_3871929fb9abf4fa (tasks)
+  PASS  placed beside the Brief at the requested offset — brief (40,40,w360) -> card (424,40), expected x 424
+  PASS  read_object returns the new card — obj_3871929fb9abf4fa
+  PASS  card names its head revision — rev_1fc21b9993b30ebb
+  PASS  revision link is exact (revision 1 of this card, no parent) — rev rev_1fc21b9993b30ebb seq 1
+  PASS  propose_revision — proposal prp_56d5c156c38c3020 (open)
+  PASS  proposal authored by the agent — agent
+  PASS  the proposal is open on the authority, not just in the reply — 1 proposal(s) on record
+  PASS  read_outcome returns the loop, its variants and its trials — loop lop_02ea86f47e851204 · 0 variant(s) · 0 trial(s)
+  PASS  request_review — pinned to rev_1fc21b9993b30ebb
+  PASS  kiln_pull_accepted returns the accepted kit — 0 prototype(s) / 1 tasks · SPEC.md 653 chars, quotes the brief
+  PASS  approve_revision does not exist — MCP error -32602: Tool approve_revision not found
+  PASS  an argument cannot claim authorship — MCP error -32602: Input validation error: Invalid arguments for tool place_card_beside: Unrecognized key: "sponsorId"
+  PASS  a token for another room cannot read this room — unauthorized
+  PASS  a read-only token is refused with requiredScope — out-of-scope (needs object:write)
+  PASS  the owner lands a newer revision — rev_77b54fb329cf8e66
+  PASS  a proposal keeps the base it was written against — base rev_1fc21b9993b30ebb (open)
+  PASS  proposing never moves the head — head rev_77b54fb329cf8e66
+
+=== Streamable HTTP adapter (dist/src/bin/http.js) ===
+  PASS  tools/list — 8 tools: read_room, read_object, read_selection, place_card_beside, propose_revision, request_review, read_outcome, kiln_pull_accepted
+  PASS  no promotion tool on the agent surface
+  PASS  read_room — room room_b149524cc9a831b7
+  PASS  read_room scoped to the token's sponsor — 1 sponsor(s)
+  PASS  place_card_beside — card obj_e24d40ac6a28e6d1 (tasks)
+  PASS  placed beside the Brief at the requested offset — brief (40,40,w360) -> card (424,40), expected x 424
+  PASS  read_object returns the new card — obj_e24d40ac6a28e6d1
+  PASS  card names its head revision — rev_57c3740f4671151b
+  PASS  revision link is exact (revision 1 of this card, no parent) — rev rev_57c3740f4671151b seq 1
+  PASS  propose_revision — proposal prp_04bd2999073684ae (open)
+  PASS  proposal authored by the agent — agent
+  PASS  the proposal is open on the authority, not just in the reply — 3 proposal(s) on record
+  PASS  read_outcome returns the loop, its variants and its trials — loop lop_02ea86f47e851204 · 0 variant(s) · 0 trial(s)
+  PASS  request_review — pinned to rev_57c3740f4671151b
+  PASS  kiln_pull_accepted returns the accepted kit — 0 prototype(s) / 1 tasks · SPEC.md 653 chars, quotes the brief
+  PASS  approve_revision does not exist — MCP error -32602: Tool approve_revision not found
+  PASS  an argument cannot claim authorship — MCP error -32602: Input validation error: Invalid arguments for tool place_card_beside: Unrecognized key: "sponsorId"
+  PASS  a token for another room cannot read this room — unauthorized
+  PASS  a read-only token is refused with requiredScope — out-of-scope (needs object:write)
+  PASS  the owner lands a newer revision — rev_dc8d8ae269733aac
+  PASS  a proposal keeps the base it was written against — base rev_57c3740f4671151b (open)
+  PASS  proposing never moves the head — head rev_dc8d8ae269733aac
+  PASS  an outsider without a token gets 401 + WWW-Authenticate — 401
+
+JOURNEY OK — every L08 assertion passed on both transports

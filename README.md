@@ -149,6 +149,15 @@ pnpm --dir tests/e2e test
 
 It boots its own authority and canvas on `KILN_E2E_PORT` (8890) and `KILN_E2E_WEB_PORT` (5174); see `tests/e2e/README.md` for the full target table and what each spec proves.
 
+The judge's spine has its own proof, against the one-process build rather than a dev server: it
+boots `scripts/serve-production.sh` on a free port with a fresh database, seeds the demo room, takes
+the judge link, and drives it in two real Chromium browsers — the board renders, the second browser
+joins on the same link, a pin comment lands in both without a reload, and no console error is logged.
+
+```bash
+./apps/server/scripts/prove-one-process.sh     # PORT=8920 to move it
+```
+
 ## Layout
 
 | Path | What lives there |

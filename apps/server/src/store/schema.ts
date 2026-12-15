@@ -54,6 +54,17 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   started_at   TEXT NOT NULL
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS invites (
+  code          TEXT PRIMARY KEY,
+  room_id       TEXT NOT NULL REFERENCES rooms(id),
+  role          TEXT NOT NULL,
+  created_by    TEXT NOT NULL REFERENCES sponsors(id),
+  created_at    TEXT NOT NULL,
+  expires_at    TEXT NOT NULL,
+  used_at       TEXT,
+  used_by       TEXT
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS cards (
   id                TEXT PRIMARY KEY,
   room_id           TEXT NOT NULL REFERENCES rooms(id),
@@ -245,6 +256,7 @@ CREATE INDEX IF NOT EXISTS loops_by_room ON loops(room_id);
 CREATE INDEX IF NOT EXISTS variants_by_loop ON variants(loop_id);
 CREATE INDEX IF NOT EXISTS trials_by_room ON trials(room_id);
 CREATE INDEX IF NOT EXISTS agent_sessions_by_room ON agent_sessions(room_id);
+CREATE INDEX IF NOT EXISTS invites_by_room ON invites(room_id);
 CREATE INDEX IF NOT EXISTS cards_by_room ON cards(room_id);
 CREATE INDEX IF NOT EXISTS revisions_by_room ON revisions(room_id);
 CREATE INDEX IF NOT EXISTS revisions_by_object ON revisions(object_id, seq);

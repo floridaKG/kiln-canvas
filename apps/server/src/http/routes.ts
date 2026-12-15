@@ -22,6 +22,7 @@ import {
   CreateBranchBody,
   CreateCardBody,
   CreateEdgeBody,
+  CreateInviteBody,
   CreateLoopBody,
   CreateMergeBody,
   CreateProposalBody,
@@ -29,6 +30,7 @@ import {
   CreateVariantBody,
   ForwardRippleBody,
   IssueTokenBody,
+  JoinInviteBody,
   LandRevisionBody,
   McpToolCallBody,
   PinCommentBody,
@@ -244,6 +246,29 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
             IssueTokenBody.parse(body),
           ),
         ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'invites'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.createInvite(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            CreateInviteBody.parse(body),
+          ),
+        ),
+    },
+    {
+      // Public by design: the joiner has no token yet, and the code is what proves the
+      // owner invited them. The answer carries the joiner's own token, never the
+      // owner's.
+      method: 'POST',
+      segments: ['invites', ':code', 'join'],
+      auth: 'public',
+      handler: ({ params, body }) =>
+        created(authority.joinInvite(param(params, 'code'), JoinInviteBody.parse(body))),
     },
     {
       method: 'POST',

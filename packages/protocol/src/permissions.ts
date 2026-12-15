@@ -89,6 +89,19 @@ export function roleAllowsAction(role: RoomRole, action: CapabilityAction): bool
   return scopesForRole(role).includes(ACTION_SCOPE[action]);
 }
 
+/**
+ * Acts that only the card's own sponsor may perform: mutating its live state, and
+ * promoting a revision of it. A scope is necessary but not sufficient, so a member
+ * who may propose still cannot approve, decline or restore someone else's card.
+ */
+const OWNER_ONLY_ACTIONS: readonly CapabilityAction[] = [
+  'object.write',
+  'revision.approve',
+  'revision.decline',
+  'revision.restore',
+  'merge.approve',
+];
+
 /** The card a capability question is asked about. */
 export const CapabilityTarget = z.strictObject({
   roomId: RoomId,
@@ -128,9 +141,9 @@ function isExpired(expiresAt: string, now: string): boolean {
 /**
  * Answers "may this actor perform this action on this card", resolving every
  * scope from the token. The human-only guard runs first so an agent holding every
- * scope is still refused approve/decline/restore/cherry-pick-approve.
- * `object.write` mutates a card's live state and stays with the owning sponsor;
- * every other sponsor contributes by proposing a revision instead.
+ * scope is still refused approve/decline/restore/cherry-pick-approve. Promotion and
+ * live mutation stay with the card's owning sponsor; every other sponsor contributes
+ * by proposing a revision instead.
  */
 export function checkCapability(request: CapabilityRequest): CapabilityDecision {
   const requiredScope = ACTION_SCOPE[request.action];
@@ -147,7 +160,10 @@ export function checkCapability(request: CapabilityRequest): CapabilityDecision 
   if (isExpired(request.token.expiresAt, request.now)) {
     return { allowed: false, reason: 'token-expired', requiredScope };
   }
-  if (request.action === 'object.write' && request.target.ownerSponsorId !== request.actor.sponsorId) {
+  if (
+    OWNER_ONLY_ACTIONS.includes(request.action) &&
+    request.target.ownerSponsorId !== request.actor.sponsorId
+  ) {
     return { allowed: false, reason: 'not-object-owner', requiredScope };
   }
   if (!request.token.scopes.includes(requiredScope)) {

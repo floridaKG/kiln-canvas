@@ -56,6 +56,7 @@ import {
   reviewFrom,
   revisionFrom,
   roomFrom,
+  inviteFrom,
   sponsorFrom,
   storedTokenFrom,
   text,
@@ -64,6 +65,7 @@ import {
   variantSourceFrom,
   type MergeAttemptRow,
   type Row,
+  type StoredInvite,
   type StoredToken,
 } from './rows.ts';
 
@@ -303,6 +305,41 @@ export class Repository {
       session.agentLabel,
       session.startedAt,
     );
+  }
+
+  // --- invites --------------------------------------------------------------
+
+  insertInvite(invite: StoredInvite): void {
+    this.run(
+      `INSERT INTO invites (code, room_id, role, created_by, created_at, expires_at, used_at, used_by)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+      invite.code,
+      invite.roomId,
+      invite.role,
+      invite.createdBy,
+      invite.createdAt,
+      invite.expiresAt,
+    );
+  }
+
+  invite(code: string): StoredInvite | null {
+    const row = this.selectOne(
+      `SELECT code, room_id, role, created_by, created_at, expires_at, used_at, used_by
+       FROM invites WHERE code = ?`,
+      code,
+    );
+    return row === null ? null : inviteFrom(row);
+  }
+
+  /**
+   * The single-use gate. The update is conditional on the code still being unused, so
+   * a second join racing the first cannot both succeed: exactly one sees a change.
+   */
+  burnInvite(code: string, usedAt: IsoDateTime, usedBy: SponsorId): boolean {
+    const result = this.statement(
+      'UPDATE invites SET used_at = ?, used_by = ? WHERE code = ? AND used_at IS NULL',
+    ).run(usedAt, usedBy, code);
+    return Number(result.changes) === 1;
   }
 
   // --- cards ----------------------------------------------------------------

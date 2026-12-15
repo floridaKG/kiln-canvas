@@ -51,6 +51,7 @@ import {
 } from './auth.ts';
 import { afterSeconds, now } from './clock.ts';
 import { conflict, forbidden, invalid, notFound, staleBaseConflict } from './errors.ts';
+import { inviteSponsorIdentity, newInviteCode } from './invites.ts';
 import {
   newAgentSessionId,
   newBranchId,
@@ -77,6 +78,8 @@ import { forwardRippleOrigin, reverseRippleOrigin } from './ripple.ts';
 import {
   DEFAULT_ROOM_SETTINGS,
   CardHistoryResponse,
+  InviteResponse,
+  JoinedInviteResponse,
   RestoreResponse,
   type AddMemberBody,
   type AddedMemberResponse,
@@ -84,10 +87,12 @@ import {
   type CreateBranchBody,
   type CreateCardBody,
   type CreateEdgeBody,
+  type CreateInviteBody,
   type CreateMergeBody,
   type CreateProposalBody,
   type CreateRoomBody,
   type ForwardRippleBody,
+  type JoinInviteBody,
   type CreatedRoomResponse,
   type IssuedTokenResponse,
   type IssueTokenBody,
@@ -105,6 +110,9 @@ import type { CardPlacement, Repository } from './store/repository.ts';
 import { assembleCard, type StoredToken } from './store/rows.ts';
 
 const TOKEN_TTL_SECONDS = 12 * 60 * 60;
+
+/** An invite link is valid for a week unless the owner says otherwise. */
+const INVITE_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 /**
  * `keep`/`discard` close an autoresearch trial, which the loop surface records;
@@ -265,6 +273,90 @@ export class Authority {
       this.repository.insertToken(minted.secretHash, minted.stored);
     });
     return { token: minted.secret, scopedToken: minted.stored.token, agentSession };
+  }
+
+  // --- invites --------------------------------------------------------------
+
+  /**
+   * The owner mints a link, not a token. The code is single-use and carries only the
+   * role it confers, so a link that leaks into a chat history is worth one join by one
+   * person and hands over nobody's identity.
+   */
+  createInvite(session: Session, roomId: RoomId, input: CreateInviteBody): InviteResponse {
+    const room = this.requireRoom(roomId);
+    const human = requireHuman(session, 'creating an invite');
+    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    if (room.ownerSponsorId !== human.sponsorId) {
+      throw forbidden(`only the owner of room ${roomId} can create an invite`);
+    }
+    const createdAt = now();
+    const code = newInviteCode();
+    const expiresAt = afterSeconds(createdAt, input.ttlSeconds ?? INVITE_TTL_SECONDS);
+    this.repository.insertInvite({
+      code,
+      roomId,
+      role: input.role,
+      createdBy: human.sponsorId,
+      createdAt,
+      expiresAt,
+      usedAt: null,
+      usedBy: null,
+    });
+    return InviteResponse.parse({ code, role: input.role, expiresAt });
+  }
+
+  /**
+   * Redeeming a code creates the joiner as their own sponsor with the invite's role,
+   * and answers with a token minted for them. The burn is conditional and happens
+   * inside the same transaction, so a second use cannot mint a second sponsor.
+   */
+  joinInvite(code: string, input: JoinInviteBody): JoinedInviteResponse {
+    const invite = this.repository.invite(code);
+    if (invite === null) throw notFound(`invite ${code} does not exist`);
+    if (invite.usedAt !== null) {
+      throw conflict(`invite ${code} was already used at ${invite.usedAt}`);
+    }
+    const joinedAt = now();
+    if (Date.parse(invite.expiresAt) <= Date.parse(joinedAt)) {
+      throw conflict(`invite ${code} expired at ${invite.expiresAt}`);
+    }
+    const room = this.requireRoom(invite.roomId);
+    const identity = inviteSponsorIdentity(input.displayName, this.repository.sponsorsForRoom(room.id));
+    const sponsor = Sponsor.parse({
+      id: newSponsorId(),
+      displayName: input.displayName,
+      color: identity.color,
+      badge: identity.badge,
+    });
+    const membership = RoomMembership.parse({
+      roomId: room.id,
+      sponsorId: sponsor.id,
+      role: invite.role,
+      joinedAt,
+    });
+    const minted = this.mintToken({
+      roomId: room.id,
+      sponsorId: sponsor.id,
+      scopes: scopesForRole(invite.role),
+      actor: { kind: 'human', sponsorId: sponsor.id },
+      issuedAt: joinedAt,
+      ttlSeconds: TOKEN_TTL_SECONDS,
+    });
+    this.repository.transaction(() => {
+      if (!this.repository.burnInvite(code, joinedAt, sponsor.id)) {
+        throw conflict(`invite ${code} was already used`);
+      }
+      this.repository.insertSponsor(sponsor);
+      this.repository.insertMember(membership);
+      this.repository.insertToken(minted.secretHash, minted.stored);
+    });
+    return JoinedInviteResponse.parse({
+      room: this.requireRoom(room.id),
+      sponsor,
+      membership,
+      token: minted.secret,
+      scopedToken: minted.stored.token,
+    });
   }
 
   // --- reads ----------------------------------------------------------------

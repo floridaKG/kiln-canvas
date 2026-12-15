@@ -226,9 +226,10 @@ describe('causal staleness', () => {
     expect(record?.sourceObjectId).toBe(brief.id);
     expect(record?.staleSinceRevisionId).toBe(briefRevision2.revisionId);
 
-    // Approving the superseded brief revision is refused against the moved base.
+    // Approving the superseded brief revision is refused against the moved base. The
+    // approver is the card's own sponsor, because promotion is the owner's act.
     const staleApproval = await api(server, 'POST', `/rooms/${fixture.roomId}/decisions`, {
-      token: fixture.memberToken,
+      token: fixture.ownerToken,
       body: {
         objectId: brief.id,
         revisionId: briefRevision1.revisionId,
@@ -293,7 +294,7 @@ describe('cherry-pick merges', () => {
   it('refuses an acceptance that has no synthesized candidate', async () => {
     const merge = await readyMerge();
     const response = await api(server, 'POST', `/rooms/${fixture.roomId}/merges/${merge.id}/accept`, {
-      token: fixture.memberToken,
+      token: fixture.ownerToken,
       body: {},
     });
     expect(response.status).toBe(400);
@@ -345,7 +346,7 @@ describe('cherry-pick merges', () => {
     await landRevision(target.id, { ...prototypeContent, title: 'Moved on' }, synthesized.candidateRevisionId as string);
 
     const response = await api(server, 'POST', `/rooms/${fixture.roomId}/merges/${merge.id}/accept`, {
-      token: fixture.memberToken,
+      token: fixture.ownerToken,
       body: {},
     });
     expect(response.status).toBe(409);

@@ -26,6 +26,7 @@ import {
   Revision,
   ReviewRequest,
   Room,
+  RoomMembership,
   RoomRole,
   RoomSettings,
   ScopedToken,
@@ -81,6 +82,48 @@ export const IssueTokenBody = z.strictObject({
   ttlSeconds: z.number().int().min(60).max(86_400).optional(),
 });
 export type IssueTokenBody = z.infer<typeof IssueTokenBody>;
+
+/** A second owner cannot be invited: ownership is fixed when the room is created. */
+export const InviteRole = z.enum(['member', 'observer']);
+export type InviteRole = z.infer<typeof InviteRole>;
+
+/**
+ * The owner mints a link, not a token: the body names the role the link confers and
+ * how long it stays valid. The code itself is server-minted and single-use.
+ */
+export const CreateInviteBody = z.strictObject({
+  role: InviteRole,
+  ttlSeconds: z.number().int().min(60).max(30 * 86_400).optional(),
+});
+export type CreateInviteBody = z.infer<typeof CreateInviteBody>;
+
+/** What the owner copies into a link. No token, and nothing about any sponsor. */
+export const InviteResponse = z.strictObject({
+  code: boundedString(120),
+  role: InviteRole,
+  expiresAt: IsoDateTime,
+});
+export type InviteResponse = z.infer<typeof InviteResponse>;
+
+/** A joiner supplies a name; the role comes from the code they hold. */
+export const JoinInviteBody = z.strictObject({
+  displayName: boundedString(80),
+});
+export type JoinInviteBody = z.infer<typeof JoinInviteBody>;
+
+/**
+ * The joiner's own identity: their sponsor, their membership, and a token minted for
+ * them. The owner's token is never part of this answer, because the joiner never held
+ * it and never needs it.
+ */
+export const JoinedInviteResponse = z.strictObject({
+  room: Room,
+  sponsor: Sponsor,
+  membership: RoomMembership,
+  token: z.string().min(1),
+  scopedToken: ScopedToken,
+});
+export type JoinedInviteResponse = z.infer<typeof JoinedInviteResponse>;
 
 export const CreateCardBody = z.strictObject({
   content: CardContent,

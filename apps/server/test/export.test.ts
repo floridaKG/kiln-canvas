@@ -258,10 +258,10 @@ describe('GET /rooms/:roomId/export', () => {
       throw new Error('every card should have revision 1');
     }
 
-    // The human accepts revision 1 of the prototype.
+    // The prototype's owner accepts revision 1 of it.
     expectStatus(
       await api(server, 'POST', `/rooms/${fixture.roomId}/decisions`, {
-        token: fixture.memberToken,
+        token: fixture.ownerToken,
         body: {
           objectId: prototype.id,
           revisionId: prototypeRevision1.revisionId,

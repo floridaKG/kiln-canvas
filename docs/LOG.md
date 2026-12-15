@@ -16,7 +16,7 @@ Receipts only. One entry per landed ledger row: row id, lane, commit SHA, the ex
 - **D4 (2026-12-15)** Server storage is `node:sqlite` (built into Node 26). No ORM, no database dependency.
 - **D5 (2026-12-15)** Lane commits its own branch; overseer merges to `main` and pushes. Lanes never touch `main`.
 
-## L03 — protocol v1 (lane `room`)
+## L03 — protocol v1 (lane `room`) — DONE on `main`
 
 - Commit `7ba0af1` · `@kiln/protocol` · 42 files (23 src, 18 test, pkg/tsconfig, root lockfile).
 - `pnpm install` → up to date, exit 0.
@@ -29,3 +29,14 @@ Receipts only. One entry per landed ledger row: row id, lane, commit SHA, the ex
   staleness, check suites/runs (5 check kinds), autoresearch loops/variants/trials, cherry-pick merges,
   review requests, decisions (baseRevisionId), typed 409 stale-base error, WS snapshot + seq deltas + intents,
   REST envelopes, MCP tool I/O contracts (8 tools).
+
+## L03 integration fix — protocol ships built ESM (`main` `3674311`)
+
+- Defect found by the mcp lane: `@kiln/protocol` exported `./src/index.ts` while its sources import
+  each other with `.js` specifiers. Vitest transpiled it; plain node did not
+  (`node -e "import('@kiln/protocol')"` → `ERR_MODULE_NOT_FOUND .../src/ids.js`).
+- Fix: `tsconfig.build.json` emits `dist/` JS + `.d.ts`; `main`/`types`/`exports` point at `dist`;
+  `scripts/verify-exports.mjs` runs in `pnpm build` and proves a real-node import plus a real
+  `Room.parse`; root `typecheck`/`test` build the protocol first.
+- `pnpm --filter @kiln/protocol build` → `@kiln/protocol plain-node import OK (138 exports)`.
+- `pnpm typecheck` → exit 0 · `pnpm test` → 18 files / 90 tests passed · `ops/hygiene-check.sh` → PASS.

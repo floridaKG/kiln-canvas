@@ -1,5 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { RoomId } from '@kiln/protocol';
+import { EMPTY_ROOM_STATE } from '@kiln/protocol';
 import { openRoom, postJoinUrl, redeemInvite, type OpenedRoom } from './room/bootstrap';
 import {
   agentLabelFor,
@@ -165,6 +166,7 @@ const EMPTY_SNAPSHOT = {
     loops: [],
     variants: [],
     trials: [],
+    state: EMPTY_ROOM_STATE,
     session: null,
     agentLabels: new Map<string, string>(),
     error: null,

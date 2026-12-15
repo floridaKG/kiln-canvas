@@ -1,0 +1,239 @@
+import type { JsonValue, RoomState } from '@kiln/protocol';
+
+/**
+ * The sandbox bridge: the only channel between a prototype running in a sandboxed
+ * iframe and the app around it.
+ *
+ * A prototype is untrusted mockup code in a frame with an opaque origin, so it never
+ * holds a room token and never talks to the authority itself. It posts intents here;
+ * the app validates each one, performs the call with its own credentials, and posts
+ * back only the values the prototype is allowed to see. That keeps a token out of the
+ * frame and keeps a prototype from reading another card's keys.
+ */
+
+/** The card this frame belongs to. A frame may only read and write its own slice. */
+export interface SandboxScope {
+  readonly cardId: string;
+  readonly roomId: string;
+}
+
+/** Which state of a mockup the human is looking at, read by the prototype. */
+export const SANDBOX_STATES = ['default', 'empty', 'loading', 'error'] as const;
+export type SandboxState = (typeof SANDBOX_STATES)[number];
+
+export function isSandboxState(value: unknown): value is SandboxState {
+  return typeof value === 'string' && (SANDBOX_STATES as readonly string[]).includes(value);
+}
+
+/**
+ * The key a prototype names is card-local (`count`), never room-global. Namespacing
+ * happens here, on the trusted side, so a prototype cannot address another card's
+ * slice by guessing a prefixed name.
+ */
+const KEY_NAME = /^[A-Za-z0-9._:-]{1,64}$/;
+
+/** A prototype's own key name, or null if it is not a legal name. */
+export function localKeyName(value: unknown): string | null {
+  return typeof value === 'string' && KEY_NAME.test(value) ? value : null;
+}
+
+/** The room key one card-local name resolves to. */
+export function stateKeyFor(cardId: string, name: string): string {
+  return `${cardId}/${name}`;
+}
+
+/**
+ * One card's slice of the room state, keyed by the local name the prototype uses.
+ * Reading through this is what keeps another card's keys out of a frame: only keys
+ * carrying this card's prefix are visible, whatever else the room holds.
+ */
+export function cardSlice(state: RoomState, cardId: string): Readonly<Record<string, JsonValue>> {
+  const prefix = `${cardId}/`;
+  const slice: Record<string, JsonValue> = {};
+  for (const [key, entry] of Object.entries(state.entries)) {
+    if (!key.startsWith(prefix)) continue;
+    slice[key.slice(prefix.length)] = entry.value;
+  }
+  return slice;
+}
+
+/** Messages a prototype sends to the app. */
+export type PrototypeRequest =
+  | { readonly type: 'kiln.state.get'; readonly requestId: string; readonly key: string }
+  | {
+      readonly type: 'kiln.state.set';
+      readonly requestId: string;
+      readonly key: string;
+      readonly value: JsonValue;
+    }
+  | { readonly type: 'kiln.ready'; readonly requestId: string };
+
+/** Messages the app sends into the frame. */
+export type HostMessage =
+  | {
+      readonly type: 'kiln.state.value';
+      readonly requestId: string;
+      readonly key: string;
+      readonly value: JsonValue | undefined;
+      readonly found: boolean;
+    }
+  | {
+      readonly type: 'kiln.state.refused';
+      readonly requestId: string;
+      readonly reason: string;
+    }
+  | {
+      readonly type: 'kiln.state.changed';
+      readonly key: string;
+      readonly value: JsonValue | undefined;
+      readonly removed: boolean;
+    }
+  | { readonly type: 'kiln.mode'; readonly state: SandboxState; readonly viewport: string }
+  | { readonly type: 'kiln.compiled'; readonly module: string; readonly importMap: Readonly<Record<string, string>> }
+  | { readonly type: 'kiln.diagnostic'; readonly lines: readonly string[] };
+
+/**
+ * What the bridge needs from the app. Each is injected so the bridge holds no token,
+ * no store, and no fetch: the caller decides what a write means and how it travels.
+ */
+export interface SandboxBridgeHost {
+  readonly scope: SandboxScope;
+  /** The current state, read at call time so a late request sees the latest value. */
+  currentState(): RoomState;
+  /**
+   * Writes one card-local key. Rejects when the app cannot write: no session, a
+   * closed socket, or the room refusing the patch. The rejection message is shown to
+   * the prototype, so it must be safe to display.
+   */
+  write(key: string, value: JsonValue | null): Promise<void>;
+  /** Whether this tab may write at all; a read-only tab still reads. */
+  canWrite(): boolean;
+}
+
+/** The result of handling one inbound message, for the caller to post. */
+export type BridgeOutcome =
+  | { readonly kind: 'reply'; readonly message: HostMessage }
+  | { readonly kind: 'wrote'; readonly key: string; readonly value: JsonValue | null }
+  | { readonly kind: 'ignored'; readonly why: string };
+
+/**
+ * Reads a message from a frame as a prototype request, or null if it is not one.
+ * Everything is validated here rather than trusted: the frame is untrusted code.
+ */
+export function parsePrototypeRequest(data: unknown): PrototypeRequest | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const record = data as Record<string, unknown>;
+  const type = record['type'];
+  const requestId = record['requestId'];
+  if (typeof requestId !== 'string' || requestId.length === 0 || requestId.length > 128) return null;
+
+  if (type === 'kiln.ready') return { type, requestId };
+
+  const key = localKeyName(record['key']);
+  if (key === null) return null;
+  if (type === 'kiln.state.get') return { type, requestId, key };
+  if (type === 'kiln.state.set') {
+    // `value` is required: an explicit removal is `null`, which the room reads as
+    // "remove this key". A missing field is a malformed message, not a removal.
+    if (!('value' in record)) return null;
+    return { type, requestId, key, value: record['value'] as JsonValue };
+  }
+  return null;
+}
+
+/**
+ * Answers one request. Reads are synchronous against the current state; a write is
+ * handed to the host and only reported as applied once the host resolves, so the
+ * frame never shows a value the room refused.
+ */
+export async function handlePrototypeRequest(
+  host: SandboxBridgeHost,
+  request: PrototypeRequest,
+): Promise<BridgeOutcome> {
+  if (request.type === 'kiln.ready') {
+    return { kind: 'reply', message: { type: 'kiln.state.refused', requestId: request.requestId, reason: 'ready' } };
+  }
+
+  if (request.type === 'kiln.state.get') {
+    const slice = cardSlice(host.currentState(), host.scope.cardId);
+    const found = request.key in slice;
+    return {
+      kind: 'reply',
+      message: {
+        type: 'kiln.state.value',
+        requestId: request.requestId,
+        key: request.key,
+        value: found ? slice[request.key] : undefined,
+        found,
+      },
+    };
+  }
+
+  // A write. The refusal comes first and is explicit: a prototype that cannot write
+  // is told why, rather than having its click silently do nothing.
+  if (!host.canWrite()) {
+    return {
+      kind: 'reply',
+      message: {
+        type: 'kiln.state.refused',
+        requestId: request.requestId,
+        reason: 'this tab is read-only: no session, so it cannot write room state',
+      },
+    };
+  }
+  try {
+    await host.write(request.key, request.value);
+    return { kind: 'wrote', key: request.key, value: request.value };
+  } catch (error) {
+    return {
+      kind: 'reply',
+      message: {
+        type: 'kiln.state.refused',
+        requestId: request.requestId,
+        reason: error instanceof Error ? error.message : 'the room refused this write',
+      },
+    };
+  }
+}
+
+/**
+ * The `stateChanged` fan-out: every frame of one card hears about a key it can see,
+ * and a frame of another card hears nothing. Returns the message to post, or null.
+ */
+export function stateChangedFor(
+  scope: SandboxScope,
+  state: RoomState,
+  changedKey: string,
+): HostMessage | null {
+  const prefix = `${scope.cardId}/`;
+  if (!changedKey.startsWith(prefix)) return null;
+  const local = changedKey.slice(prefix.length);
+  const entry = state.entries[changedKey];
+  return {
+    type: 'kiln.state.changed',
+    key: local,
+    value: entry?.value,
+    removed: entry === undefined,
+  };
+}
+
+/**
+ * The keys one card owns, for the app to reconcile after a snapshot: a key the room
+ * no longer holds is a removal, and a frame must hear about it rather than keep
+ * showing a value the room dropped.
+ */
+export function changedKeysFor(scope: SandboxScope, state: RoomState, previous: RoomState): string[] {
+  const prefix = `${scope.cardId}/`;
+  const keys = new Set([...Object.keys(state.entries), ...Object.keys(previous.entries)]);
+  const changed: string[] = [];
+  for (const key of keys) {
+    if (!key.startsWith(prefix)) continue;
+    const before = previous.entries[key];
+    const after = state.entries[key];
+    if (before === undefined && after === undefined) continue;
+    if (before === undefined || after === undefined || before.stateSeq !== after.stateSeq) {
+      changed.push(key);
+    }
+  }
+  return changed;
+}

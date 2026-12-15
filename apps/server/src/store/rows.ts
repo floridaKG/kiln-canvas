@@ -1,4 +1,5 @@
 import {
+  AgentSession,
   AgentSessionId,
   AutoresearchLoop,
   Branch,
@@ -27,6 +28,7 @@ import {
   Revision,
   Room,
   RoomId,
+  RoomRole,
   ScopedToken,
   Sponsor,
   SponsorId,
@@ -398,5 +400,62 @@ export function mergeAttemptFrom(row: Row): MergeAttemptRow {
   return {
     mergeBranchId: mergeBranchId === null ? null : BranchId.parse(mergeBranchId),
     attemptRevisionId: attemptRevisionId === null ? null : RevisionId.parse(attemptRevisionId),
+  };
+}
+
+/**
+ * A single-use invite link. `usedAt`/`usedBy` are the burn record, so a code that
+ * has been redeemed can be told apart from one that never existed.
+ */
+/**
+ * One connected agent, with the revoke record. A revoked session keeps its row so the
+ * owner can still see which agent was cut off and when.
+ */
+export type StoredAgentSession = {
+  readonly session: AgentSession;
+  readonly revokedAt: IsoDateTime | null;
+};
+
+export function agentSessionFrom(row: Row): StoredAgentSession {
+  return {
+    session: AgentSession.parse({
+      id: text(row, 'id'),
+      agentLabel: text(row, 'agent_label'),
+      sponsorId: text(row, 'sponsor_id'),
+      roomId: text(row, 'room_id'),
+      startedAt: text(row, 'started_at'),
+    }),
+    revokedAt: optionalText(row, 'revoked_at'),
+  };
+}
+
+/**
+ * A single-use invite link. `usedAt`/`usedBy` are the burn record, so a code that has
+ * been redeemed can be told apart from one that never existed, and `revokedAt` is the
+ * owner's kill switch for a code that leaked before anyone redeemed it.
+ */
+export type StoredInvite = {
+  readonly code: string;
+  readonly roomId: RoomId;
+  readonly role: RoomRole;
+  readonly createdBy: SponsorId;
+  readonly createdAt: IsoDateTime;
+  readonly expiresAt: IsoDateTime;
+  readonly usedAt: IsoDateTime | null;
+  readonly usedBy: SponsorId | null;
+  readonly revokedAt: IsoDateTime | null;
+};
+
+export function inviteFrom(row: Row): StoredInvite {
+  return {
+    code: text(row, 'code'),
+    roomId: RoomId.parse(text(row, 'room_id')),
+    role: RoomRole.parse(text(row, 'role')),
+    createdBy: SponsorId.parse(text(row, 'created_by')),
+    createdAt: text(row, 'created_at'),
+    expiresAt: text(row, 'expires_at'),
+    usedAt: optionalText(row, 'used_at'),
+    usedBy: optionalText(row, 'used_by') === null ? null : SponsorId.parse(text(row, 'used_by')),
+    revokedAt: optionalText(row, 'revoked_at'),
   };
 }

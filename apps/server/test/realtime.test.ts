@@ -252,7 +252,7 @@ describe('websocket intents', () => {
     const card = await createCard(server, fixture, briefContent);
     const revision = (await history()).revisions[0];
     if (revision === undefined) throw new Error('the card should have revision 1');
-    const socket = await TestSocket.open(server, fixture.roomId, fixture.memberToken);
+    const socket = await TestSocket.open(server, fixture.roomId, fixture.ownerToken);
     await socket.next('server.snapshot');
 
     socket.send({

@@ -1,4 +1,5 @@
 import {
+  AgentSessionId,
   LoopId,
   MCP_TOOL_NAMES,
   MergeRequestId,
@@ -22,6 +23,7 @@ import {
   CreateBranchBody,
   CreateCardBody,
   CreateEdgeBody,
+  CreateInviteBody,
   CreateLoopBody,
   CreateMergeBody,
   CreateProposalBody,
@@ -29,6 +31,7 @@ import {
   CreateVariantBody,
   ForwardRippleBody,
   IssueTokenBody,
+  JoinInviteBody,
   LandRevisionBody,
   McpToolCallBody,
   PinCommentBody,
@@ -45,7 +48,7 @@ import {
 } from '../schemas.ts';
 import type { Repository } from '../store/repository.ts';
 
-export type HttpMethod = 'GET' | 'POST' | 'PATCH';
+export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 
 export type HandlerResult = {
   readonly status: number;
@@ -242,6 +245,65 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
             session,
             RoomId.parse(param(params, 'roomId')),
             IssueTokenBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'invites'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        created(
+          authority.createInvite(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            CreateInviteBody.parse(body),
+          ),
+        ),
+    },
+    {
+      // The kill switch for a leaked code: the owner stops an unredeemed link.
+      method: 'DELETE',
+      segments: ['rooms', ':roomId', 'invites', ':code'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          authority.revokeInvite(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            param(params, 'code'),
+          ),
+        ),
+    },
+    {
+      // Public by design: the joiner has no token yet, and the code is what proves the
+      // owner invited them. The answer carries the joiner's own token, never the
+      // owner's.
+      method: 'POST',
+      segments: ['invites', ':code', 'join'],
+      auth: 'public',
+      handler: ({ params, body }) =>
+        created(authority.joinInvite(param(params, 'code'), JoinInviteBody.parse(body))),
+    },
+    {
+      // The owner's "connected agents" panel: what is connected, for whom, until when.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'agents'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(authority.listAgents(session, RoomId.parse(param(params, 'roomId')))),
+    },
+    {
+      // Revoke deletes the session's tokens, so the next request with one is a 401.
+      method: 'DELETE',
+      segments: ['rooms', ':roomId', 'agents', ':agentSessionId'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          authority.revokeAgent(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            AgentSessionId.parse(param(params, 'agentSessionId')),
           ),
         ),
     },

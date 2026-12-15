@@ -55,6 +55,21 @@ export class RoomHub {
     if (peers.size === 0) this.rooms.delete(roomId);
   }
 
+  /**
+   * Closes the sockets one identity holds. A revoked token stops authenticating, but an
+   * already-open socket authenticated once and would keep its session, so revoking a
+   * credential also cuts its live connections.
+   */
+  disconnect(roomId: RoomId, predicate: (peer: RoomPeer) => boolean): void {
+    const peers = this.rooms.get(roomId);
+    if (peers === undefined) return;
+    for (const peer of peers) {
+      if (predicate(peer) && peer.socket.readyState === WebSocket.OPEN) {
+        peer.socket.close(1008, 'credential revoked');
+      }
+    }
+  }
+
   /** One socket, one event. Parsed on the way out so the wire is always valid. */
   send(socket: WebSocket, event: WsServerEvent): void {
     if (socket.readyState !== WebSocket.OPEN) return;

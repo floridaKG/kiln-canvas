@@ -1,4 +1,5 @@
 import {
+  AgentSessionId,
   LoopId,
   ObjectId,
   RevisionId,
@@ -56,6 +57,8 @@ import {
   reviewFrom,
   revisionFrom,
   roomFrom,
+  inviteFrom,
+  agentSessionFrom,
   sponsorFrom,
   storedTokenFrom,
   text,
@@ -64,6 +67,8 @@ import {
   variantSourceFrom,
   type MergeAttemptRow,
   type Row,
+  type StoredAgentSession,
+  type StoredInvite,
   type StoredToken,
 } from './rows.ts';
 
@@ -295,14 +300,101 @@ export class Repository {
 
   insertAgentSession(session: AgentSession): void {
     this.run(
-      `INSERT INTO agent_sessions (id, room_id, sponsor_id, agent_label, started_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO agent_sessions (id, room_id, sponsor_id, agent_label, started_at, revoked_at)
+       VALUES (?, ?, ?, ?, ?, NULL)`,
       session.id,
       session.roomId,
       session.sponsorId,
       session.agentLabel,
       session.startedAt,
     );
+  }
+
+  agentSessions(roomId: RoomId): StoredAgentSession[] {
+    return this.select(
+      `SELECT id, room_id, sponsor_id, agent_label, started_at, revoked_at
+       FROM agent_sessions WHERE room_id = ? ORDER BY started_at, id`,
+      roomId,
+    ).map(agentSessionFrom);
+  }
+
+  agentSession(agentSessionId: AgentSessionId): StoredAgentSession | null {
+    const row = this.selectOne(
+      `SELECT id, room_id, sponsor_id, agent_label, started_at, revoked_at
+       FROM agent_sessions WHERE id = ?`,
+      agentSessionId,
+    );
+    return row === null ? null : agentSessionFrom(row);
+  }
+
+  tokensForAgentSession(agentSessionId: AgentSessionId): StoredToken[] {
+    return this.select(
+      `SELECT token_id, sponsor_id, room_id, scopes_json, actor_kind, agent_session_id,
+              issued_at, expires_at
+       FROM tokens WHERE agent_session_id = ?`,
+      agentSessionId,
+    ).map(storedTokenFrom);
+  }
+
+  /**
+   * Deletes every live token the session holds and records the revoke. The delete is
+   * what makes the bearer unknown, so the next request is a 401 rather than a 403: the
+   * credential stops existing instead of merely losing a permission.
+   */
+  revokeAgentSession(agentSessionId: AgentSessionId, revokedAt: IsoDateTime): number {
+    const removed = this.statement('DELETE FROM tokens WHERE agent_session_id = ?').run(
+      agentSessionId,
+    );
+    this.run(
+      'UPDATE agent_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
+      revokedAt,
+      agentSessionId,
+    );
+    return Number(removed.changes);
+  }
+
+  // --- invites --------------------------------------------------------------
+
+  insertInvite(invite: StoredInvite): void {
+    this.run(
+      `INSERT INTO invites (code, room_id, role, created_by, created_at, expires_at, used_at, used_by)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+      invite.code,
+      invite.roomId,
+      invite.role,
+      invite.createdBy,
+      invite.createdAt,
+      invite.expiresAt,
+    );
+  }
+
+  invite(code: string): StoredInvite | null {
+    const row = this.selectOne(
+      `SELECT code, room_id, role, created_by, created_at, expires_at, used_at, used_by,
+              revoked_at
+       FROM invites WHERE code = ?`,
+      code,
+    );
+    return row === null ? null : inviteFrom(row);
+  }
+
+  /**
+   * The single-use gate. The update is conditional on the code still being unused, so
+   * a second join racing the first cannot both succeed: exactly one sees a change.
+   */
+  /** The owner's kill switch: a leaked code stops being redeemable, unused. */
+  revokeInvite(code: string, revokedAt: IsoDateTime): boolean {
+    const result = this.statement(
+      'UPDATE invites SET revoked_at = ? WHERE code = ? AND used_at IS NULL AND revoked_at IS NULL',
+    ).run(revokedAt, code);
+    return Number(result.changes) === 1;
+  }
+
+  burnInvite(code: string, usedAt: IsoDateTime, usedBy: SponsorId): boolean {
+    const result = this.statement(
+      'UPDATE invites SET used_at = ?, used_by = ? WHERE code = ? AND used_at IS NULL',
+    ).run(usedAt, usedBy, code);
+    return Number(result.changes) === 1;
   }
 
   // --- cards ----------------------------------------------------------------

@@ -1,14 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
-import {
-  ErrorEnvelope,
-  RoomId,
-  ScopedToken,
-  SponsorId,
-  type Revision,
-  type RoomSnapshot,
-} from '@kiln/protocol';
+import { ErrorEnvelope, type Revision, type RoomSnapshot } from '@kiln/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { authorize, requireRoleAllows, type Session } from '../src/auth.ts';
+import { hashTokenSecret } from '../src/auth.ts';
 import type { AddedMemberResponse, CardHistoryResponse } from '../src/schemas.ts';
 import {
   ALL_SCOPES,
@@ -18,6 +11,7 @@ import {
   createCard,
   expectStatus,
   startServer,
+  TestSocket,
   type RoomFixture,
   type TestServer,
 } from './helpers.ts';
@@ -198,6 +192,41 @@ describe('role-scoped tokens', () => {
     expect(asError(write.body).code).toBe('forbidden');
   });
 
+  it("refuses a member landing a revision straight onto the owner's card", async () => {
+    const member = await addMember('member');
+    const brief = await createCard(server, fixture, briefContent);
+    const head = await headRevisionOf(brief.id);
+
+    const land = await api(server, 'POST', `/rooms/${fixture.roomId}/cards/${brief.id}/revisions`, {
+      token: member.token,
+      body: {
+        payload: { ...briefContent, title: 'a member rewrote the owner card' },
+        baseRevisionId: head.revisionId,
+      },
+    });
+    expect(land.status).toBe(403);
+    expect(asError(land.body).message).toContain('not-object-owner');
+    // Nothing moved: the head is still the owner's revision.
+    expect((await headRevisionOf(brief.id)).revisionId).toBe(head.revisionId);
+
+    // The same member lands a revision on a card they own, so the write path is open
+    // to an owner and closed to everyone else.
+    const ownCard = expectStatus(
+      await api<{ id: string }>(server, 'POST', `/rooms/${fixture.roomId}/cards`, {
+        token: member.token,
+        body: { content: briefContent, x: 40, y: 40, width: 320, height: 240, zIndex: 2 },
+      }),
+      201,
+    );
+    expectStatus(
+      await api(server, 'POST', `/rooms/${fixture.roomId}/cards/${ownCard.id}/revisions`, {
+        token: member.token,
+        body: { payload: { ...briefContent, title: 'my own card, moved on' } },
+      }),
+      201,
+    );
+  });
+
   it('keeps the owner and member write path', async () => {
     const member = await addMember('member');
     expect(member.scopedToken.scopes).toEqual([...ALL_SCOPES]);
@@ -257,45 +286,71 @@ describe('role-scoped tokens', () => {
 
 describe('the capability gate', () => {
   /**
-   * The role is room state, not a token property: an observer token that somehow
-   * carries a write scope is still refused, which is what makes the role
-   * enforcement independent of how a token was minted.
+   * The role is room state, not a token property. A token row that carries every scope
+   * for an observer sponsor is exactly what a minting bug would leave behind, so it is
+   * written here and driven through the real route: the gate must refuse it anyway.
    */
-  it('refuses a write for an observer whose token carries the scope', () => {
-    const sponsorId = SponsorId.parse(fixture.memberSponsorId);
-    const roomId = RoomId.parse(fixture.roomId);
-    const observerSession: Session = {
-      token: ScopedToken.parse({
-        tokenId: 'tok_0001',
-        sponsorId,
-        roomId,
-        scopes: [...ALL_SCOPES],
-        issuedAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      }),
-      actor: { kind: 'human', sponsorId },
-      sponsor: {
-        id: sponsorId,
-        displayName: 'Dev',
-        color: '#22aa66',
-        badge: 'dev-1',
+  it('refuses a write for an observer whose token carries the scope', async () => {
+    const observer = await addMember('observer');
+    const secret = 'observer-token-that-should-never-write';
+    const db = new DatabaseSync(server.databasePath);
+    try {
+      db.prepare(
+        `INSERT INTO tokens (token_hash, token_id, sponsor_id, room_id, scopes_json, actor_kind,
+                             agent_session_id, issued_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, 'human', NULL, ?, ?)`,
+      ).run(
+        hashTokenSecret(secret),
+        'tok_0000000000000001',
+        observer.sponsor.id,
+        fixture.roomId,
+        JSON.stringify(ALL_SCOPES),
+        new Date().toISOString(),
+        new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      );
+    } finally {
+      db.close();
+    }
+
+    const brief = await createCard(server, fixture, briefContent);
+    const head = await headRevisionOf(brief.id);
+    // The token itself is fine: it reads, and the token half of the gate passes for a
+    // proposal (which is not owner-scoped), so only the role can refuse it.
+    expectStatus(
+      await api(server, 'GET', `/rooms/${fixture.roomId}`, { token: secret }),
+      200,
+    );
+    const write = await api(server, 'POST', `/rooms/${fixture.roomId}/proposals`, {
+      token: secret,
+      body: {
+        draft: { objectId: brief.id, baseRevisionId: head.revisionId, payload: briefContent },
+        origin: { kind: 'direct' },
       },
-    };
+    });
+    expect(write.status).toBe(403);
+    expect(asError(write.body).message).toContain('role-read-only');
+  });
 
-    // The token half of the gate passes: the scopes are all there, so what refuses
-    // the write below is the role and nothing about the token.
-    expect(() =>
-      authorize(observerSession, 'object.write', { roomId, ownerSponsorId: sponsorId }),
-    ).not.toThrow();
+  it('refuses an observer write intent on the socket as well as over REST', async () => {
+    const observer = await addMember('observer');
+    const brief = await createCard(server, fixture, briefContent);
+    const socket = await TestSocket.open(server, fixture.roomId, observer.token);
+    await socket.next('server.snapshot');
 
-    expect(() =>
-      requireRoleAllows(observerSession, 'object.write', 'observer'),
-    ).toThrow(/role-read-only/);
+    socket.send({ type: 'client.moveCard', objectId: brief.id, x: 900, y: 900, zIndex: 9 });
+    const event = await socket.next('server.error');
+    expect(asError(event.error).status).toBe(403);
+    expect(asError(event.error).code).toBe('forbidden');
 
-    // The same session with a contributor role passes the gate, so the refusal is
-    // the role and not something else about the token.
-    expect(() =>
-      requireRoleAllows(observerSession, 'object.write', 'member'),
-    ).not.toThrow();
+    // The card did not move.
+    const snapshot = expectStatus(
+      await api<RoomSnapshot>(server, 'GET', `/rooms/${fixture.roomId}`, {
+        token: fixture.ownerToken,
+      }),
+      200,
+    );
+    const card = snapshot.cards.find((entry) => entry.id === brief.id);
+    expect(card?.x).toBe(120);
+    await socket.close();
   });
 });

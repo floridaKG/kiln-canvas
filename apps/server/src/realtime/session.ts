@@ -75,6 +75,9 @@ export function attachRoomSocket(options: RoomSocketOptions): void {
 
   function requireSubscribed(): void {
     if (!subscribed) throw forbidden(`join room ${roomId} before changing it`);
+    // A socket authenticated once; a revoke can land while it is open, so every write
+    // re-checks that the credential it authenticated with is still live.
+    authority.assertSessionLive(session);
   }
 
   function handleIntent(intent: WsClientIntent): void {

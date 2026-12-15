@@ -311,12 +311,12 @@ describe('cherry-pick synthesize', () => {
         server,
         'POST',
         `/rooms/${fixture.roomId}/merges/${request.id}/accept`,
-        { token: fixture.memberToken, body: {} },
+        { token: fixture.ownerToken, body: {} },
       ),
       200,
     );
     expect(accepted.status).toBe('accepted');
-    expect(accepted.acceptedBy).toEqual({ kind: 'human', sponsorId: fixture.memberSponsorId });
+    expect(accepted.acceptedBy).toEqual({ kind: 'human', sponsorId: fixture.ownerSponsorId });
     expect(accepted.candidateRevisionId).not.toBeNull();
     // The accepted revision is the human's, and its parent is the server-composed
     // candidate: the client supplied nothing.
@@ -329,7 +329,7 @@ describe('cherry-pick synthesize', () => {
     const promoted = after.revisions.find(
       (entry) => entry.revisionId === accepted.candidateRevisionId,
     );
-    expect(promoted?.author).toEqual({ kind: 'human', sponsorId: fixture.memberSponsorId });
+    expect(promoted?.author).toEqual({ kind: 'human', sponsorId: fixture.ownerSponsorId });
     expect(promoted?.parentRevisionId).toBe(synthesized.revision.revisionId);
     expect(promoted?.payload).toEqual(synthesized.revision.payload);
   });

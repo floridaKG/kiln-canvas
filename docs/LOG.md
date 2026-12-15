@@ -219,3 +219,25 @@ Overseer probe on `:8796`, fresh SQLite, real HTTP (not the lane's tests):
 Two behaviours worth remembering: a pin comment with `revisionId: null` cannot reverse-ripple (it must
 be anchored to a revision), and a ripple proposal's draft lives in `proposal.payload`, not
 `proposal.draft.payload`.
+
+## W3 security e2e receipt (`main` `1502dcd`, run by the Overseer)
+
+`cd tests/e2e && pnpm exec playwright test` → **37 passed, exit 0** (up from 27).
+
+New coverage, all against the real stack:
+- `w3-security-negatives.spec.ts` — promotion stays human (no approval tool, agent cannot record a
+  decision); an agent cannot mint another identity or grow the room; a token can only do what its
+  scopes allow; comment text reaches a model **only inside an untrusted fence**; the tool result carries
+  no `structuredContent` a model could mistake for its own output; and **no private text leaks** —
+  snapshot, history and export are all clean.
+- `w3-standalone-mcp.spec.ts` — the standalone `apps/mcp-server` bin (the coverage lost when
+  `w1-mcp-handshake.spec.ts` was deleted): initialize + 8 tools + room-scoped read, outsider and missing
+  tokens refused, a never-issued token rejected, and the bin and the mounted route agree on one authority.
+
+## L10 receipt — all four legs proven (`main` `1502dcd`)
+
+`pnpm --filter @kiln/mcp-server prove:risk` → **RISK_EXIT=0**, 32 PASS. Beyond the disconnect legs:
+owner promotes B's wording as a real revision; A pins a review to exactly that revision naming B's
+sponsor; B's agent records `changes_suggested` with a finding; an agent approval is refused
+`403 human-only-action` and the review keeps its findings; `kiln_pull_accepted` returns `SPEC.md`
+(725 chars) + accepted prototype source + tasks rows, and the open draft never appears in the kit.

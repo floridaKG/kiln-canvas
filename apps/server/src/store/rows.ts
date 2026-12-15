@@ -420,10 +420,6 @@ export function mergeAttemptFrom(row: Row): MergeAttemptRow {
 }
 
 /**
- * A single-use invite link. `usedAt`/`usedBy` are the burn record, so a code that
- * has been redeemed can be told apart from one that never existed.
- */
-/**
  * One connected agent, with the revoke record. A revoked session keeps its row so the
  * owner can still see which agent was cut off and when.
  */
@@ -446,9 +442,10 @@ export function agentSessionFrom(row: Row): StoredAgentSession {
 }
 
 /**
- * A single-use invite link. `usedAt`/`usedBy` are the burn record, so a code that has
- * been redeemed can be told apart from one that never existed, and `revokedAt` is the
- * owner's kill switch for a code that leaked before anyone redeemed it.
+ * An invite link worth a bounded number of redemptions. `usedAt`/`usedBy` record the
+ * FIRST redemption, so a code that has been redeemed can be told apart from one that
+ * never existed, and `revokedAt` is the owner's kill switch for a code that leaked
+ * before it was exhausted.
  */
 export type StoredInvite = {
   readonly code: string;
@@ -460,7 +457,19 @@ export type StoredInvite = {
   readonly usedAt: IsoDateTime | null;
   readonly usedBy: SponsorId | null;
   readonly revokedAt: IsoDateTime | null;
+  readonly maxUses: number;
+  readonly uses: number;
 };
+
+/**
+ * How many times a code has really been redeemed. A row written before the `uses`
+ * column existed carries its one redemption only as a set `used_at` with `uses` still
+ * 0, so counting `uses` alone would hand an exhausted single-use link a second life.
+ * Every exhaustion check goes through this helper, never the raw column.
+ */
+export function effectiveInviteUses(invite: StoredInvite): number {
+  return Math.max(invite.uses, invite.usedAt === null ? 0 : 1);
+}
 
 /** One stored screenshot: the bytes and what a client needs to render them. */
 export type StoredScreenshot = {
@@ -542,6 +551,8 @@ export function inviteFrom(row: Row): StoredInvite {
     usedAt: optionalText(row, 'used_at'),
     usedBy: optionalText(row, 'used_by') === null ? null : SponsorId.parse(text(row, 'used_by')),
     revokedAt: optionalText(row, 'revoked_at'),
+    maxUses: numeric(row, 'max_uses'),
+    uses: numeric(row, 'uses'),
   };
 }
 

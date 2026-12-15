@@ -21,6 +21,8 @@
  *   PORT / KILN_AUTHORITY_URL   where the authority listens (default 127.0.0.1:8787)
  *   KILN_DEMO_WEB               the canvas origin for the printed links (default :5173)
  *   KILN_DEMO_STATE             the state file (default <tmp>/kiln-demo-room.json)
+ *   KILN_DEMO_JUDGE_USES        redemptions the judge link is worth (default 200, max 1000)
+ *   KILN_DEMO_JUDGE_ROLE        member or observer for the judge link (default observer)
  */
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -30,6 +32,27 @@ const AUTHORITY = process.env['KILN_AUTHORITY_URL'] ?? `http://127.0.0.1:${proce
 const WEB = process.env['KILN_DEMO_WEB'] ?? 'http://localhost:5173';
 const STATE_PATH = process.env['KILN_DEMO_STATE'] ?? `${tmpdir()}/kiln-demo-room.json`;
 const ROOM_NAME = 'Pricing page — demo room';
+
+/** The judge link the buildathon submission hands out: bounded, and read-only by default. */
+const JUDGE_USES = judgeUsesFrom(process.env['KILN_DEMO_JUDGE_USES']);
+const JUDGE_ROLE = judgeRoleFrom(process.env['KILN_DEMO_JUDGE_ROLE']);
+/** The schema's own ceiling for a link's lifetime: a month. */
+const JUDGE_TTL_SECONDS = 30 * 86_400;
+
+function judgeUsesFrom(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 200;
+  const uses = Number(raw);
+  if (!Number.isInteger(uses) || uses < 1 || uses > 1000) {
+    throw new Error(`KILN_DEMO_JUDGE_USES must be an integer between 1 and 1000, got ${raw}`);
+  }
+  return uses;
+}
+
+function judgeRoleFrom(raw: string | undefined): 'member' | 'observer' {
+  if (raw === undefined || raw.trim() === '') return 'observer';
+  if (raw === 'member' || raw === 'observer') return raw;
+  throw new Error(`KILN_DEMO_JUDGE_ROLE must be member or observer, got ${raw}`);
+}
 
 const ALL_SCOPES = [
   'room:read',
@@ -217,19 +240,53 @@ function tasksContent(rows: readonly { id: string; title: string }[]) {
   };
 }
 
-type DemoState = { readonly baseUrl: string; readonly roomId: string; readonly ownerToken: string };
+type DemoState = {
+  readonly baseUrl: string;
+  readonly roomId: string;
+  readonly ownerToken: string;
+  // Remembered so a second run reports the links it already made instead of minting
+  // another pile of codes. Absent on a state file written by an older build.
+  readonly teammateInvite: PrintedInvite | null;
+  readonly judgeInvite: PrintedInvite | null;
+};
+
+/** What a minted link answers, kept whole so a re-run can print it without a mint. */
+type PrintedInvite = {
+  readonly code: string;
+  readonly role: string;
+  readonly maxUses: number;
+  readonly uses: number;
+  readonly expiresAt: string;
+};
+
+function printedInviteFrom(value: unknown): PrintedInvite | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const { code, role, maxUses, uses, expiresAt } = record;
+  if (typeof code !== 'string' || typeof role !== 'string') return null;
+  if (typeof maxUses !== 'number' || typeof expiresAt !== 'string') return null;
+  // A state file written before `uses` was recorded says nothing about redemptions, so
+  // it is read as the single redemption its single-use link was minted for.
+  return { code, role, maxUses, uses: typeof uses === 'number' ? uses : 1, expiresAt };
+}
 
 function readState(): DemoState | null {
   try {
-    const parsed = JSON.parse(readFileSync(STATE_PATH, 'utf8')) as Partial<DemoState>;
+    const parsed = JSON.parse(readFileSync(STATE_PATH, 'utf8')) as Record<string, unknown>;
     if (
-      typeof parsed.baseUrl !== 'string' ||
-      typeof parsed.roomId !== 'string' ||
-      typeof parsed.ownerToken !== 'string'
+      typeof parsed['baseUrl'] !== 'string' ||
+      typeof parsed['roomId'] !== 'string' ||
+      typeof parsed['ownerToken'] !== 'string'
     ) {
       return null;
     }
-    return { baseUrl: parsed.baseUrl, roomId: parsed.roomId, ownerToken: parsed.ownerToken };
+    return {
+      baseUrl: parsed['baseUrl'],
+      roomId: parsed['roomId'],
+      ownerToken: parsed['ownerToken'],
+      teammateInvite: printedInviteFrom(parsed['teammateInvite']),
+      judgeInvite: printedInviteFrom(parsed['judgeInvite']),
+    };
   } catch {
     return null;
   }
@@ -240,17 +297,107 @@ function writeState(state: DemoState): void {
   writeFileSync(STATE_PATH, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
 }
 
-function links(roomId: string, inviteCode: string | null, ownerToken: string): string[] {
-  const lines = [`  canvas     ${WEB}/`];
-  lines.push(`  room id    ${roomId}`);
-  if (inviteCode !== null) {
-    lines.push(`  invite     ${WEB}/?room=${roomId}&invite=${inviteCode}   (single use, member)`);
-  }
+/**
+ * A link is only worth printing while it can still be redeemed: inside its lifetime AND
+ * with a redemption left. A single-use link that was already used is a record of that
+ * join, not an invitation, so printing it again would hand a judge a dead URL.
+ */
+function stillLive(invite: PrintedInvite | null): boolean {
+  return invite !== null && invite.uses < invite.maxUses && Date.parse(invite.expiresAt) > Date.now();
+}
+
+async function mintInvite(
+  roomId: string,
+  ownerToken: string,
+  what: string,
+  body: { readonly role: string; readonly maxUses?: number; readonly ttlSeconds?: number },
+): Promise<PrintedInvite> {
+  const minted = await must<PrintedInvite>(
+    what,
+    'POST',
+    `/rooms/${roomId}/invites`,
+    body,
+    ownerToken,
+  );
+  return {
+    code: minted.code,
+    role: minted.role,
+    maxUses: minted.maxUses,
+    uses: minted.uses,
+    expiresAt: minted.expiresAt,
+  };
+}
+
+/**
+ * The room's links as the authority has them: the only honest source for "is this code
+ * still worth printing", because a local state file cannot know that a code was spent.
+ */
+async function liveInvites(roomId: string, ownerToken: string): Promise<PrintedInvite[]> {
+  const answer = await must<{ invites: readonly unknown[] }>(
+    "read the room's links",
+    'GET',
+    `/rooms/${roomId}/invites`,
+    undefined,
+    ownerToken,
+  );
+  return answer.invites.flatMap((raw) => {
+    const invite = printedInviteFrom(raw);
+    const revoked = typeof raw === 'object' && raw !== null && (raw as Record<string, unknown>)['revokedAt'] !== null;
+    return invite === null || revoked ? [] : [invite];
+  });
+}
+
+/**
+ * The two links the seeder prints: one single-use teammate link, and the judge link
+ * that many people may open. A remembered code is reused only when the authority still
+ * has a redemption left on it, so a re-run never reprints a spent link or mints a
+ * second pile of codes.
+ */
+async function ensureInvites(
+  roomId: string,
+  ownerToken: string,
+  remembered: { readonly teammateInvite: PrintedInvite | null; readonly judgeInvite: PrintedInvite | null },
+  live: readonly PrintedInvite[],
+): Promise<{ readonly teammateInvite: PrintedInvite; readonly judgeInvite: PrintedInvite }> {
+  const byCode = new Map(live.map((invite) => [invite.code, invite]));
+  const rememberedLive = (invite: PrintedInvite | null): PrintedInvite | null => {
+    const current = invite === null ? undefined : byCode.get(invite.code);
+    return current !== undefined && stillLive(current) ? current : null;
+  };
+  const teammateInvite =
+    rememberedLive(remembered.teammateInvite) ??
+    (await mintInvite(roomId, ownerToken, 'mint the teammate link', { role: 'member' }));
+  const judgeInvite =
+    rememberedLive(remembered.judgeInvite) ??
+    (await mintInvite(roomId, ownerToken, 'mint the judge link', {
+      role: JUDGE_ROLE,
+      maxUses: JUDGE_USES,
+      ttlSeconds: JUDGE_TTL_SECONDS,
+    }));
+  return { teammateInvite, judgeInvite };
+}
+
+function links(
+  roomId: string,
+  invites: { readonly teammateInvite: PrintedInvite; readonly judgeInvite: PrintedInvite },
+  ownerToken: string,
+): string[] {
+  const { teammateInvite, judgeInvite } = invites;
+  const judgeDay = judgeInvite.expiresAt.slice(0, 10);
+  const lines = [`  canvas       ${WEB}/`];
+  lines.push(`  room id      ${roomId}`);
   lines.push(
-    `  owner      ${WEB}/  then run this in the browser console (local demo only, never share it):`,
+    `  teammate     ${WEB}/?room=${roomId}&invite=${teammateInvite.code}   (single use, member)`,
   );
   lines.push(
-    `             localStorage.setItem('kiln.session.v1', JSON.stringify({ roomId: '${roomId}', token: '${ownerToken}' }))`,
+    `  judge link (${judgeInvite.role}, ${judgeInvite.maxUses} uses, expires ${judgeDay})`,
+  );
+  lines.push(`               ${WEB}/?room=${roomId}&invite=${judgeInvite.code}`);
+  lines.push(
+    `  owner        ${WEB}/  then run this in the browser console (local demo only, never share it):`,
+  );
+  lines.push(
+    `               localStorage.setItem('kiln.session.v1', JSON.stringify({ roomId: '${roomId}', token: '${ownerToken}' }))`,
   );
   return lines;
 }
@@ -267,13 +414,16 @@ async function main(): Promise<void> {
     if (probe.status === 200) {
       console.log(`Already seeded: "${probe.body.room?.name ?? ROOM_NAME}" on ${AUTHORITY}.`);
       console.log('Nothing was created; the links below are the ones that already exist.');
-      const again = await call<{ code?: string }>(
-        'POST',
-        `/rooms/${existing.roomId}/invites`,
-        { role: 'member' },
+      // The remembered codes are reused while they are still live, so a re-run never
+      // piles up a second set of links.
+      const invites = await ensureInvites(
+        existing.roomId,
         existing.ownerToken,
+        existing,
+        await liveInvites(existing.roomId, existing.ownerToken),
       );
-      console.log(links(existing.roomId, again.body?.code ?? null, existing.ownerToken).join('\n'));
+      writeState({ ...existing, ...invites });
+      console.log(links(existing.roomId, invites, existing.ownerToken).join('\n'));
       return;
     }
     console.log(
@@ -450,15 +600,11 @@ async function main(): Promise<void> {
     );
   }
 
-  // A fresh invite for the printed link: the ones above were burned by the joins, and a
-  // link that cannot be redeemed is worse than none.
-  const printedInvite = await must<{ code: string }>(
-    'mint the link to print',
-    'POST',
-    `/rooms/${roomId}/invites`,
-    { role: 'member' },
-    owner,
-  );
+  // The two links to print: the teammate one is the original single-use member link,
+  // and the judge one is the bounded multi-use link the buildathon submission hands
+  // out — one URL many judges can open, still capped and still revocable. The invites
+  // used above were burned by the joins, so these are minted fresh.
+  const invites = await ensureInvites(roomId, owner, { teammateInvite: null, judgeInvite: null }, []);
 
   // What the room looks like now, read back from the authority rather than assumed.
   const snapshot = await must<{
@@ -490,7 +636,7 @@ async function main(): Promise<void> {
     owner,
   );
 
-  writeState({ baseUrl: AUTHORITY, roomId, ownerToken: owner });
+  writeState({ baseUrl: AUTHORITY, roomId, ownerToken: owner, ...invites });
 
   const line = '─'.repeat(78);
   console.log(line);
@@ -524,7 +670,7 @@ async function main(): Promise<void> {
   );
   console.log(`  state file   ${STATE_PATH} (0600, local only)`);
   console.log(line);
-  console.log(links(roomId, printedInvite.code, owner).join('\n'));
+  console.log(links(roomId, invites, owner).join('\n'));
   console.log(line);
   console.log(`Second run of this script reports this room instead of creating another one.`);
 }

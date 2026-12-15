@@ -392,44 +392,68 @@ export class Repository {
 
   insertInvite(invite: StoredInvite): void {
     this.run(
-      `INSERT INTO invites (code, room_id, role, created_by, created_at, expires_at, used_at, used_by)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+      `INSERT INTO invites (code, room_id, role, created_by, created_at, expires_at, used_at,
+                            used_by, max_uses, uses)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0)`,
       invite.code,
       invite.roomId,
       invite.role,
       invite.createdBy,
       invite.createdAt,
       invite.expiresAt,
+      invite.maxUses,
     );
   }
 
   invite(code: string): StoredInvite | null {
     const row = this.selectOne(
       `SELECT code, room_id, role, created_by, created_at, expires_at, used_at, used_by,
-              revoked_at
+              revoked_at, max_uses, uses
        FROM invites WHERE code = ?`,
       code,
     );
     return row === null ? null : inviteFrom(row);
   }
 
-  /**
-   * The single-use gate. The update is conditional on the code still being unused, so
-   * a second join racing the first cannot both succeed: exactly one sees a change.
-   */
-  /** The owner's kill switch: a leaked code stops being redeemable, unused. */
+  /** The owner's kill switch: a leaked code stops being redeemable. */
   revokeInvite(code: string, revokedAt: IsoDateTime): boolean {
     const result = this.statement(
-      'UPDATE invites SET revoked_at = ? WHERE code = ? AND used_at IS NULL AND revoked_at IS NULL',
+      'UPDATE invites SET revoked_at = ? WHERE code = ? AND revoked_at IS NULL',
     ).run(revokedAt, code);
     return Number(result.changes) === 1;
   }
 
-  burnInvite(code: string, usedAt: IsoDateTime, usedBy: SponsorId): boolean {
-    const result = this.statement(
-      'UPDATE invites SET used_at = ?, used_by = ? WHERE code = ? AND used_at IS NULL',
-    ).run(usedAt, usedBy, code);
-    return Number(result.changes) === 1;
+  /**
+   * One redemption. The count is what a multi-use code spends, and `used_at`/`used_by`
+   * keep the first redemption only, so a partly used code still names who joined first.
+   * Whether this redemption is allowed at all is decided inside the caller's
+   * `BEGIN IMMEDIATE` transaction (`effectiveInviteUses`), which is what serializes
+   * racing joins.
+   */
+  redeemInvite(code: string, usedAt: IsoDateTime, usedBy: SponsorId): void {
+    this.run(
+      `UPDATE invites
+          SET uses = uses + 1,
+              used_at = COALESCE(used_at, ?),
+              used_by = COALESCE(used_by, ?)
+        WHERE code = ?`,
+      usedAt,
+      usedBy,
+      code,
+    );
+  }
+
+  /**
+   * Every link the room ever minted, newest first, so the owner can see how much of each
+   * is left instead of remembering a code's state in a file somewhere.
+   */
+  invitesForRoom(roomId: RoomId): StoredInvite[] {
+    return this.select(
+      `SELECT code, room_id, role, created_by, created_at, expires_at, used_at, used_by,
+              revoked_at, max_uses, uses
+       FROM invites WHERE room_id = ? ORDER BY created_at DESC, code`,
+      roomId,
+    ).map(inviteFrom);
   }
 
   // --- cards ----------------------------------------------------------------

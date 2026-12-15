@@ -99,21 +99,52 @@ export type InviteRole = z.infer<typeof InviteRole>;
 
 /**
  * The owner mints a link, not a token: the body names the role the link confers and
- * how long it stays valid. The code itself is server-minted and single-use.
+ * how long it stays valid. The code itself is server-minted. A link is worth one
+ * redemption unless `maxUses` says otherwise, so the default is the original
+ * single-use link and the demo room can hand one bounded link to many judges.
+ * A member link with many uses still confers no approval power: capability rules
+ * stay the owner's, role only decides scopes.
  */
 export const CreateInviteBody = z.strictObject({
   role: InviteRole,
   ttlSeconds: z.number().int().min(60).max(30 * 86_400).optional(),
+  maxUses: z.number().int().min(1).max(1000).optional(),
 });
 export type CreateInviteBody = z.infer<typeof CreateInviteBody>;
 
-/** What the owner copies into a link. No token, and nothing about any sponsor. */
+/**
+ * What the owner copies into a link. No token, and nothing about any sponsor. The
+ * count is here so the owner's UI can say "3 of 200 used" without another read.
+ */
 export const InviteResponse = z.strictObject({
   code: boundedString(120),
   role: InviteRole,
   expiresAt: IsoDateTime,
+  maxUses: z.number().int().min(1).max(1000),
+  uses: z.number().int().min(0).max(1000),
 });
 export type InviteResponse = z.infer<typeof InviteResponse>;
+
+/**
+ * One link as the owner sees it: what it confers, how much of it is left, and whether
+ * it is dead. `uses` is the effective count (a legacy row with a set `used_at` counts as
+ * one), so a UI can say "3 of 200 used" without knowing the legacy rule itself.
+ */
+export const InviteSummary = z.strictObject({
+  code: boundedString(120),
+  role: InviteRole,
+  maxUses: z.number().int().min(1).max(1000),
+  uses: z.number().int().min(0).max(1000),
+  expiresAt: IsoDateTime,
+  usedAt: IsoDateTime.nullable(),
+  revokedAt: IsoDateTime.nullable(),
+});
+export type InviteSummary = z.infer<typeof InviteSummary>;
+
+export const InviteListResponse = z.strictObject({
+  invites: z.array(InviteSummary),
+});
+export type InviteListResponse = z.infer<typeof InviteListResponse>;
 
 /**
  * The room's own generation endpoint. The key is optional on an update: omitted means

@@ -1,5 +1,14 @@
-import { expect, test, type APIRequestContext, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { MCP_URL, ROOM_URL, issueAgentToken, mcpCallTool } from "./support/kiln.js";
+import {
+  cardNode,
+  inviteButton,
+  mintAgent,
+  openSecondBrowser,
+  readRoomLink,
+  statusChip,
+  waitForBoard,
+} from "./support/kiln-ui.js";
 
 /**
  * W1 exit gate — two real browsers on one real room.
@@ -21,108 +30,6 @@ import { MCP_URL, ROOM_URL, issueAgentToken, mcpCallTool } from "./support/kiln.
  * same-origin. The assertions read the socket path the page really opened and
  * compare it with the room the join link names.
  */
-
-interface LinkSession {
-  roomId: string;
-  /** The owner's own bearer, read from this browser's stored session. */
-  token: string;
-  /** The single-use link the invite modal minted, for the second browser. */
-  inviteLink: string;
-}
-
-/** The card node React Flow renders for one object id. */
-function cardNode(page: Page, objectId: string) {
-  return page.locator(`.react-flow__node[data-id="${objectId}"]`);
-}
-
-/** The connection chip in the header; "live" means the socket is open. */
-function statusChip(page: Page) {
-  return page.locator("header span[title]").first();
-}
-
-/** The header control that mints an invite: owner-only by design. */
-function inviteButton(page: Page) {
-  return page.getByRole("button", { name: /^invite teammate$/i });
-}
-
-/** Waits for a live board with at least one card; returns the card ids. */
-async function waitForBoard(page: Page): Promise<string[]> {
-  await expect(statusChip(page)).toHaveText(/live/i);
-  const nodes = page.locator(".react-flow__node");
-  await expect(nodes.first()).toBeVisible();
-  return (await nodes.evaluateAll((elements) =>
-    elements.map((element) => element.getAttribute("data-id") ?? ""),
-  )) as string[];
-}
-
-/**
- * Mints an invite as the owner and returns both halves of what the room now has:
- * the single-use link for a teammate, and the owner's own bearer — read from the
- * browser's stored session, because a link no longer carries one.
- */
-async function readRoomLink(page: Page): Promise<LinkSession> {
-  const button = inviteButton(page);
-  await expect(button, "only the room's owner may invite").toBeEnabled();
-  await button.click();
-
-  const dialog = page.getByRole("dialog", { name: /invite a teammate/i });
-  await expect(dialog).toBeVisible();
-  // Pick the role explicitly rather than trusting the default.
-  await dialog.getByRole("radio", { name: /member/i }).click();
-  await expect(dialog.getByRole("radio", { name: /member/i })).toHaveAttribute("aria-checked", "true");
-  await dialog.getByRole("button", { name: /create link/i }).click();
-
-  const linkNode = dialog.locator("[data-invite-link]");
-  await expect(linkNode).toBeVisible();
-  const link = await linkNode.getAttribute("data-invite-link");
-  expect(link, "the modal must expose the invite link it minted").toBeTruthy();
-  const url = new URL(link!);
-  const roomId = url.searchParams.get("room");
-  const code = url.searchParams.get("invite");
-  expect(roomId, `invite link ${link} must name a room`).toBeTruthy();
-  expect(code, `invite link ${link} must carry the single-use code`).toBeTruthy();
-  expect(
-    url.searchParams.get("token"),
-    "an invite link must never carry a bearer: that is how the owner's token used to leak",
-  ).toBeNull();
-
-  await dialog.getByRole("button", { name: /^done$/i }).click();
-  await expect(dialog).toBeHidden();
-
-  // The owner's own bearer lives in this browser's stored session and nowhere else.
-  const token = await page.evaluate(() => {
-    const raw = window.localStorage.getItem("kiln.session.v1");
-    if (raw === null) throw new Error("no stored session");
-    return (JSON.parse(raw) as { token?: string }).token ?? null;
-  });
-  expect(token, "the owner's token must come from the browser's own session").toBeTruthy();
-  return { roomId: roomId!, token: token!, inviteLink: link! };
-}
-
-/**
- * Opens the invite link in a second browser and joins through the gate: the code
- * proves the owner invited this browser, the typed name makes it a sponsor of its
- * own, and the token it keeps is the one the room minted for it.
- */
-async function openSecondBrowser(context: BrowserContext, link: LinkSession): Promise<Page> {
-  const page = await context.newPage();
-  await page.goto(link.inviteLink);
-  await page.getByLabel("Your display name").fill("Bea Second");
-  await page.getByRole("button", { name: /join the board/i }).click();
-  return page;
-}
-
-/** Mints an agent token for the room, acting as the human who owns it. */
-async function mintAgent(request: APIRequestContext, link: LinkSession): Promise<string> {
-  const agent = await issueAgentToken(
-    request,
-    link.roomId,
-    link.token,
-    ["room:read", "object:read", "object:write", "revision:propose", "review:request"],
-    "w1-two-browser",
-  );
-  return agent.token;
-}
 
 test.describe("W1 exit gate — two browsers on the real socket", () => {
   test("a card the agent places appears in both browsers", async ({ browser, request }) => {

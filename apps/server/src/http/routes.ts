@@ -45,6 +45,7 @@ import {
   RestoreRevisionBody,
   ReverseRippleBody,
   SetProviderBody,
+  StatePatchBody,
   SynthesizeBody,
   TokenIntrospectionResponse,
   UpdateCardBody,
@@ -287,6 +288,28 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
       auth: 'public',
       handler: ({ params, body }) =>
         created(authority.joinInvite(param(params, 'code'), JoinInviteBody.parse(body))),
+    },
+    {
+      // The live state a prototype's controls write. Members write it, the observer role
+      // is refused by the role table, and the bounds are refused before anything lands.
+      method: 'PUT',
+      segments: ['rooms', ':roomId', 'state'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          authority.applyState(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            StatePatchBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'state'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(authority.state(session, RoomId.parse(param(params, 'roomId')))),
     },
     {
       // The room's own generation endpoint. Owner-only, and the key is write-only: it

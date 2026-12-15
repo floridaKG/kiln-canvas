@@ -24,6 +24,7 @@ import {
   PrototypeSource,
   RebaseId,
   RunId,
+  StateEntry,
   RunStatus,
   ReviewFinding,
   ReviewRequest,
@@ -449,6 +450,17 @@ export type StoredInvite = {
   readonly usedBy: SponsorId | null;
   readonly revokedAt: IsoDateTime | null;
 };
+
+/** One live-state row, mapped to the protocol entry the snapshot carries. */
+export function stateEntryFrom(row: Row): StateEntry {
+  return StateEntry.parse({
+    key: text(row, 'key'),
+    value: json(row, 'value_json'),
+    updatedBy: json(row, 'updated_by_json'),
+    updatedAt: text(row, 'updated_at'),
+    stateSeq: numeric(row, 'state_seq'),
+  });
+}
 
 /** One append-only re-base record: what the proposal became and the run that measured it. */
 export type StoredProposalRebase = {

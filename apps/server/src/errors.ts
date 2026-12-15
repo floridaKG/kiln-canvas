@@ -76,6 +76,15 @@ export function invalid(message: string): ApiError {
 }
 
 /**
+ * 400 for a live-state patch that would exceed a bound. It has its own code because a
+ * client should be able to tell "your patch was malformed" from "the room is full" and
+ * show the second one as a state problem rather than a bug in its own payload.
+ */
+export function stateLimit(message: string): ApiError {
+  return new ApiError(400, 'state-limit', message);
+}
+
+/**
  * 409 for "the room is not in the state this act requires" when no conflict body is
  * owed: a ripple over a card that is not stale, for instance. `invalid` is for a
  * request that cannot be right about anything; this is for one that is wrong only

@@ -35,6 +35,8 @@ function codeFor(error: ApiError): McpErrorCode {
     case 'conflict':
     case 'stale-sequence':
       return 'stale';
+    case 'state-limit':
+      return 'invalid';
     case 'invalid':
       return 'invalid';
     case 'internal':

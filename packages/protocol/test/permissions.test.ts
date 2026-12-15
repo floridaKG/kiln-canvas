@@ -155,6 +155,7 @@ describe('role scopes', () => {
       'revision:decline',
       'revision:restore',
       'merge:approve',
+      'state:write',
     ]);
   });
 

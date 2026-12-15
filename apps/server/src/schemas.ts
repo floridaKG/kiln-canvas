@@ -295,6 +295,9 @@ export const RebaseResponse = z.strictObject({
 });
 export type RebaseResponse = z.infer<typeof RebaseResponse>;
 
+/** The live state a prototype's controls write: `{ cardId, patch }`, null removes. */
+export { StatePatch as StatePatchBody, RoomStateResponse } from '@kiln/protocol';
+
 export const CreateMergeBody = z.strictObject({
   sourceBranchId: BranchId.nullable().optional(),
   sourceObjectId: ObjectId,

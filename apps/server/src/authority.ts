@@ -27,8 +27,12 @@ import {
   evaluateStaleness,
   type RebaseConflict,
   validateRevisionChain,
+  STATE_LIMITS,
   mergeCardContent,
   scopesForRole,
+  RoomState,
+  type StateEntry,
+  type StatePatch,
   type AttentionEntryKind,
   type CapabilityAction,
   type Card,
@@ -58,7 +62,15 @@ import {
 } from './auth.ts';
 import { staticCheckEvaluator } from './checks/evaluator.ts';
 import { afterSeconds, now } from './clock.ts';
-import { conflict, forbidden, invalid, notFound, staleBaseConflict, unauthorized } from './errors.ts';
+import {
+  conflict,
+  forbidden,
+  invalid,
+  notFound,
+  staleBaseConflict,
+  stateLimit,
+  unauthorized,
+} from './errors.ts';
 import { inviteSponsorIdentity, newInviteCode } from './invites.ts';
 import {
   newAgentSessionId,
@@ -97,6 +109,7 @@ import {
   RestoreResponse,
   RoomProviderResponse,
   RebaseResponse,
+  RoomStateResponse,
   RevokedAgentResponse,
   type AddMemberBody,
   type AddedMemberResponse,
@@ -738,6 +751,89 @@ export class Authority {
     return run;
   }
 
+  // --- live state -----------------------------------------------------------
+
+  /**
+   * The live state a prototype's controls write. Members write it; the observer role
+   * is refused by the same role table that guards every other write, and the bounds
+   * are checked before anything is persisted so a refusal writes nothing.
+   *
+   * Last write wins per key, keys are namespaced by the card that owns them, and the
+   * whole room is bounded: an unbounded live state is a denial of service on every
+   * other member's socket.
+   */
+  applyState(session: Session, roomId: RoomId, input: StatePatch): RoomStateResponse {
+    const room = this.requireRoom(roomId);
+    this.requireCard(roomId, input.cardId);
+    this.permit(session, 'state.write', roomId, room.ownerSponsorId);
+    const names = Object.keys(input.patch);
+    if (names.length === 0) {
+      throw invalid('a state patch must set or remove at least one key');
+    }
+    if (names.length > STATE_LIMITS.patchKeys) {
+      throw stateLimit(
+        `a state patch may touch at most ${STATE_LIMITS.patchKeys} keys; this one touches ${names.length}`,
+      );
+    }
+    let added = 0;
+    for (const [name, value] of Object.entries(input.patch)) {
+      if (value === null) continue;
+      const bytes = Buffer.byteLength(JSON.stringify(value), 'utf8');
+      if (bytes > STATE_LIMITS.valueBytes) {
+        throw stateLimit(
+          `state value "${name}" is ${bytes} bytes; one value may be at most ${STATE_LIMITS.valueBytes}`,
+        );
+      }
+      added += bytes;
+    }
+    const ceiling = STATE_LIMITS.roomBytes;
+    // Removed keys free their bytes, so the patch is measured as the room would be
+    // after it, not as it is now.
+    let freed = 0;
+    const existing = new Map(this.repository.stateEntries(roomId).map((entry) => [entry.key, entry]));
+    for (const name of names) {
+      const entry = existing.get(`${input.cardId}/${name}`);
+      if (entry === undefined) continue;
+      const bytes = Buffer.byteLength(JSON.stringify(entry.value), 'utf8');
+      if (input.patch[name] === null) freed += bytes;
+      else added -= bytes;
+    }
+    const after = this.repository.stateBytes(roomId) - freed + added;
+    if (after > ceiling) {
+      throw stateLimit(
+        `room ${roomId} would hold ${after} bytes of live state; the ceiling is ${ceiling}`,
+      );
+    }
+    this.repository.applyStatePatch({
+      roomId,
+      cardId: input.cardId,
+      patch: input.patch,
+      actor: session.actor,
+      at: now(),
+    });
+    // A live state write has no dedicated event type yet (the canvas reducer is the
+    // other lane's file), so the change is published as an authoritative snapshot that
+    // carries the new `stateSeq` and the whole state.
+    this.publishSnapshot(roomId);
+    return RoomStateResponse.parse({
+      roomId,
+      state: this.buildState(roomId),
+    });
+  }
+
+  /** The live state as the room holds it, for a client that wants it without a snapshot. */
+  state(session: Session, roomId: RoomId): RoomStateResponse {
+    const room = this.requireRoom(roomId);
+    this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    return RoomStateResponse.parse({ roomId: room.id, state: this.buildState(roomId) });
+  }
+
+  private buildState(roomId: RoomId): RoomState {
+    const entries: Record<string, StateEntry> = {};
+    for (const entry of this.repository.stateEntries(roomId)) entries[entry.key] = entry;
+    return RoomState.parse({ stateSeq: this.repository.stateSeq(roomId), entries });
+  }
+
   // --- replay ---------------------------------------------------------------
 
   /**
@@ -829,6 +925,9 @@ export class Authority {
       loops: this.repository.loops(roomId).filter((row) => createdBy(row.createdAt)),
       variants: this.repository.variants(roomId).filter((row) => createdBy(row.createdAt)),
       trials: this.repository.trials(roomId).filter((row) => createdBy(row.measuredAt)),
+      // Live state is last-write-wins and carries its own counter, so a replay shows the
+      // state as it is now: the per-key history lives in the audit rows, not here.
+      state: this.buildState(roomId),
     });
   }
 
@@ -1755,6 +1854,7 @@ export class Authority {
       loops: this.repository.loops(room.id),
       variants: this.repository.variants(room.id),
       trials: this.repository.trials(room.id),
+      state: this.buildState(room.id),
     });
   }
 

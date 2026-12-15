@@ -98,6 +98,7 @@ export const ALL_SCOPES = [
   'revision:decline',
   'revision:restore',
   'merge:approve',
+  'state:write',
 ] as const;
 
 export type RoomFixture = {

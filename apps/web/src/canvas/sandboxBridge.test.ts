@@ -111,6 +111,26 @@ describe('the bridge refuses a write with no session', () => {
     }
     expect(outcome.message.reason).toBe('the room refused this patch');
   });
+
+  it('answers a write with its own requestId, so the frame stops waiting', async () => {
+    // The defect: a write was handled and then answered with nothing, while the frame
+    // resolves only typed replies keyed by requestId. The prototype showed the new
+    // value and the room never saw it.
+    const bridge = host();
+    const outcome = await handlePrototypeRequest(bridge, {
+      type: 'kiln.state.set',
+      requestId: 'r_write',
+      key: 'count',
+      value: 5,
+    });
+    expect(bridge.writes).toEqual([{ key: 'count', value: 5 }]);
+    if (outcome.kind !== 'reply') throw new Error('a write must be answered');
+    expect(outcome.message.type).toBe('kiln.state.value');
+    // Only a reply carries a requestId; `kiln.state.changed` is a broadcast and never
+    // answers a request, so the narrow has to happen before reading it.
+    if (outcome.message.type !== 'kiln.state.value') throw new Error('expected a value reply');
+    expect(outcome.message.requestId).toBe('r_write');
+  });
 });
 
 describe('a stateChanged for another card does not touch this card', () => {
@@ -177,6 +197,45 @@ describe('a stateChanged for another card does not touch this card', () => {
     const changed = stateChangedFor(scope, after, `${CARD}/count`);
     if (changed === null || changed.type !== 'kiln.state.changed') throw new Error('expected a change');
     expect(changed.removed).toBe(true);
+  });
+});
+
+/**
+ * The compile answer. A frame asks `kiln.ready` and cannot mount without a module;
+ * answering with the old 'ready' stub left every prototype showing a diagnostic.
+ */
+describe('kiln.ready is answered with a module, or with the diagnostic', () => {
+  it('sends the compiled module and the runtime source the parent fetched', async () => {
+    const bridge = host({
+      compiled: async () => ({ ok: true, module: 'export default function App() { return null }', runtimeSource: 'runtime-bytes' }),
+    });
+    const outcome = await handlePrototypeRequest(bridge, { type: 'kiln.ready', requestId: 'r_ready' });
+    if (outcome.kind !== 'reply') throw new Error('ready must be answered');
+    expect(outcome.message.type).toBe('kiln.compiled');
+    if (outcome.message.type !== 'kiln.compiled') throw new Error('expected a compiled reply');
+    expect(outcome.message.requestId).toBe('r_ready');
+    expect(outcome.message.module).toContain('export default');
+    expect(outcome.message.runtimeSource).toBe('runtime-bytes');
+  });
+
+  it('renders a compile failure as its diagnostic, never as a blank frame', async () => {
+    const bridge = host({
+      compiled: async () => ({ ok: false, message: 'this prototype does not compile', lines: ['line 2: unexpected token'] }),
+    });
+    const outcome = await handlePrototypeRequest(bridge, { type: 'kiln.ready', requestId: 'r_bad' });
+    if (outcome.kind !== 'reply') throw new Error('ready must be answered');
+    expect(outcome.message.type).toBe('kiln.diagnostic');
+    if (outcome.message.type !== 'kiln.diagnostic') throw new Error('expected a diagnostic');
+    expect(outcome.message.lines[0]).toContain('does not compile');
+    expect(outcome.message.lines).toContain('line 2: unexpected token');
+  });
+
+  it('says the canvas cannot compile rather than leaving the frame waiting', async () => {
+    const outcome = await handlePrototypeRequest(host(), { type: 'kiln.ready', requestId: 'r_none' });
+    if (outcome.kind !== 'reply' || outcome.message.type !== 'kiln.diagnostic') {
+      throw new Error('expected a diagnostic');
+    }
+    expect(outcome.message.lines.join(' ')).toContain('no compile route');
   });
 });
 

@@ -12,6 +12,7 @@ import {
   type XYPosition,
 } from '@xyflow/react';
 import type { Card } from '@kiln/protocol';
+import type { CompileCacheEntry } from './compileCache';
 import { semanticZoomTier, staleCardIds, toNodes, type CardNode, type CausalState } from './projection';
 import { RoomActionsContext, SemanticZoomContext, type RoomActions } from './context';
 import { BriefNode } from './nodes/BriefNode';
@@ -32,11 +33,13 @@ function CanvasInner({
   actions,
   causal,
   onSelect,
+  compileFor,
 }: {
   snapshot: RoomStoreSnapshot;
   actions: RoomActions;
   causal: CausalState;
   onSelect: (cardId: string | null) => void;
+  compileFor: ((card: Card) => (() => Promise<CompileCacheEntry>) | null) | null;
 }) {
   const { zoom: flowZoom } = useViewport();
   const tierFromZoom = semanticZoomTier(flowZoom);
@@ -55,6 +58,7 @@ function CanvasInner({
         snapshot.data.agentLabels,
         causal,
         snapshot.data.state,
+        compileFor,
       ),
     [
       snapshot.data.cards,
@@ -65,6 +69,7 @@ function CanvasInner({
       snapshot.data.agentLabels,
       causal,
       snapshot.data.state,
+      compileFor,
     ],
   );
 
@@ -135,7 +140,6 @@ function CanvasInner({
           selectionOnDrag
           zoomOnDoubleClick={false}
           deleteKeyCode={null}
-          proOptions={{ hideAttribution: true }}
           className="bg-paper"
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color="#d9d2c3" />
@@ -162,6 +166,7 @@ export function CanvasShell(props: {
   actions: RoomActions;
   causal: CausalState;
   onSelect: (cardId: string | null) => void;
+  compileFor: ((card: Card) => (() => Promise<CompileCacheEntry>) | null) | null;
 }) {
   return (
     <ReactFlowProvider>

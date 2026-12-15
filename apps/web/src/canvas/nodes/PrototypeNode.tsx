@@ -14,10 +14,10 @@ import {
   postToPrototypeFrame,
   SANDBOX_STATES,
   stateChangedFor,
+  type CompiledReply,
   type SandboxState,
 } from '../sandboxBridge';
 import { sandboxDocument } from '../sandboxDocument';
-import kilnRuntimeUrl from 'virtual:kiln-runtime-url';
 import { cn } from '../../lib/cn';
 
 const MOBILE_WIDTH = 390;
@@ -166,6 +166,34 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
   const { writeState, canWriteState } = useRoomActions();
   const scope = useMemo(() => ({ cardId: card.id, roomId: card.roomId }), [card.id, card.roomId]);
 
+  // The frame asks once per mount; the cache is keyed by revision so a repaint (a
+  // drag, a sibling's state change) never recompiles the same source.
+  const compiled = useMemo<(() => Promise<CompiledReply>) | undefined>(() => {
+    if (data.compile === null) return undefined;
+    const load = data.compile;
+    return async () => {
+      try {
+        const entry = await load();
+        if (!entry.outcome.ok) {
+          return { ok: false as const, message: entry.outcome.message, lines: entry.outcome.lines };
+        }
+        return {
+          ok: true as const,
+          module: entry.outcome.module,
+          runtimeSource: entry.runtimeSource,
+        };
+      } catch (error) {
+        // A transport failure is shown as itself: the frame must not claim the
+        // prototype is broken when the room was simply unreachable.
+        return {
+          ok: false as const,
+          message: 'this prototype could not be compiled',
+          lines: [error instanceof Error ? error.message : 'the room did not answer'],
+        };
+      }
+    };
+  }, [data.compile]);
+
   // One listener per frame answers reads, performs writes, and reports refusals. It
   // is bound to this frame's window, so another window's messages are ignored even
   // if they arrive. The frame is opaque-origin, so its messages carry
@@ -183,13 +211,10 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
           currentState: () => stateRef.current,
           canWrite: canWriteState,
           write: (name, value) => writeState(scope.cardId, name, value),
+          ...(compiled === undefined ? {} : { compiled }),
         },
         request,
       ).then((outcome) => {
-        if (outcome.kind === 'wrote') {
-          setStateError(null);
-          return;
-        }
         if (outcome.kind !== 'reply') return;
         // A refusal is shown to the human next to the controls, and sent back so the
         // prototype can roll its optimistic value back if it wants to.
@@ -201,7 +226,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [scope, writeState, canWriteState]);
+  }, [scope, writeState, canWriteState, compiled]);
 
   // The viewport and mockup state travel into the frame whenever either changes, so
   // a prototype reads them from the bridge instead of from its own URL.
@@ -326,7 +351,6 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
                 appOrigin: window.location.origin,
                 cardId: card.id,
                 roomId: card.roomId,
-                runtimeUrl: kilnRuntimeUrl,
                 html: card.source.html,
                 css: card.source.css,
               })}

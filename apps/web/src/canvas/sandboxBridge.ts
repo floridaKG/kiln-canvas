@@ -131,8 +131,14 @@ export type HostMessage =
       readonly removed: boolean;
     }
   | { readonly type: 'kiln.mode'; readonly state: SandboxState; readonly viewport: string }
-  | { readonly type: 'kiln.compiled'; readonly module: string; readonly importMap: Readonly<Record<string, string>> }
-  | { readonly type: 'kiln.diagnostic'; readonly lines: readonly string[] };
+  | {
+      readonly type: 'kiln.compiled';
+      readonly requestId: string;
+      readonly module: string;
+      /** The runtime chunk's source, because an opaque frame cannot fetch it. */
+      readonly runtimeSource: string;
+    }
+  | { readonly type: 'kiln.diagnostic'; readonly requestId: string; readonly lines: readonly string[] };
 
 /**
  * What the bridge needs from the app. Each is injected so the bridge holds no token,
@@ -150,13 +156,26 @@ export interface SandboxBridgeHost {
   write(key: string, value: JsonValue | null): Promise<void>;
   /** Whether this tab may write at all; a read-only tab still reads. */
   canWrite(): boolean;
+  /**
+   * Answers `kiln.ready` with the prototype's compiled module and the runtime it may
+   * import. Absent when the canvas cannot compile, in which case the frame is told
+   * so rather than left waiting.
+   */
+  compiled?(): Promise<CompiledReply>;
 }
 
+/** What the frame needs to mount: its module, the runtime blob, and any failure. */
+export type CompiledReply =
+  | {
+      readonly ok: true;
+      readonly module: string;
+      /** The app's runtime chunk, already fetched by the parent (the frame cannot). */
+      readonly runtimeSource: string;
+    }
+  | { readonly ok: false; readonly message: string; readonly lines: readonly string[] };
+
 /** The result of handling one inbound message, for the caller to post. */
-export type BridgeOutcome =
-  | { readonly kind: 'reply'; readonly message: HostMessage }
-  | { readonly kind: 'wrote'; readonly key: string; readonly value: JsonValue | null }
-  | { readonly kind: 'ignored'; readonly why: string };
+export type BridgeOutcome = { readonly kind: 'reply'; readonly message: HostMessage };
 
 /**
  * Reads a message from a frame as a prototype request, or null if it is not one.
@@ -193,7 +212,39 @@ export async function handlePrototypeRequest(
   request: PrototypeRequest,
 ): Promise<BridgeOutcome> {
   if (request.type === 'kiln.ready') {
-    return { kind: 'reply', message: { type: 'kiln.state.refused', requestId: request.requestId, reason: 'ready' } };
+    // The frame is asking what to render. Answering with the compiled module and the
+    // runtime source is what lets a control inside a prototype exist at all; a
+    // canvas that cannot compile says so instead of leaving the frame waiting.
+    if (host.compiled === undefined) {
+      return {
+        kind: 'reply',
+        message: {
+          type: 'kiln.diagnostic',
+          requestId: request.requestId,
+          lines: ['this prototype cannot be compiled here', '', 'the canvas has no compile route for this room'],
+        },
+      };
+    }
+    const compiled = await host.compiled();
+    if (!compiled.ok) {
+      return {
+        kind: 'reply',
+        message: {
+          type: 'kiln.diagnostic',
+          requestId: request.requestId,
+          lines: [compiled.message, '', ...compiled.lines],
+        },
+      };
+    }
+    return {
+      kind: 'reply',
+      message: {
+        type: 'kiln.compiled',
+        requestId: request.requestId,
+        module: compiled.module,
+        runtimeSource: compiled.runtimeSource,
+      },
+    };
   }
 
   if (request.type === 'kiln.state.get') {
@@ -225,7 +276,20 @@ export async function handlePrototypeRequest(
   }
   try {
     await host.write(request.key, request.value);
-    return { kind: 'wrote', key: request.key, value: request.value };
+    // The frame is waiting on this requestId. Answering a write with nothing left the
+    // prototype's `setValue` promise pending forever and, because the frame's own
+    // listener only resolves typed replies, a write looked applied while the room
+    // never saw it.
+    return {
+      kind: 'reply',
+      message: {
+        type: 'kiln.state.value',
+        requestId: request.requestId,
+        key: request.key,
+        value: request.value,
+        found: true,
+      },
+    };
   } catch (error) {
     return {
       kind: 'reply',

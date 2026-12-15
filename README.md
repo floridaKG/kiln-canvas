@@ -55,6 +55,24 @@ KILN_PROXY_TARGET=http://127.0.0.1:8787 pnpm --dir apps/web dev --host 127.0.0.1
 
 Then open `http://127.0.0.1:5173/`, create a room, and invite yourself into a second browser profile.
 
+### A demo room that is already alive
+
+A fresh browser mints its own empty room, which is a poor first look. To open the canvas on a
+project that is already worked, seed one through the authority's own routes:
+
+```bash
+# with the authority above still running on :8787
+pnpm --filter @kiln/server seed:demo
+```
+
+It creates one room — a pricing-page brief, a TSX prototype that compiles through the compile
+endpoint, a tasks card with a human claim, an agent claim, a self-serve row and an open row, a
+member and an observer, an open proposal, a stale card and a pinned review — then prints the room
+id, a single-use invite link and a local owner session. Running it again reports the same room
+instead of creating a second one: the room is remembered in a `0600` file under the OS temp
+directory, and nothing is written into the repository. `PORT` (or `KILN_AUTHORITY_URL`) and
+`KILN_DEMO_WEB` choose where it talks and which canvas origin the printed links name.
+
 ## MCP server
 
 Agents reach Kiln over MCP. The authority already mounts the same eight tools at `POST /mcp`; the standalone server exposes them over stdio or Streamable HTTP.

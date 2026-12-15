@@ -1,3 +1,4 @@
+import { ToolFailure } from '@kiln/mcp-server';
 import {
   CardType,
   MCP_TOOL_CONTRACTS,
@@ -19,10 +20,11 @@ import {
 import type { ZodType } from 'zod';
 import type { Authority } from '../authority.ts';
 import type { Session } from '../auth.ts';
-import { forbidden, notFound } from '../errors.ts';
+import { ApiError, forbidden, notFound } from '../errors.ts';
 import { buildProjectKit } from '../export/kit.ts';
 import { newCheckId, newItemId } from '../ids.ts';
 import type { Repository } from '../store/repository.ts';
+import { toMcpFailure } from './errors.ts';
 
 /**
  * The call context the mcp lane's `RoomClient` passes in. It is structurally their
@@ -202,7 +204,15 @@ export function createRoomToolClient(deps: RoomToolClientDeps): RoomToolClient {
     async callTool(name, input, ctx) {
       // The protocol's contract object is the arbiter of what this tool returns.
       const contract: { readonly output: ZodType } = MCP_TOOL_CONTRACTS[name];
-      return contract.output.parse(dispatch(name, input, ctx));
+      try {
+        return contract.output.parse(dispatch(name, input, ctx));
+      } catch (error) {
+        // `HttpRoomClient` reports an authority refusal as a `ToolFailure`; the
+        // in-process adapter raises the identical failure, so a tool call reads the
+        // same whichever transport carried it (`not-found`, not `internal`).
+        if (error instanceof ApiError) throw new ToolFailure(toMcpFailure(error).error);
+        throw error;
+      }
     },
   };
 }

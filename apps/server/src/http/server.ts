@@ -1,5 +1,6 @@
 import { STATUS_CODES, createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { createStreamableHttpHandler } from '@kiln/mcp-server';
 import { RoomId, type ErrorEnvelope } from '@kiln/protocol';
 import { WebSocketServer } from 'ws';
 import { Authority } from '../authority.ts';
@@ -7,6 +8,7 @@ import { authenticate, authorize, bearerSecret, requireMembership } from '../aut
 import { invalid, notFound, toErrorEnvelope } from '../errors.ts';
 import { LoopRunner } from '../loops.ts';
 import { createRoomToolClient } from '../mcp/room-client.ts';
+import { createStoreTokenVerifier } from '../mcp/verifier.ts';
 import { RoomHub } from '../realtime/hub.ts';
 import { attachRoomSocket } from '../realtime/session.ts';
 import { Repository } from '../store/repository.ts';
@@ -29,6 +31,9 @@ export type KilnServer = {
 
 /** A card can carry 500 KB of prototype source, so the body cap is generous. */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+/** Where the MCP Streamable HTTP transport is mounted on this server's own port. */
+const MCP_PATH = '/mcp';
 
 function writeJson(response: ServerResponse, status: number, body: unknown): void {
   const payload = body === undefined ? '' : JSON.stringify(body);
@@ -82,11 +87,23 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
   const loops = new LoopRunner(repository, hub, authority);
   const tools = createRoomToolClient({ authority, repository });
   const routes = createRoutes({ authority, loops, tools, repository });
+  // Decision D3: the MCP transport runs inside this process, so tool calls reach
+  // the same `Authority` the REST routes do and no second authorization path exists.
+  const mcp = createStreamableHttpHandler({
+    roomClient: tools,
+    verifier: createStoreTokenVerifier(repository),
+    path: MCP_PATH,
+  });
   const sockets = new WebSocketServer({ noServer: true });
 
   async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     try {
       const url = new URL(request.url ?? '/', 'http://localhost');
+      if (url.pathname === MCP_PATH || url.pathname === `${MCP_PATH}/`) {
+        // The handler owns its own path, statuses and body cap; it never throws.
+        await mcp(request, response);
+        return;
+      }
       const segments = url.pathname.split('/').filter((segment) => segment.length > 0);
       const method = request.method ?? 'GET';
       const match = matchRoute(routes, method, segments);
@@ -106,6 +123,10 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
     } catch (error) {
       const mapped = toErrorEnvelope(error);
       if (mapped.status >= 500) console.error('[kiln] request failed', error);
+      if (response.headersSent) {
+        response.end();
+        return;
+      }
       writeJson(response, mapped.status, mapped.envelope);
     }
   }

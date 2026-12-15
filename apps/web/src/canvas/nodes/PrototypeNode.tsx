@@ -9,7 +9,9 @@ import { canProposeFromPin } from '../attention';
 import {
   changedKeysFor,
   handlePrototypeRequest,
+  isPrototypeFrameMessage,
   parsePrototypeRequest,
+  postToPrototypeFrame,
   SANDBOX_STATES,
   stateChangedFor,
   type SandboxState,
@@ -165,13 +167,14 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
   const scope = useMemo(() => ({ cardId: card.id, roomId: card.roomId }), [card.id, card.roomId]);
 
   // One listener per frame answers reads, performs writes, and reports refusals. It
-  // is bound to this frame's window and this app's origin, so another window's
-  // messages are ignored even if they arrive.
+  // is bound to this frame's window, so another window's messages are ignored even
+  // if they arrive. The frame is opaque-origin, so its messages carry
+  // `origin: 'null'`; see `isPrototypeFrameMessage` for why identity is the pin.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current;
-      if (frame === null || event.source !== frame.contentWindow) return;
-      if (event.origin !== window.location.origin) return;
+      if (frame === null) return;
+      if (!isPrototypeFrameMessage(event, frame.contentWindow, window.location.origin)) return;
       const request = parsePrototypeRequest(event.data);
       if (request === null) return;
       void handlePrototypeRequest(
@@ -193,7 +196,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
         if (outcome.message.type === 'kiln.state.refused' && outcome.message.reason !== 'ready') {
           setStateError(outcome.message.reason);
         }
-        frame.contentWindow?.postMessage(outcome.message, window.location.origin);
+        postToPrototypeFrame(frameRef.current?.contentWindow ?? null, outcome.message);
       });
     };
     window.addEventListener('message', onMessage);
@@ -203,25 +206,24 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
   // The viewport and mockup state travel into the frame whenever either changes, so
   // a prototype reads them from the bridge instead of from its own URL.
   useEffect(() => {
-    const frame = frameRef.current;
-    if (frame === null || frame.contentWindow === null) return;
-    frame.contentWindow.postMessage(
-      { type: 'kiln.mode', state: mockupState, viewport: mode },
-      window.location.origin,
-    );
+    postToPrototypeFrame(frameRef.current?.contentWindow ?? null, {
+      type: 'kiln.mode',
+      state: mockupState,
+      viewport: mode,
+    });
   }, [mockupState, mode]);
 
   // A snapshot can change this card's keys; the frame hears about its own only, so a
   // value another card wrote never appears here.
   const previousState = useRef<RoomState>(data.roomState);
   useEffect(() => {
-    const frame = frameRef.current;
     const before = previousState.current;
     previousState.current = data.roomState;
-    if (frame === null || frame.contentWindow === null) return;
+    const frameWindow = frameRef.current?.contentWindow ?? null;
+    if (frameWindow === null) return;
     for (const key of changedKeysFor(scope, data.roomState, before)) {
       const message = stateChangedFor(scope, data.roomState, key);
-      if (message !== null) frame.contentWindow.postMessage(message, window.location.origin);
+      if (message !== null) postToPrototypeFrame(frameWindow, message);
     }
   }, [data.roomState, scope]);
   const [pinning, setPinning] = useState(false);

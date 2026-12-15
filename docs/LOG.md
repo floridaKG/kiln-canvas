@@ -146,3 +146,33 @@ Ran `tests/e2e` myself instead of trusting the lane's "22 passed": **exit 1, 4 f
 
 Note for future runs: `pnpm exec playwright test | tail -60` reports **tail's** exit code, so a red
 gate looks green. Run it without a pipe, or with `set -o pipefail`.
+
+## W1 CLOSED — L07 exit gate green on the real stack (`main` `06692de`)
+
+`cd tests/e2e && pnpm exec playwright test` → **27 passed, exit 0**, no pipe.
+
+- Authority `:8890` (REST + WS + SQLite + mounted `/mcp`), canvas `:5174` through the dev proxy via
+  `KILN_PROXY_TARGET` — the local two-tab hub is never exercised.
+- Two independent browsers on one room link: agent-placed card in both, authority move in both,
+  reload recovers from the server, and the socket the page opened is the room the link names.
+- Outsider: 401/403 on the socket and on `/mcp`; anonymous `/mcp` 401 + `WWW-Authenticate`.
+- Mounted surface: initialize, exactly 8 tools, `read_room`/`read_selection` scoped to the token,
+  `place_card_beside` with a real revision link, no approval tool.
+- W2 review requests: pinned to one revision, reviewer-only verdicts, a newer revision does not
+  satisfy an old review.
+
+Two harness defects were found by running it rather than trusting the lane's report: the dead
+`VITE_ROOM_WS_URL` (fixed by `KILN_PROXY_TARGET`, `2d788fb`) and a spec that assumed the app joins a
+seeded room (the app mints a fresh demo room per browser; the spec now drives the shipped link flow).
+
+## L08 receipts
+
+- **Race, live** on `:8795` (Overseer probe, not the lane's tests): `POST /loops/:id/race` with
+  `count: 3` returned 3 variants with real distinct scores `[1, 0.6667, 0.3333]`, named exactly one
+  `keptVariantId` + `keptRevisionId`, `bestScore: 1`, and `GET /loops/:id` read the tree back with 3
+  nodes. `synthesize` on an unknown merge → 404.
+- **Canvas**: fork/race/synthesize UI with the sparkline drawn on a fixed 0..1 axis from persisted
+  `Trial` rows, so a flat 50% run cannot look like a pass.
+- **Open security gap pinned by a test**: `recordReviewVerdict` has no `requireHuman`, so an agent
+  token can record an `approved` verdict. `w2-review-requests.spec.ts` marks it `test.fail()` so it
+  cannot disappear; the fix is routed to the room lane and the annotation must be removed with it.

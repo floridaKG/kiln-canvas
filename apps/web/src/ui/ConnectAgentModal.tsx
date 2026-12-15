@@ -9,17 +9,24 @@ export interface AgentTokenFixture {
 }
 
 /**
- * "Connect My Agent" shell. It shows the exact MCP endpoint, the scopes the token
- * will carry, and the copyable bearer once issued. The token here is the fixture
- * the room server will issue at L04; the wire is already `ScopedToken`.
+ * "Connect My Agent". It shows the exact MCP endpoint, the scopes the token will
+ * carry, and the copyable bearer once issued.
+ *
+ * Minting is the Connect action's job, and that action is not wired yet. Until it
+ * is, this dialog says so: a page load must not leave a live agent token behind, so
+ * the honest state is "not connected", never a token nobody asked for.
  */
 export function ConnectAgentModal({
   token,
   mcpUrl,
+  busy = false,
+  error = null,
   onClose,
 }: {
   token: AgentTokenFixture | null;
   mcpUrl: string;
+  busy?: boolean;
+  error?: string | null;
   onClose(): void;
 }) {
   const [copied, setCopied] = useState<'token' | 'command' | null>(null);
@@ -56,6 +63,7 @@ export function ConnectAgentModal({
             <p className="mt-1.5 max-w-[46ch] text-[12.5px] leading-relaxed text-ink-soft">
               Your agent joins this room as a scoped guest. It can read the board, move cards and
               propose revisions — it can never approve or promote them. Only you can do that.
+              {token === null ? ' No agent is connected yet: a token is minted only when you ask for one.' : ''}
             </p>
           </div>
           <button
@@ -123,7 +131,7 @@ export function ConnectAgentModal({
             </h3>
             <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-rule bg-paper px-3 py-2">
               <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-soft">
-                {token?.bearer ?? 'connecting…'}
+                {busy ? 'minting…' : (token?.bearer ?? 'not connected')}
               </code>
               <button
                 type="button"
@@ -135,8 +143,15 @@ export function ConnectAgentModal({
               </button>
             </div>
             <p className="mt-1 text-[11px] text-ink-faint">
-              Shown once. Rotate it any time from this dialog; the old token stops immediately.
+              {token === null
+                ? 'No agent is connected. Nothing was minted when this page loaded.'
+                : 'Shown once. Rotate it any time from this dialog; the old token stops immediately.'}
             </p>
+            {error !== null ? (
+              <p className="mt-1.5 rounded-md bg-danger-soft px-2.5 py-1.5 text-[11px] leading-relaxed text-danger">
+                {error}
+              </p>
+            ) : null}
           </section>
 
           <section>

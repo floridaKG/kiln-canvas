@@ -13,7 +13,7 @@ import {
 import { alexAgent, alexHuman, alexSponsor, FIXTURE_NOW, fixtureToken } from '../room/fixtures';
 import { RoomApiError } from '../room/roomApi';
 import type { SessionInfo } from '../room/reducer';
-import { actWithRecompare, promotionGate, staleConflictOf, staleSides } from './promotion';
+import { actWithRecompare, canContribute, canInvite, promotionGate, staleConflictOf, staleSides } from './promotion';
 
 function sessionWith(actor: SessionInfo['actor'], token: ScopedTokenValue): SessionInfo {
   return { actor, sponsor: alexSponsor, token };
@@ -174,5 +174,25 @@ describe('staleSides', () => {
       baseRevisionId: 'rev_0002',
       currentRevisionId: 'rev_0003',
     });
+  });
+});
+
+describe('who may contribute at all', () => {
+  it('an owner or member may propose', () => {
+    expect(canContribute(sessionWith(alexHuman, humanToken(['room:read', 'object:read', 'object:write', 'revision:propose'])))).toBe(true);
+  });
+
+  it('an observer may not, because every write would come back 403', () => {
+    expect(canContribute(sessionWith(alexHuman, humanToken(['room:read', 'object:read'])))).toBe(false);
+  });
+
+  it('only an owner may mint an invite', () => {
+    expect(canInvite(sessionWith(alexHuman, humanToken(['room:read', 'merge:approve'])))).toBe(true);
+    expect(canInvite(sessionWith(alexHuman, humanToken(['room:read', 'object:write'])))).toBe(false);
+  });
+
+  it('no session contributes nothing', () => {
+    expect(canContribute(null)).toBe(false);
+    expect(canInvite(null)).toBe(false);
   });
 });

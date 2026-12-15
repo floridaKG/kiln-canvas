@@ -1,0 +1,518 @@
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { AGENT_SCOPES, ROOM_URL, issueAgentToken, mcpCallTool } from "./support/kiln.js";
+import { cardNode, inviteTeammate, openSecondBrowser, statusChip, waitForBoard } from "./support/kiln-ui.js";
+import {
+  answerReview,
+  compare,
+  createEdge,
+  decide,
+
+  headRevision,
+  landRevision,
+  pinComment,
+  placeCard,
+  raceLoop,
+  readFrontier,
+  readHistory,
+  readSnapshot,
+  requestReview,
+  rest,
+  screenshotBytes,
+  startLoop,
+} from "./support/hero.js";
+
+/**
+ * W4/L14 — the hero demo journey, as a gate.
+ *
+ * One take, no reloads, no seeded fixture: two humans in two browsers, two agents
+ * through the room's own surfaces, brief → prototype → tasks with a stale forward
+ * ripple, a prototype control moving two browsers while the observer is refused, a
+ * race whose kept variant is measured by the room's own check suite, pin → review →
+ * human accept with History and Compare, and the export kit at the end.
+ *
+ * The last assertion is the one a demo cannot fake: zero console errors, collected
+ * from every page in the run.
+ */
+
+test.describe.configure({ mode: "serial" });
+
+const PROTOTYPE_SOURCE = {
+  html: [
+    '<main id="app">',
+    '  <h1 id="hero">Autoresearch canvas</h1>',
+    '  <p class="lede">Two humans, two agents, one board.</p>',
+    '  <button id="bump" type="button" data-testid="bump">Bump the count</button>',
+    '  <p id="count">count: 0</p>',
+    "</main>",
+  ].join("\n"),
+  css: [
+    "body { margin: 0; font-family: system-ui, sans-serif; background-color: #ffffff; }",
+    "#app { padding: 16px; color: #111111; }",
+    "#hero { color: #111111; }",
+    "#count { font-variant-numeric: tabular-nums; }",
+  ].join("\n"),
+  js: [
+    "let n = 0;",
+    "const count = document.getElementById('count');",
+    "document.getElementById('bump').addEventListener('click', () => {",
+    "  n += 1;",
+    "  count.textContent = 'count: ' + n;",
+    "  parent.postMessage({ type: 'kiln.state.set', requestId: 'bump-' + n, key: 'bumps', value: n }, '*');",
+    "});",
+    "window.addEventListener('message', (event) => {",
+    "  const message = event.data;",
+    "  if (message && message.type === 'kiln.state.changed' && message.key === 'bumps') {",
+    "    n = Number(message.value) || 0;",
+    "    count.textContent = 'count: ' + n;",
+    "  }",
+    "});",
+  ].join("\n"),
+};
+
+const CHECK_BAR = [
+  { kind: "console-error", checkId: "chk_hero0001", label: "Loads without a console error", maxErrors: 0 },
+  {
+    kind: "contrast",
+    checkId: "chk_hero0002",
+    label: "The hero heading clears 4.5:1 contrast",
+    selector: "#hero",
+    minRatio: 4.5,
+  },
+  {
+    kind: "dom-assertion",
+    checkId: "chk_hero0003",
+    label: "The count control is on the page",
+    selector: "#bump",
+    assertion: "exists",
+  },
+];
+
+interface ConsoleTrap {
+  readonly errors: string[];
+  watch(page: Page, who: string): void;
+}
+
+function consoleTrap(): ConsoleTrap {
+  const errors: string[] = [];
+  return {
+    errors,
+    watch(page: Page, who: string) {
+      page.on("console", (message) => {
+        if (message.type() === "error") errors.push(`${who} console: ${message.text()}`);
+      });
+      page.on("pageerror", (error) => errors.push(`${who} pageerror: ${error.message}`));
+    },
+  };
+}
+
+async function storedToken(page: Page): Promise<string> {
+  const token = await page.evaluate(() => {
+    const raw = window.localStorage.getItem("kiln.session.v1") ?? window.localStorage.getItem("kiln.session.v1");
+    return raw === null ? null : ((JSON.parse(raw) as { token?: string }).token ?? null);
+  });
+  if (token === null) throw new Error("this browser kept no session token");
+  return token;
+}
+
+// BLOCKED on the canvas lane: a `sandbox="allow-scripts"` frame reports
+// `event.origin === "null"`, and the bridge host drops anything that is not the app's
+// own origin (apps/web/src/canvas/nodes/PrototypeNode.tsx:170). The frame therefore
+// never answers, so the prototype's own checks fail and its control cannot write room
+// state. Un-skip this the moment the host binds on `event.source` alone.
+test.fixme("the hero demo journey, in one take", async ({ browser, request }) => {
+  const trap = consoleTrap();
+  const contexts: BrowserContext[] = [];
+  const open = async () => {
+    const context = await browser.newContext();
+    contexts.push(context);
+    return context;
+  };
+
+  try {
+    // ---- 1. two humans and two agents -------------------------------------
+    const cleoContext = await open();
+    const cleo = await cleoContext.newPage();
+    trap.watch(cleo, "cleo");
+    await cleo.goto("/");
+    await waitForBoard(cleo);
+    await expect(statusChip(cleo), "cleo's board must be live before anyone joins").toHaveText(/live/i);
+
+    const anaLink = await inviteTeammate(cleo, "member");
+    const anaContext = await open();
+    const ana = await openSecondBrowser(anaContext, { roomId: "", token: "", inviteLink: anaLink }, undefined, "Ana Vega");
+    trap.watch(ana, "ana");
+    await waitForBoard(ana);
+
+    const devLink = await inviteTeammate(cleo, "observer");
+    const devContext = await open();
+    const dev = await openSecondBrowser(devContext, { roomId: "", token: "", inviteLink: devLink }, undefined, "Dev Rao");
+    trap.watch(dev, "dev");
+    await waitForBoard(dev);
+
+    const cleoToken = await storedToken(cleo);
+    const roomId = new URL(anaLink).searchParams.get("room")!;
+    expect(roomId, "the invite link must name the room").toBeTruthy();
+
+    const joined = await readSnapshot(request, roomId, cleoToken);
+    const owner = joined.sponsors[0]!;
+    const ownerFirst = owner.displayName.split(/\s+/)[0]!;
+    expect(
+      joined.sponsors.map((sponsor) => sponsor.displayName).sort(),
+      "all three humans must be sponsors of the room",
+    ).toEqual([owner.displayName, "Ana Vega", "Dev Rao"].sort());
+    expect(
+      new Set(joined.sponsors.map((sponsor) => sponsor.badge)).size,
+      "each human must land with a badge of their own",
+    ).toBe(3);
+
+    // The owner connects an agent: the modal names it from her own name and hands
+    // over a snippet whose URL carries no token.
+    await cleo.getByRole("button", { name: /connect my agent/i }).click();
+    const connectDialog = cleo.getByRole("dialog", { name: /connect/i });
+    await expect(connectDialog, "the Connect My Agent modal must open").toBeVisible();
+    await expect(
+      connectDialog.getByRole("heading", { name: /connect my agent/i }),
+      "the modal must name what it does",
+    ).toBeVisible();
+
+    // The modal mints on open; wait for the snippet to carry a real bearer rather
+    // than the `<token>` placeholder.
+    const snippetNode = connectDialog.locator("code", { hasText: /--token / });
+    await expect(snippetNode, "the modal must hand over a runnable snippet").toBeVisible();
+    await expect(snippetNode).not.toContainText("--token <token>");
+    const snippet = await snippetNode.innerText();
+    const urlMatch = /--url (\S+)/.exec(snippet);
+    const tokenMatch = /--token (\S+)/.exec(snippet);
+    expect(urlMatch, "the snippet must name the MCP endpoint").not.toBeNull();
+    expect(tokenMatch, "the snippet must carry the bearer it minted").not.toBeNull();
+    const snippetUrl = new URL(urlMatch![1]!);
+    expect(
+      `${snippetUrl.search}${snippetUrl.hash}`,
+      "no token may appear in any URL — the bearer belongs in the flag, not the address",
+    ).toBe("");
+
+    // Drive a real MCP call with the bearer the modal minted.
+    const fromModal = await mcpCallTool(request, "read_room", { roomId }, tokenMatch![1]!);
+    expect(fromModal.envelope.ok, "the modal's own bearer must drive a real MCP call").toBe(true);
+
+    // The label the modal minted defaults from the owner's own name — read back from
+    // the room's own agent list, which is the authority's record, not the client's.
+    const agentsRaw = await rest<{ agents?: Array<{ label: string }> } | Array<{ label: string }>>(
+      request,
+      "GET",
+      `/rooms/${roomId}/agents`,
+      { token: cleoToken },
+    );
+    const agents = Array.isArray(agentsRaw) ? agentsRaw : (agentsRaw.agents ?? []);
+    expect(
+      agents.map((agent) => agent.label),
+      "the connected agent must be labelled from the owner's own name",
+    ).toContain(`${ownerFirst}'s Agent`);
+
+    await connectDialog.getByRole("button", { name: /close/i }).click();
+    await expect(connectDialog).toBeHidden();
+
+    // ---- 2. brief → prototype → tasks, then a stale forward ripple ---------
+    const cleoAgent = await issueAgentToken(request, roomId, cleoToken, AGENT_SCOPES, "Cleo's Agent");
+    const anaToken = await storedToken(ana);
+    const anaAgent = await issueAgentToken(request, roomId, anaToken, AGENT_SCOPES, "Ana's Agent");
+
+    const briefPlaced = await mcpCallTool(
+      request,
+      "place_card_beside",
+      { roomId, besideObjectId: joined.cards[0]!.id, type: "brief", offset: { x: 380, y: 0 } },
+      cleoAgent.token,
+    );
+    expect(briefPlaced.envelope.ok, `cleo's agent must place the brief: ${briefPlaced.text}`).toBe(true);
+    const briefId = (briefPlaced.envelope.output?.["card"] as { id: string }).id;
+
+    const prototypePlaced = await mcpCallTool(
+      request,
+      "place_card_beside",
+      { roomId, besideObjectId: briefId, type: "prototype", offset: { x: 380, y: 0 } },
+      anaAgent.token,
+    );
+    expect(prototypePlaced.envelope.ok, `ana's agent must place the prototype: ${prototypePlaced.text}`).toBe(true);
+    const prototypeId = (prototypePlaced.envelope.output?.["card"] as { id: string }).id;
+
+    const prototypeHead = await headRevision(request, roomId, prototypeId, cleoToken);
+    // Ana's agent placed this card, so Ana's sponsor owns it: she is the one who may
+    // land its first revision, and Cleo cannot write it at all.
+    await landRevision(
+      request,
+      roomId,
+      prototypeId,
+      anaToken,
+      { type: "prototype", title: "Autoresearch canvas", source: PROTOTYPE_SOURCE, viewport: "desktop", checkBar: CHECK_BAR },
+      prototypeHead,
+    );
+
+    const tasksPlaced = await mcpCallTool(
+      request,
+      "place_card_beside",
+      { roomId, besideObjectId: prototypeId, type: "tasks", offset: { x: 0, y: 320 } },
+      cleoAgent.token,
+    );
+    expect(tasksPlaced.envelope.ok, `the tasks card must land beside the prototype: ${tasksPlaced.text}`).toBe(true);
+    const tasksId = (tasksPlaced.envelope.output?.["card"] as { id: string }).id;
+
+    await expect(cardNode(cleo, briefId), "the brief must appear on cleo's board").toBeVisible();
+    await expect(cardNode(ana, prototypeId), "the prototype must appear on ana's board").toBeVisible();
+    await expect(cardNode(dev, tasksId), "the tasks card must appear on dev's board").toBeVisible();
+
+    const withEdge = await readSnapshot(request, roomId, cleoToken);
+    const briefBeforeEdit = await headRevision(request, roomId, briefId, cleoToken);
+    // The board's typed causal edge, pinned to the brief revision it was drawn from.
+    // `place_card_beside` positions a card; it records no edge, so the journey draws
+    // the binding the way the canvas does.
+    const edge = await createEdge(request, roomId, cleoToken, {
+      relation: "drives",
+      from: { kind: "revision", objectId: briefId, revisionId: briefBeforeEdit },
+      to: { kind: "object", objectId: prototypeId },
+      rationale: "the prototype answers this brief",
+    });
+    expect(edge.relation, "the binding must be recorded as a `drives` edge").toBe("drives");
+
+    const bound = await readSnapshot(request, roomId, cleoToken);
+    const drives = bound.edges.filter((candidate) => candidate.relation === "drives");
+    expect(
+      drives.some((candidate) => candidate.from.objectId === briefId && candidate.to.objectId === prototypeId),
+      "placing beside must record the typed `drives` edge from brief to prototype",
+    ).toBe(true);
+
+    // Cleo edits the brief; the prototype is now downstream of a moved source.
+    const briefHead = await headRevision(request, roomId, briefId, cleoToken);
+    const editedBrief = await landRevision(
+      request,
+      roomId,
+      briefId,
+      cleoToken,
+      {
+        type: "brief",
+        title: "Cold start brief",
+        bodyMarkdown: "Ship the journey a judge can watch in one take.",
+        goals: [{ id: "itm_hero0001", label: "One continuous journey", done: false }],
+        constraints: [],
+        openQuestions: [],
+      },
+      briefHead,
+    );
+    const stale = await readSnapshot(request, roomId, cleoToken);
+    expect(
+      stale.stale.some((record) => record.objectId === prototypeId),
+      "editing the brief must mark the prototype stale",
+    ).toBe(true);
+
+    const staleCard = cardNode(cleo, prototypeId);
+    await expect(staleCard.locator('[data-stale="true"]').first(), "the prototype must read Stale").toBeVisible();
+    await staleCard.locator('[data-ripple-action="forward"]').click();
+    const rippleDialog = cleo.getByRole("dialog", { name: /ripple draft/i });
+    await expect(rippleDialog, "one click must open the drafted ripple").toBeVisible();
+    await expect(rippleDialog.locator("li").first(), "the draft must name the dependent it re-drafts").toBeVisible();
+    await expect(rippleDialog).toContainText(/Autoresearch canvas|prototype/i);
+    await rippleDialog.getByRole("button", { name: /close|done|cancel/i }).first().click();
+    await expect(rippleDialog).toBeHidden();
+
+    // The draft is the authority's record, not the client's list.
+    const rippled = (await readSnapshot(request, roomId, cleoToken)) as unknown as {
+      proposals?: Array<{ id: string; status: string }>;
+    };
+    expect(
+      (rippled.proposals ?? []).length,
+      "the forward ripple must open a proposal the authority keeps",
+    ).toBeGreaterThan(0);
+
+    // ---- 3. a control moves two browsers; the observer is refused ---------
+    const cleoNode = cardNode(cleo, prototypeId);
+    await cleo.locator(".react-flow__controls-fitview").click();
+    await cleoNode.locator('button[aria-label="Interact with the prototype"]').click({ force: true });
+    const cleoFrame = cleoNode.frameLocator("iframe");
+    await expect(cleoFrame.getByRole("button", { name: /bump the count/i })).toBeVisible();
+    await cleoFrame.getByRole("button", { name: /bump the count/i }).click({ force: true });
+    await expect(cleoFrame.locator("#count"), "cleo's own frame must show her write").toHaveText("count: 1");
+
+    // Dev is an observer: the same value must arrive over the socket, without a reload.
+    const devNode = cardNode(dev, prototypeId);
+    await dev.locator(".react-flow__controls-fitview").click();
+    await devNode.locator('button[aria-label="Interact with the prototype"]').click({ force: true });
+    const devFrame = devNode.frameLocator("iframe");
+    await expect(devFrame.locator("#count"), "the observer must see the value change live").toHaveText("count: 1", {
+      timeout: 15_000,
+    });
+
+    const devToken = await storedToken(dev);
+    const refused = await request.put(`${ROOM_URL}/rooms/${roomId}/state`, {
+      headers: { authorization: `Bearer ${devToken}` },
+      data: { cardId: prototypeId, patch: { bumps: { value: 99 } } },
+    });
+    expect(refused.status(), "an observer's write must be refused by the authority").toBe(403);
+    const afterRefusal = await readSnapshot(request, roomId, cleoToken);
+    expect(
+      JSON.stringify(afterRefusal.state ?? {}).includes("99"),
+      "a refused write must leave the room's state untouched",
+    ).toBe(false);
+
+    // ---- 4. race, keep, and the frontier the server computes --------------
+    const { loop } = await startLoop(request, roomId, cleoToken, prototypeId, "conversion", 8);
+    const raced = await raceLoop(request, roomId, cleoToken, loop.id, 3);
+    expect(raced.variants.length, "the race must propose at least one candidate").toBeGreaterThan(0);
+    const kept = raced.loop.bestVariantId;
+    expect(kept, "the race must keep a variant").not.toBeNull();
+
+    const frontier = await readFrontier(request, roomId, cleoToken, loop.id);
+    expect(frontier.points.length, "the frontier must carry a point per measured trial").toBeGreaterThan(0);
+    expect(frontier.bestScore, "the frontier must name a best score").not.toBeNull();
+    expect(frontier.bestVariantId, "the frontier must name the kept variant").toBe(kept);
+
+    // The score the UI shows must be the server's, not a number the client invented.
+    const racedCard = cardNode(cleo, prototypeId);
+    await expect(racedCard, "the race panel must show the trials it measured").toContainText(/\d+ trials/);
+    await expect(
+      racedCard.getByRole("img", { name: /trial score/i }),
+      "the frontier chart must render the score series",
+    ).toBeVisible();
+    await racedCard.getByRole("button", { name: /variants/i }).click();
+    await expect(
+      racedCard.getByRole("list", { name: /variant tree/i }),
+      "the kept variant must sit in the variant tree",
+    ).toBeVisible();
+
+    // The kept variant's screenshot is a real capture served by the authority.
+    const keptRevision = raced.variants.find((candidate) => candidate.variant.id === kept);
+    expect(keptRevision, "the kept variant must be one of the raced candidates").toBeTruthy();
+    const shot = await screenshotBytes(
+      request,
+      roomId,
+      cleoToken,
+      prototypeId,
+      await headRevision(request, roomId, prototypeId, cleoToken),
+    );
+    expect(shot.bytes, "the kept variant must have a real screenshot, not an empty body").toBeGreaterThan(1000);
+    expect(shot.contentType ?? "", "the screenshot must be an image").toContain("image/");
+
+    // ---- 5. pin, review, human accept, history and compare ----------------
+    const prototypeNow = await headRevision(request, roomId, prototypeId, cleoToken);
+    const pinned = await pinComment(
+      request,
+      roomId,
+      anaAgent.token,
+      { x: 120, y: 80, objectId: prototypeId, revisionId: prototypeNow },
+      "The count control must survive a reload.",
+    );
+    expect(pinned.id, "ana's agent must pin a comment to the exact revision").toMatch(/^cmt_/);
+
+    await pinComment(
+      request,
+      roomId,
+      cleoAgent.token,
+      { x: 120, y: 80, objectId: prototypeId, revisionId: prototypeNow },
+      "Agreed — the bridge keeps it in room state.",
+      pinned.id,
+    );
+
+    const reviewer = owner;
+    const review = await requestReview(request, roomId, anaAgent.token, prototypeId, prototypeNow, reviewer.id);
+    expect(review.status, "a review starts pending").toBe("pending");
+    const answered = await answerReview(request, roomId, cleoAgent.token, review.id, "changes_suggested", [
+      { severity: "minor", message: "Say what the count measures.", selector: "#count" },
+    ]);
+    expect(answered, "the review must be answered changes_suggested").toBeTruthy();
+
+    // The agent proposes; the human rebases and accepts. Promotion is never an agent's.
+    const proposal = await rest<{ id: string; status: string }>(request, "POST", `/rooms/${roomId}/proposals`, {
+      token: anaAgent.token,
+      data: {
+        draft: {
+          objectId: prototypeId,
+          baseRevisionId: prototypeNow,
+          payload: {
+            type: "prototype",
+            title: "Autoresearch canvas",
+            source: PROTOTYPE_SOURCE,
+            viewport: "desktop",
+            checkBar: CHECK_BAR,
+          },
+        },
+        origin: { kind: "direct" },
+      },
+    });
+    expect(proposal.status, "the proposal must open for a human to answer").toBe("open");
+
+    const rebased = await rest<{ baseRevisionId: string; proposal: { id: string } }>(
+      request,
+      "POST",
+      `/rooms/${roomId}/proposals/${proposal.id}/rebase`,
+      { token: cleoToken },
+    );
+    const accepted = await decide(request, roomId, cleoToken, {
+      objectId: prototypeId,
+      revisionId: rebased.baseRevisionId,
+      baseRevisionId: rebased.baseRevisionId,
+      kind: "approve",
+      rationale: "the count now measures what it says it measures",
+      proposalId: proposal.id,
+    });
+    expect(accepted, "a human must be able to accept the rebased proposal").toBeTruthy();
+    const afterAccept = await readSnapshot(request, roomId, cleoToken);
+    const closed = (afterAccept as unknown as { proposals?: Array<{ id: string; status: string }> }).proposals?.find(
+      (entry) => entry.id === proposal.id,
+    );
+    expect(closed?.status, "accepting must close the proposal as accepted").toBe("accepted");
+
+    // History: the append-only timeline, in the UI.
+    await cardNode(cleo, prototypeId).click();
+    await cleo.getByRole("button", { name: /^history \(/i }).click();
+    const historyDialog = cleo.getByRole("dialog", { name: /history/i });
+    await expect(historyDialog, "the History modal must open").toBeVisible();
+    const timeline = await readHistory(request, roomId, cleoToken);
+    expect(timeline.revisions.length, "the history must carry every revision of the room").toBeGreaterThan(1);
+    await expect(historyDialog).toContainText(/revision/i);
+    await historyDialog.getByRole("button", { name: /close/i }).click();
+    await expect(historyDialog).toBeHidden();
+
+    // Compare: the typed diff the authority computed.
+    const cardHistory = await rest<{ revisions: Array<{ revisionId: string }> }>(
+      request,
+      "GET",
+      `/rooms/${roomId}/cards/${prototypeId}/history`,
+      { token: cleoToken },
+    );
+    expect(cardHistory.revisions.length, "the prototype must have more than one revision to compare").toBeGreaterThan(1);
+    const diff = await compare(request, roomId, cleoToken, {
+      objectId: prototypeId,
+      leftRevisionId: cardHistory.revisions[0]!.revisionId,
+      rightRevisionId: cardHistory.revisions[cardHistory.revisions.length - 1]!.revisionId,
+    });
+    expect(Array.isArray(diff.entries), "compare must answer typed diff entries").toBe(true);
+
+    await cleo.getByRole("button", { name: /^compare \(/i }).click();
+    const compareDialog = cleo.getByRole("dialog", { name: /compare/i });
+    await expect(compareDialog, "the Compare view must render").toBeVisible();
+    await compareDialog.getByRole("button", { name: /close/i }).click();
+    await expect(compareDialog).toBeHidden();
+
+    // ---- 6. pull the kit --------------------------------------------------
+    const kitCall = await mcpCallTool(
+      request,
+      "kiln_pull_accepted",
+      { roomId, objectIds: [briefId, prototypeId, tasksId] },
+      cleoAgent.token,
+    );
+    expect(kitCall.envelope.ok, `kiln_pull_accepted must answer: ${kitCall.text}`).toBe(true);
+    const kit = kitCall.envelope.output?.["kit"] as {
+      specMarkdown: string;
+      prototypes: Array<{ objectId: string; revisionId: string }>;
+      tasks: Array<{ objectId: string }>;
+      tests: Array<{ path: string; content: string }>;
+    };
+    expect(kit.specMarkdown.length, "the kit must carry SPEC.md").toBeGreaterThan(0);
+    expect(kit.prototypes[0]?.objectId, "the kit must carry the accepted prototype").toBe(prototypeId);
+    expect(kit.tasks.length, "the kit must carry the tasks card").toBeGreaterThan(0);
+    expect(kit.tests[0]?.path, "the kit must carry the generated Playwright test").toBe("tests/kiln.spec.ts");
+
+    // ---- 7. zero console errors across the whole run ----------------------
+    expect(trap.errors, `the journey must be console-clean:\n${trap.errors.join("\n")}`).toEqual([]);
+  } finally {
+    for (const context of contexts) await context.close();
+  }
+});

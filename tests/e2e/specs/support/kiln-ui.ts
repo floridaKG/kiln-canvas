@@ -97,12 +97,42 @@ export async function openSecondBrowser(
   context: BrowserContext,
   link: LinkSession,
   page?: Page,
+  displayName = "Bea Second",
 ): Promise<Page> {
   const opened = page ?? (await context.newPage());
   await opened.goto(link.inviteLink);
-  await opened.getByLabel("Your display name").fill("Bea Second");
+  await opened.getByLabel("Your display name").fill(displayName);
   await opened.getByRole("button", { name: /join the board/i }).click();
   return opened;
+}
+
+/**
+ * Mints a single-use invite at the role the caller names and returns the link. The
+ * hero journey needs both roles: a member who may write, and an observer who may not.
+ */
+export async function inviteTeammate(page: Page, role: "member" | "observer"): Promise<string> {
+  const button = inviteButton(page);
+  await expect(button, "only the room's owner may invite").toBeEnabled();
+  await button.click();
+
+  const dialog = page.getByRole("dialog", { name: /invite a teammate/i });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("radio", { name: new RegExp(`^${role}`, "i") }).click();
+  await expect(dialog.getByRole("radio", { name: new RegExp(`^${role}`, "i") })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await dialog.getByRole("button", { name: /create link/i }).click();
+
+  const linkNode = dialog.locator("[data-invite-link]");
+  await expect(linkNode).toBeVisible();
+  const link = await linkNode.getAttribute("data-invite-link");
+  expect(link, "the modal must expose the invite link it minted").toBeTruthy();
+  expect(new URL(link!).searchParams.get("token"), "an invite link must never carry a bearer").toBeNull();
+
+  await dialog.getByRole("button", { name: /^done$/i }).click();
+  await expect(dialog).toBeHidden();
+  return link!;
 }
 
 /** Mints an agent token for the room, acting as the human who owns it. */

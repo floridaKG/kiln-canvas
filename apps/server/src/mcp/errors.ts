@@ -1,4 +1,5 @@
 import { McpError, type McpErrorCode } from '@kiln/protocol';
+import { ToolFailure } from '@kiln/mcp-server';
 import { ZodError } from 'zod';
 import { ApiError, invalidFromZodError, toErrorEnvelope } from '../errors.ts';
 
@@ -47,6 +48,11 @@ function codeFor(error: ApiError): McpErrorCode {
  * failure are the same event.
  */
 export function toMcpFailure(error: unknown): McpFailure {
+  // A failure the room tool client already translated (it speaks the mcp lane's
+  // vocabulary) keeps its code, so both transports report one failure one way.
+  if (error instanceof ToolFailure) {
+    return { status: STATUS_BY_CODE[error.error.code], error: error.error };
+  }
   if (error instanceof ApiError) {
     const code = codeFor(error);
     return {

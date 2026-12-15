@@ -219,6 +219,10 @@ function reasonFor(
         : 'changes were suggested on this revision and are still open';
     case 'proposal-awaiting-human-decision':
       return `an open ${entry.origin.kind} proposal is waiting for your decision`;
+    case 'stale-proposal':
+      // The room already explains base vs new head; repeating it keeps the inbox and
+      // the MCP `read_attention` tool saying the same thing about the same entry.
+      return entry.reason;
   }
 }
 
@@ -236,6 +240,11 @@ function actionFor(entry: AttentionEntry, superseded: boolean, unconfirmed: bool
       return { kind: 'compare-pinned', label: 'See what changed' };
     case 'proposal-awaiting-human-decision':
       return { kind: 'compare-proposal', label: 'Review proposal', proposalId: str(entry.proposalId) };
+    case 'stale-proposal':
+      // A stale proposal is answered by rebasing it, which the author or the card
+      // owner does; the inbox hands the human to the comparison rather than offering
+      // an action this tab cannot complete.
+      return { kind: 'compare-proposal', label: 'Review stale proposal', proposalId: str(entry.proposalId) };
   }
 }
 

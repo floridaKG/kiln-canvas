@@ -30,6 +30,7 @@ export interface AttentionInboxProps {
 const KIND_LABEL: Record<AttentionRow['kind'], string> = {
   'stale-card': 'stale card',
   'review-awaiting-verdict': 'review',
+  'stale-proposal': 'stale proposal',
   'proposal-awaiting-human-decision': 'proposal',
 };
 

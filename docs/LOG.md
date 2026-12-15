@@ -107,3 +107,22 @@ Receipts only. One entry per landed ledger row: row id, lane, commit SHA, the ex
 `dist/src/*.d.ts`, so `apps/server` could not see the package types and the lane worked around it by
 building the package twice. Declarations are now emitted by the package build and the workaround is
 gone. Proof from a removed `dist` on both packages: `pnpm typecheck` exit 0, `pnpm test` 244 PASS.
+
+## Realtime contract receipt — two live WebSocket clients (`main` `6c08672`)
+
+Overseer probe (not a lane test) against a real `apps/server` boot on `:8793`, fresh SQLite:
+
+- `POST /rooms` → 201 (room + sponsor + scoped token) · `POST /rooms/:id/cards` → 201.
+- Two independent `ws` clients on `/rooms/:id/ws?token=…` both received `server.snapshot`
+  containing the created card.
+- Client A sent `client.moveCard`; **both** clients received `server.cardDelta` at the **same
+  sequence (seq 5)**, and `GET /rooms/:id` then reported the persisted `x=111, y=222`.
+- Canvas bootstrap calls only routes that exist (`POST /rooms`, `/members`, `/tokens`, `/cards`,
+  `/edges`, `GET /rooms/:id`); there is no `GET /rooms/:id/cards`.
+
+## Gap recorded for L08 — no Nexus variant generation yet
+
+`grep -r "fireworks\|FIREWORKS" apps/server/src apps/web/src` matches only a comment in
+`checks/evaluator.ts`: the loop measures and keeps/discards, but nothing *generates* variants, so
+Race Directions is absent. `acceptMerge` also lands a client-supplied `input.candidate`, so
+Synthesize composes nothing server-side. Both assigned to the room lane as L08a.

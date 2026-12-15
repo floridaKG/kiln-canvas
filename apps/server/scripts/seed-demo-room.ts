@@ -22,37 +22,21 @@
  *   KILN_DEMO_WEB               the canvas origin for the printed links (default :5173)
  *   KILN_DEMO_STATE             the state file (default <tmp>/kiln-demo-room.json)
  *   KILN_DEMO_JUDGE_USES        redemptions the judge link is worth (default 200, max 1000)
- *   KILN_DEMO_JUDGE_ROLE        member or observer for the judge link (default observer)
+ *   KILN_DEMO_JUDGE_ROLE        member or observer for the judge link (default member: a judge
+ *                               has to be able to pin and propose; approval stays card-owner-only)
  */
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { judgeLinkDefaults } from '../src/demo/judge-link.ts';
 
 const AUTHORITY = process.env['KILN_AUTHORITY_URL'] ?? `http://127.0.0.1:${process.env['PORT'] ?? '8787'}`;
 const WEB = process.env['KILN_DEMO_WEB'] ?? 'http://localhost:5173';
 const STATE_PATH = process.env['KILN_DEMO_STATE'] ?? `${tmpdir()}/kiln-demo-room.json`;
 const ROOM_NAME = 'Pricing page — demo room';
 
-/** The judge link the buildathon submission hands out: bounded, and read-only by default. */
-const JUDGE_USES = judgeUsesFrom(process.env['KILN_DEMO_JUDGE_USES']);
-const JUDGE_ROLE = judgeRoleFrom(process.env['KILN_DEMO_JUDGE_ROLE']);
-/** The schema's own ceiling for a link's lifetime: a month. */
-const JUDGE_TTL_SECONDS = 30 * 86_400;
-
-function judgeUsesFrom(raw: string | undefined): number {
-  if (raw === undefined || raw.trim() === '') return 200;
-  const uses = Number(raw);
-  if (!Number.isInteger(uses) || uses < 1 || uses > 1000) {
-    throw new Error(`KILN_DEMO_JUDGE_USES must be an integer between 1 and 1000, got ${raw}`);
-  }
-  return uses;
-}
-
-function judgeRoleFrom(raw: string | undefined): 'member' | 'observer' {
-  if (raw === undefined || raw.trim() === '') return 'observer';
-  if (raw === 'member' || raw === 'observer') return raw;
-  throw new Error(`KILN_DEMO_JUDGE_ROLE must be member or observer, got ${raw}`);
-}
+/** The judge link the submission hands out: bounded, expiring, and able to act. */
+const JUDGE_LINK = judgeLinkDefaults();
 
 const ALL_SCOPES = [
   'room:read',
@@ -370,9 +354,9 @@ async function ensureInvites(
   const judgeInvite =
     rememberedLive(remembered.judgeInvite) ??
     (await mintInvite(roomId, ownerToken, 'mint the judge link', {
-      role: JUDGE_ROLE,
-      maxUses: JUDGE_USES,
-      ttlSeconds: JUDGE_TTL_SECONDS,
+      role: JUDGE_LINK.role,
+      maxUses: JUDGE_LINK.maxUses,
+      ttlSeconds: JUDGE_LINK.ttlSeconds,
     }));
   return { teammateInvite, judgeInvite };
 }

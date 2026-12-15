@@ -67,9 +67,11 @@ It creates one room — a pricing-page brief, a TSX prototype that compiles thro
 endpoint, a tasks card with a human claim, an agent claim, a self-serve row and an open row, a
 member and an observer, an open proposal, a stale card and a pinned review — then prints the room
 id, a single-use teammate link, the judge link and a local owner session. The judge link is a
-bounded multi-use link (observer, 200 redemptions and 30 days by default), so one URL can be handed
-to many reviewers without a first visitor burning it; `KILN_DEMO_JUDGE_USES` and
-`KILN_DEMO_JUDGE_ROLE` change what it confers. Running the script again reports the same room
+bounded multi-use link (member, 200 redemptions and 30 days by default), so one URL can be handed
+to many reviewers without a first visitor burning it, and a judge can pin a comment and propose a
+change; approval stays with a card's owner, so the link confers no power over anyone's work.
+`KILN_DEMO_JUDGE_USES` and `KILN_DEMO_JUDGE_ROLE` (set it to `observer` for a read-only share)
+change what it confers. Running the script again reports the same room
 instead of creating a second one, and reprints a remembered link only while the authority still has
 a redemption left on it: the room is remembered in a `0600` file under the OS temp directory, and
 nothing is written into the repository. `PORT` (or `KILN_AUTHORITY_URL`) and `KILN_DEMO_WEB` choose

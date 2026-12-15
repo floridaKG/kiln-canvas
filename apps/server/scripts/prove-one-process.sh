@@ -22,10 +22,8 @@ export KILN_DB="$WORK/kiln.sqlite"
 export KILN_DEMO_STATE="$WORK/demo-room.json"
 export KILN_AUTHORITY_URL="http://127.0.0.1:$PORT"
 export KILN_DEMO_WEB="$KILN_AUTHORITY_URL"
-# A judge has to be able to DO something: pin a comment. Approval stays with a card's
-# owner, so a member link cannot promote anyone's work.
-export KILN_DEMO_JUDGE_ROLE="${KILN_DEMO_JUDGE_ROLE:-member}"
-export KILN_DEMO_JUDGE_USES="${KILN_DEMO_JUDGE_USES:-10}"
+# The seeder's own defaults are what the proof uses: a judge link worth 200 redemptions and
+# conferring member, so a judge can pin. Approval stays card-owner-only.
 export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
 
 echo "[proof] booting the one-process build on :$PORT (database $KILN_DB)"

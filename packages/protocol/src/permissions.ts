@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { type ActorIdentity, type ScopedToken, isHumanActor } from './identity.js';
-import { RoomId, SponsorId } from './ids.js';
+import { ObjectId, RoomId, SponsorId } from './ids.js';
 import { IsoDateTime } from './primitives.js';
 import { RoomRole } from './rooms.js';
 import { Scope } from './scopes.js';
@@ -16,6 +16,7 @@ export const CapabilityAction = z.enum([
   'revision.restore',
   'merge.approve',
   'state.write',
+  'comment.pin',
 ]);
 export type CapabilityAction = z.infer<typeof CapabilityAction>;
 
@@ -46,7 +47,15 @@ const ACTION_SCOPE: Record<CapabilityAction, Scope> = {
   'revision.restore': 'revision:restore',
   'merge.approve': 'merge:approve',
   'state.write': 'state:write',
+  'comment.pin': 'comment:pin',
 };
+
+/**
+ * What a share token may ever do: read the one card it names, and pin a comment on
+ * it. Everything else (approving, proposing, landing a revision, reading room state,
+ * history, export) is refused by the token's own shape, before any scope is read.
+ */
+const SHARE_ACTIONS: readonly CapabilityAction[] = ['object.read', 'comment.pin'];
 
 /** The scope one action needs; the single mapping both the guard and a client read. */
 export function requiredScopeForAction(action: CapabilityAction): Scope {
@@ -109,6 +118,8 @@ const OWNER_ONLY_ACTIONS: readonly CapabilityAction[] = [
 export const CapabilityTarget = z.strictObject({
   roomId: RoomId,
   ownerSponsorId: SponsorId,
+  /** The object the question is about, when the action names one. */
+  objectId: ObjectId.optional(),
 });
 export type CapabilityTarget = z.infer<typeof CapabilityTarget>;
 
@@ -162,6 +173,17 @@ export function checkCapability(request: CapabilityRequest): CapabilityDecision 
   }
   if (isExpired(request.token.expiresAt, request.now)) {
     return { allowed: false, reason: 'token-expired', requiredScope };
+  }
+  // A share token is refused by its own shape before any scope is consulted, so no
+  // route can widen it by passing a different action or a different card.
+  const share = request.token.share;
+  if (share !== undefined) {
+    if (!SHARE_ACTIONS.includes(request.action)) {
+      return { allowed: false, reason: 'missing-scope', requiredScope };
+    }
+    if (request.target.objectId !== share.objectId) {
+      return { allowed: false, reason: 'missing-scope', requiredScope };
+    }
   }
   if (
     OWNER_ONLY_ACTIONS.includes(request.action) &&

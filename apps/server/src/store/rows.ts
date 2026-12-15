@@ -282,6 +282,7 @@ export type StoredToken = {
 };
 
 export function storedTokenFrom(row: Row): StoredToken {
+  const shareObjectId = optionalText(row, 'share_object_id');
   const token = ScopedToken.parse({
     tokenId: text(row, 'token_id'),
     sponsorId: text(row, 'sponsor_id'),
@@ -289,6 +290,8 @@ export function storedTokenFrom(row: Row): StoredToken {
     scopes: json(row, 'scopes_json'),
     issuedAt: text(row, 'issued_at'),
     expiresAt: text(row, 'expires_at'),
+    // Present only on a share link's token, so the binding travels with the token.
+    ...(shareObjectId === null ? {} : { share: { objectId: shareObjectId } }),
   });
   const kind = text(row, 'actor_kind');
   const agentSessionId = optionalText(row, 'agent_session_id');

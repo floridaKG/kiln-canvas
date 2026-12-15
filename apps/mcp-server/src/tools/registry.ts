@@ -21,6 +21,7 @@ import {
   MCP_TOOL_CONTRACTS,
   MCP_TOOL_NAMES,
   TOOL_ACTIONS,
+  TOOL_ACTION_RESOLVERS,
   type ActorIdentity,
   type McpToolName,
 } from "../protocol/contract.js";
@@ -62,7 +63,27 @@ const DESCRIPTIONS: Record<McpToolName, string> = {
   propose_revision:
     "Propose a revision based on the card's current head revision. Proposals are immutable and need human acceptance; a stale base is refused.",
   request_review:
-    "Pin a review request to one exact revision so a named human sees it in their attention inbox.",
+    "Pin a review request to one exact revision so a named human sees it in their attention inbox. " +
+    "Name the reviewer as reviewerSponsorId, or as reviewerAgentSessionId to reach one of their agents; " +
+    "a sponsor who is not a member of the room is refused.",
+  comment_pin:
+    "Pin a comment to one exact revision at a point on the card, so a teammate's agent can answer it. " +
+    "The anchor names the revision the comment is about, not the card's current head.",
+  reply_comment:
+    "Answer an existing pin comment. The reply inherits the parent's anchor server-side, so the " +
+    "conversation stays where it started.",
+  record_review_verdict:
+    "Record your review of a revision: 'changes_suggested' with findings, or 'looks_good'. " +
+    "'approved' is a human act and is refused for an agent before any scope is read; promotion " +
+    "happens through a human decision, never through a review.",
+  read_compare:
+    "Read the typed diff the Compare view renders: two revisions of one card (objectId plus " +
+    "leftRevisionId and rightRevisionId), or an open proposal against its base revision " +
+    "(proposalId alone).",
+  propose_ripple:
+    "Draft the changes a moved card implies, without accepting anything: direction 'forward' from a " +
+    "card and the revision that moved to the cards that depend on it, or 'reverse' from a pin comment " +
+    "back to the cards that drove it. Each drafted proposal carries the edge it would pin.",
   read_outcome:
     "Read an autoresearch loop's variants, trials and kept revisions, so a Try -> Measure -> Keep/Discard run is auditable.",
   kiln_pull_accepted:
@@ -77,6 +98,11 @@ const ANNOTATIONS: Record<McpToolName, ToolAnnotations> = {
   place_card_beside: WRITE,
   propose_revision: WRITE,
   request_review: WRITE,
+  comment_pin: WRITE,
+  reply_comment: WRITE,
+  record_review_verdict: WRITE,
+  read_compare: READ_ONLY,
+  propose_ripple: WRITE,
   read_outcome: READ_ONLY,
   kiln_pull_accepted: READ_ONLY,
 };
@@ -127,7 +153,10 @@ export function registerTools(server: McpServer, client: RoomClient, authorize: 
           const decision = checkCapability({
             actor,
             token,
-            action: TOOL_ACTIONS[name],
+            // A call whose capability depends on its arguments (an approval verdict
+            // versus an opinion) resolves its action here, so the human-only refusal
+            // still happens before any scope is read.
+            action: TOOL_ACTION_RESOLVERS[name]?.(input) ?? TOOL_ACTIONS[name],
             // Ownership of a specific card is enforced by the room server, which
             // knows the card; at the edge the acting sponsor is the owner claim.
             target: { roomId: token.roomId, ownerSponsorId: token.sponsorId },

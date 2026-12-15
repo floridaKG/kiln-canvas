@@ -4,6 +4,7 @@ import {
   MCP_TOOL_NAMES,
   MergeRequestId,
   ObjectId,
+  ProposalId,
   ReviewId,
   RoomId,
   type McpToolName,
@@ -464,6 +465,24 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
           ForwardRippleBody.parse(body),
         );
         return result.createdProposalIds.length > 0 ? created(result) : ok(result);
+      },
+    },
+    {
+      // A stale proposal is not a dead end: the author (or the card's owner) re-bases it
+      // onto the head in one call. A genuine content conflict is a 409 carrying the
+      // sections both sides moved, and writes nothing.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'proposals', ':proposalId', 'rebase'],
+      auth: 'required',
+      handler: ({ params, session }) => {
+        const result = authority.rebaseProposal(
+          session,
+          RoomId.parse(param(params, 'roomId')),
+          ProposalId.parse(param(params, 'proposalId')),
+        );
+        return 'type' in result && result.type === 'rebase-conflict'
+          ? { status: 409, body: result }
+          : ok(result);
       },
     },
     {

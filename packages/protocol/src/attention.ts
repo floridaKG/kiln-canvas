@@ -9,7 +9,7 @@ import {
   RoomId,
   SponsorId,
 } from './ids.js';
-import { IsoDateTime } from './primitives.js';
+import { IsoDateTime, boundedString } from './primitives.js';
 import { ProposalOrigin } from './proposals.js';
 
 /**
@@ -26,6 +26,7 @@ import { ProposalOrigin } from './proposals.js';
 export const AttentionEntryKind = z.enum([
   'review-awaiting-verdict',
   'stale-card',
+  'stale-proposal',
   'proposal-awaiting-human-decision',
 ]);
 export type AttentionEntryKind = z.infer<typeof AttentionEntryKind>;
@@ -57,6 +58,25 @@ const StaleCard = z.strictObject({
   detectedAt: IsoDateTime,
 });
 
+/**
+ * An open proposal whose base revision is no longer the object's head: the room moved
+ * under it, so it cannot be decided as it stands. It appears in its author's inbox
+ * with both revisions and a reason, because the author is the one who can re-base it.
+ */
+const StaleProposal = z.strictObject({
+  kind: z.literal('stale-proposal'),
+  objectId: ObjectId,
+  /** The base the proposal was drafted on, which the head has moved past. */
+  revisionId: RevisionId,
+  proposalId: ProposalId,
+  baseRevisionId: RevisionId,
+  headRevisionId: RevisionId,
+  author: ActorIdentity,
+  origin: ProposalOrigin,
+  reason: boundedString(300),
+  detectedAt: IsoDateTime,
+});
+
 /** An open proposal on a card the sponsor owns, waiting for a human decision. */
 const ProposalAwaitingHumanDecision = z.strictObject({
   kind: z.literal('proposal-awaiting-human-decision'),
@@ -72,6 +92,7 @@ const ProposalAwaitingHumanDecision = z.strictObject({
 export const AttentionEntry = z.discriminatedUnion('kind', [
   ReviewAwaitingVerdict,
   StaleCard,
+  StaleProposal,
   ProposalAwaitingHumanDecision,
 ]);
 export type AttentionEntry = z.infer<typeof AttentionEntry>;
@@ -92,6 +113,7 @@ export type AttentionReport = z.infer<typeof AttentionReport>;
 /** Fixed presentation order: repair stale work, answer reviews, then decide. */
 export const ATTENTION_ENTRY_ORDER: readonly AttentionEntryKind[] = [
   'stale-card',
+  'stale-proposal',
   'review-awaiting-verdict',
   'proposal-awaiting-human-decision',
 ];

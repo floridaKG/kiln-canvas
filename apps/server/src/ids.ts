@@ -11,6 +11,7 @@ import {
   ObjectId,
   ProposalId,
   ReviewId,
+  RebaseId,
   RevisionId,
   RoomId,
   RunId,
@@ -105,6 +106,10 @@ export function newTrialId(): TrialId {
 
 export function newAgentSessionId(): AgentSessionId {
   return AgentSessionId.parse(`ags_${idBody()}`);
+}
+
+export function newRebaseId(): RebaseId {
+  return RebaseId.parse(`reb_${idBody()}`);
 }
 
 export function newTokenId(): TokenId {

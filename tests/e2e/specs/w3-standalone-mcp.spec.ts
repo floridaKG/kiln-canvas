@@ -122,7 +122,7 @@ test.afterAll(async () => {
 });
 
 test.describe("W3 — standalone MCP server (apps/mcp-server bin)", () => {
-  test("initializes, lists the nine tools and reads the room scoped to the sponsor", async ({ request }) => {
+  test("initializes, lists the fourteen tools and reads the room scoped to the sponsor", async ({ request }) => {
     const agent = await issueAgentToken(request, seeded.roomId, seeded.token, AGENT_SCOPES, "w3-standalone");
 
     const init = await standaloneRpc(
@@ -142,14 +142,19 @@ test.describe("W3 — standalone MCP server (apps/mcp-server bin)", () => {
     const tools = ((list.body["result"] ?? {}) as { tools?: Array<{ name: string }> }).tools ?? [];
     expect(tools.map((tool) => tool.name).sort()).toEqual(
       [
+        "comment_pin",
         "kiln_pull_accepted",
         "place_card_beside",
         "propose_revision",
-        "read_object",
+        "propose_ripple",
         "read_attention",
+        "read_compare",
+        "read_object",
         "read_outcome",
         "read_room",
         "read_selection",
+        "record_review_verdict",
+        "reply_comment",
         "request_review",
       ].sort(),
     );

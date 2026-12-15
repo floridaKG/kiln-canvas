@@ -1,9 +1,21 @@
 import {
+  CommentPinInput,
+  CommentPinOutput,
   MCP_TOOL_CONTRACTS,
+  ProposeRippleInput,
+  ProposeRippleOutput,
   ReadAttentionInput,
   ReadAttentionOutput,
+  ReadCompareInput,
+  ReadCompareOutput,
   ReadRoomInput,
   ReadRoomOutput,
+  RecordReviewVerdictInput,
+  RecordReviewVerdictOutput,
+  ReplyCommentInput,
+  ReplyCommentOutput,
+  RequestReviewInput,
+  RequestReviewOutput,
   ToolFailure,
   type McpToolName,
 } from '@kiln/mcp-server';
@@ -15,7 +27,6 @@ import {
   ReadObjectOutput,
   ReadOutcomeOutput,
   ReadSelectionOutput,
-  RequestReviewOutput,
   type ActorIdentity,
   type Card,
   type CardContent,
@@ -25,11 +36,42 @@ import {
 import type { ZodType } from 'zod';
 import type { Authority } from '../authority.ts';
 import type { Session } from '../auth.ts';
-import { ApiError, forbidden, notFound } from '../errors.ts';
+import { ApiError, forbidden, invalid, notFound } from '../errors.ts';
 import { buildProjectKit } from '../export/kit.ts';
 import { newCheckId, newItemId } from '../ids.ts';
 import type { Repository } from '../store/repository.ts';
+import type { CompareQuery } from '../schemas.ts';
 import { toMcpFailure } from './errors.ts';
+
+/**
+ * The tool's flat compare arguments become the route's discriminated query: a
+ * proposal against its base, or two revisions of one card. Anything else is
+ * refused here rather than guessed at.
+ */
+function toCompareQuery(input: ReadCompareInput): CompareQuery {
+  if (input.proposalId !== undefined) {
+    if (
+      input.objectId !== undefined ||
+      input.leftRevisionId !== undefined ||
+      input.rightRevisionId !== undefined
+    ) {
+      throw invalid('compare a proposal by proposalId alone, or two revisions by objectId');
+    }
+    return { proposalId: input.proposalId };
+  }
+  if (
+    input.objectId === undefined ||
+    input.leftRevisionId === undefined ||
+    input.rightRevisionId === undefined
+  ) {
+    throw invalid('compare needs proposalId, or objectId with leftRevisionId and rightRevisionId');
+  }
+  return {
+    objectId: input.objectId,
+    leftRevisionId: input.leftRevisionId,
+    rightRevisionId: input.rightRevisionId,
+  };
+}
 
 /**
  * The call context the mcp lane's `RoomClient` passes in. It is structurally their
@@ -103,7 +145,11 @@ export function createRoomToolClient(deps: RoomToolClientDeps): RoomToolClient {
     return { token: ctx.token, actor: ctx.actor, sponsor };
   }
 
-  function dispatch(name: McpToolName, input: unknown, ctx: RoomToolCallContext): unknown {
+  async function dispatch(
+    name: McpToolName,
+    input: unknown,
+    ctx: RoomToolCallContext,
+  ): Promise<unknown> {
     const session = sessionOf(ctx);
     const roomId = ctx.token.roomId;
 
@@ -220,13 +266,118 @@ export function createRoomToolClient(deps: RoomToolClientDeps): RoomToolClient {
         return ProposeRevisionOutput.parse({ proposal });
       }
       case 'request_review': {
-        const parsed = MCP_TOOL_CONTRACTS.request_review.input.parse(input);
+        const parsed = RequestReviewInput.parse(input);
+        // Exactly one reviewer: a sponsor, or one of that sponsor's agent sessions,
+        // which is resolved here so the review still names a member of the room.
+        const named = [parsed.reviewerSponsorId, parsed.reviewerAgentSessionId].filter(
+          (value) => value !== undefined,
+        );
+        if (named.length !== 1) {
+          throw invalid('name the reviewer once: reviewerSponsorId or reviewerAgentSessionId');
+        }
+        let reviewerSponsorId = parsed.reviewerSponsorId;
+        if (parsed.reviewerAgentSessionId !== undefined) {
+          const agentSession = repository.agentSession(parsed.reviewerAgentSessionId);
+          if (agentSession === null || agentSession.session.roomId !== roomId) {
+            throw notFound(`agent session ${parsed.reviewerAgentSessionId} is not in room ${roomId}`);
+          }
+          if (agentSession.revokedAt !== null) {
+            throw invalid(`agent session ${parsed.reviewerAgentSessionId} is revoked`);
+          }
+          reviewerSponsorId = agentSession.session.sponsorId;
+        }
+        if (reviewerSponsorId === undefined) {
+          throw invalid('name the reviewer: reviewerSponsorId or reviewerAgentSessionId');
+        }
         const review = authority.requestReview(session, roomId, {
           objectId: parsed.objectId,
           revisionId: parsed.revisionId,
-          reviewerSponsorId: parsed.reviewerSponsorId,
+          reviewerSponsorId,
         });
-        return RequestReviewOutput.parse({ review });
+        return RequestReviewOutput.parse({
+          review,
+          reviewerAgentSessionId: parsed.reviewerAgentSessionId ?? null,
+        });
+      }
+      case 'comment_pin': {
+        const parsed = CommentPinInput.parse(input);
+        const comment = authority.pinComment(session, roomId, {
+          anchor: {
+            objectId: parsed.objectId,
+            revisionId: parsed.revisionId,
+            x: parsed.x,
+            y: parsed.y,
+          },
+          body: parsed.body,
+          parentCommentId: null,
+        });
+        return CommentPinOutput.parse({ comment });
+      }
+      case 'reply_comment': {
+        const parsed = ReplyCommentInput.parse(input);
+        const parent = repository.comment(parsed.commentId);
+        if (parent === null || parent.roomId !== roomId) {
+          throw notFound(`comment ${parsed.commentId} is not in room ${roomId}`);
+        }
+        // The reply inherits the parent's anchor: a reply cannot be pinned somewhere
+        // the conversation is not, and the caller cannot move it.
+        const comment = authority.pinComment(session, roomId, {
+          anchor: parent.anchor,
+          body: parsed.body,
+          parentCommentId: parent.id,
+        });
+        return ReplyCommentOutput.parse({ comment });
+      }
+      case 'record_review_verdict': {
+        const parsed = RecordReviewVerdictInput.parse(input);
+        // The room stores two verdicts: an opinion, and an approval that only a
+        // human may write. The edge guard already refused 'approved' for an agent
+        // before any scope was read; a human's 'looks_good' is that approval.
+        const stored = parsed.verdict === 'changes_suggested' ? 'changes_suggested' : 'approved';
+        const review = authority.recordReviewVerdict(session, roomId, parsed.reviewId, {
+          verdict: stored,
+          findings: parsed.findings,
+        });
+        return RecordReviewVerdictOutput.parse({ review, recordedVerdict: stored });
+      }
+      case 'read_compare': {
+        const parsed = ReadCompareInput.parse(input);
+        const comparison = authority.compare(session, roomId, toCompareQuery(parsed));
+        return ReadCompareOutput.parse({ comparison });
+      }
+      case 'propose_ripple': {
+        const parsed = ProposeRippleInput.parse(input);
+        if (parsed.direction === 'forward') {
+          if (parsed.sourceObjectId === undefined || parsed.sourceRevisionId === undefined) {
+            throw invalid('a forward ripple needs sourceObjectId and sourceRevisionId');
+          }
+          if (parsed.commentId !== undefined) {
+            throw invalid('a forward ripple does not name a comment');
+          }
+          const result = await authority.forwardRipple(session, roomId, {
+            sourceObjectId: parsed.sourceObjectId,
+            sourceRevisionId: parsed.sourceRevisionId,
+          });
+          return ProposeRippleOutput.parse({
+            direction: 'forward',
+            proposals: result.proposals,
+            createdProposalIds: result.createdProposalIds,
+          });
+        }
+        if (parsed.commentId === undefined) {
+          throw invalid('a reverse ripple needs commentId');
+        }
+        if (parsed.sourceObjectId !== undefined || parsed.sourceRevisionId !== undefined) {
+          throw invalid('a reverse ripple names only the comment');
+        }
+        const result = await authority.reverseRipple(session, roomId, {
+          commentId: parsed.commentId,
+        });
+        return ProposeRippleOutput.parse({
+          direction: 'reverse',
+          proposals: result.proposals,
+          createdProposalIds: result.createdProposalIds,
+        });
       }
       case 'read_outcome': {
         const parsed = MCP_TOOL_CONTRACTS.read_outcome.input.parse(input);
@@ -262,7 +413,7 @@ export function createRoomToolClient(deps: RoomToolClientDeps): RoomToolClient {
       // The protocol's contract object is the arbiter of what this tool returns.
       const contract: { readonly output: ZodType } = MCP_TOOL_CONTRACTS[name];
       try {
-        return contract.output.parse(dispatch(name, input, ctx));
+        return contract.output.parse(await dispatch(name, input, ctx));
       } catch (error) {
         // `HttpRoomClient` reports an authority refusal as a `ToolFailure`; the
         // in-process adapter raises the identical failure, so a tool call reads the

@@ -60,12 +60,21 @@ describe("the tool surface", () => {
         "read_object",
         "read_selection",
         "read_attention",
+        "read_compare",
         "read_outcome",
         "kiln_pull_accepted",
       ]) {
         expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
       }
-      for (const name of ["place_card_beside", "propose_revision", "request_review"]) {
+      for (const name of [
+        "place_card_beside",
+        "propose_revision",
+        "request_review",
+        "comment_pin",
+        "reply_comment",
+        "record_review_verdict",
+        "propose_ripple",
+      ]) {
         expect(byName.get(name)?.annotations?.readOnlyHint).toBe(false);
       }
     } finally {
@@ -82,7 +91,7 @@ describe("the tool surface", () => {
   });
 });
 
-describe("the nine tools work end to end", () => {
+describe("the fourteen tools work end to end", () => {
   it("reads a room, an object, and a selection", async () => {
     const rig = await createRig();
     try {
@@ -157,10 +166,10 @@ describe("the nine tools work end to end", () => {
     const rig = await createRig();
     try {
       const review = await call(rig, "request_review", {
+        roomId: ROOM_A,
         objectId: CARD_PROTO,
         revisionId: "rev_proto1",
         reviewerSponsorId: SPONSOR_B,
-        note: "Please look at the hero spacing.",
       });
       expect(review.envelope.ok).toBe(true);
       expect((review.envelope.output?.["review"] as { verdict: string }).verdict).toBe("pending");

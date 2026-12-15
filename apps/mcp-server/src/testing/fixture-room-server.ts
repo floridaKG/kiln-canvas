@@ -20,13 +20,16 @@ import type { AddressInfo } from "node:net";
 import {
   AttentionEntry,
   Card,
+  diffCardContent,
   PinComment,
   Proposal,
+  ProposalComparison,
   ReadObjectOutput,
   ReadOutcomeOutput,
   ReadSelectionOutput,
   ReviewRequest,
   Revision,
+  RevisionComparison,
   Room,
   Sponsor,
   StaleBaseConflict,
@@ -34,7 +37,17 @@ import {
   SponsorId,
   type ActorIdentity,
 } from "@kiln/protocol";
-import { MCP_TOOL_CONTRACTS, ReadAttentionOutput, ReadRoomOutput } from "../protocol/contract.js";
+import {
+  CommentPinOutput,
+  MCP_TOOL_CONTRACTS,
+  ProposeRippleOutput,
+  ReadAttentionOutput,
+  ReadCompareOutput,
+  ReadRoomOutput,
+  RecordReviewVerdictOutput,
+  ReplyCommentOutput,
+  RequestReviewOutput,
+} from "../protocol/contract.js";
 import { HmacTokenVerifier } from "../auth/token.js";
 
 const NOW = "2026-12-15T10:00:00.000Z";
@@ -222,7 +235,11 @@ const revisions: Revision[] = [
   }),
 ];
 
-const comments: PinComment[] = [
+/**
+ * Seed pin comments. `startFixtureRoomServer` copies these per server, so a
+ * comment pinned in one test can never be read (or answered) in another.
+ */
+const seedComments: PinComment[] = [
   PinComment.parse({
     id: "cmt_clean1",
     roomId: ROOM_A,
@@ -247,7 +264,8 @@ const comments: PinComment[] = [
   }),
 ];
 
-const reviews: ReviewRequest[] = [
+/** Seed reviews, copied per server like the comments. */
+const seedReviews: ReviewRequest[] = [
   ReviewRequest.parse({
     id: REVIEW_SEED,
     roomId: ROOM_A,
@@ -266,8 +284,9 @@ const reviews: ReviewRequest[] = [
  * An open proposal from the sponsor's agent on the brief the sponsor owns: the
  * "your proposal is waiting for a human decision" attention entry. Seeded, not
  * created by a tool call, so a read never depends on a write in the same rig.
+ * Copied per server like the comments.
  */
-const proposals: Proposal[] = [
+const seedProposals: Proposal[] = [
   Proposal.parse({
     id: PROPOSAL_SEED,
     roomId: ROOM_A,
@@ -361,7 +380,12 @@ function lastChangeIn(roomId: string): Map<string, number> {
  * authority's query: reviews naming the sponsor as reviewer, and open proposals
  * on cards the sponsor owns. Ordered as the authority orders them.
  */
-function attentionEntries(roomId: string, sponsorId: string): AttentionEntry[] {
+function attentionEntries(
+  roomId: string,
+  sponsorId: string,
+  proposals: readonly Proposal[],
+  reviews: readonly ReviewRequest[],
+): AttentionEntry[] {
   const owned = new Set(cards.filter((card) => card.roomId === roomId && card.ownerSponsorId === sponsorId).map((card) => card.id));
   const entries: AttentionEntry[] = [];
 
@@ -426,6 +450,16 @@ function errorBody(status: number, code: string, message: string): Record<string
   return { type: "error", status, code, message, retryable: status >= 500 };
 }
 
+/**
+ * The fixture's causal edges are implicit (it stores no edge rows), so a ripple
+ * origin names one by a deterministic id derived from the two cards it joins:
+ * `obj_brief1` -> `obj_proto1` is `edg_brief1proto1`. Stable across calls, and a
+ * legal `EdgeId` without inventing a counter the fixture does not have.
+ */
+function edgeIdBetween(fromObjectId: string, toObjectId: string): string {
+  return `edg_${fromObjectId.slice(4)}${toObjectId.slice(4)}`;
+}
+
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk as Buffer);
@@ -438,6 +472,12 @@ export async function startFixtureRoomServer(options: FixtureOptions): Promise<F
   const verifier = new HmacTokenVerifier({ secret: options.secret, now: options.now });
   const requests: RecordedRequest[] = [];
   const extraCards: Card[] = [];
+  // The mutable store is per server: two rigs in one test file are two room
+  // authorities, and a write in one must never be readable in the other. Ids are
+  // per-server counters too, so a shared array would hand a reply the wrong parent.
+  const comments: PinComment[] = [...seedComments];
+  const reviews: ReviewRequest[] = [...seedReviews];
+  const proposals: Proposal[] = [...seedProposals];
   let created = 0;
 
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -542,7 +582,7 @@ export async function startFixtureRoomServer(options: FixtureOptions): Promise<F
               const own = revisions.filter((revision) => revision.objectId === objectId);
               return own.at(-1)?.revisionId ?? null;
             };
-            const mine = attentionEntries(roomId, token.sponsorId);
+            const mine = attentionEntries(roomId, token.sponsorId, proposals, reviews);
             const attentionCount = (objectId: string): number =>
               mine.filter((entry) => entry.objectId === objectId).length;
 
@@ -578,7 +618,7 @@ export async function startFixtureRoomServer(options: FixtureOptions): Promise<F
                 sponsorId: token.sponsorId,
                 actor,
                 seq: head,
-                entries: attentionEntries(roomId, token.sponsorId).map((entry) => ({
+                entries: attentionEntries(roomId, token.sponsorId, proposals, reviews).map((entry) => ({
                   seq: lastChange.get(entry.objectId) ?? 0,
                   entry,
                 })),
@@ -712,9 +752,48 @@ export async function startFixtureRoomServer(options: FixtureOptions): Promise<F
           }
           case "request_review": {
             const objectId = input["objectId"] as string;
-            const reviewerSponsorId = input["reviewerSponsorId"] as string;
+            const reviewerSponsorId = input["reviewerSponsorId"] as string | undefined;
+            const reviewerAgentSessionId = input["reviewerAgentSessionId"] as string | undefined;
             if (!roomCards.some((card) => card.id === objectId)) {
               reply(404, errorBody(404, "not-found", "No such object in this room."));
+              return;
+            }
+            if (reviewerSponsorId !== undefined && reviewerAgentSessionId !== undefined) {
+              reply(
+                400,
+                errorBody(400, "invalid", "Name the reviewer as a sponsor or as one agent session, not both."),
+              );
+              return;
+            }
+            if (reviewerAgentSessionId !== undefined) {
+              // The fixture knows exactly one agent session, and it belongs to
+              // SPONSOR_A; any other id is not a session this room can resolve.
+              if (reviewerAgentSessionId !== AGENT_SESSION) {
+                reply(404, errorBody(404, "not-found", "No such agent session in this room."));
+                return;
+              }
+              created += 1;
+              const review = ReviewRequest.parse({
+                id: `rvw_new${created}`,
+                roomId,
+                objectId,
+                revisionId: input["revisionId"],
+                requestedBy: actor,
+                reviewerSponsorId: SPONSOR_A,
+                verdict: "pending",
+                findings: [],
+                createdAt: NOW,
+                decidedAt: null,
+              });
+              reviews.push(review);
+              reply(200, RequestReviewOutput.parse({ review, reviewerAgentSessionId }));
+              return;
+            }
+            if (reviewerSponsorId === undefined) {
+              reply(
+                400,
+                errorBody(400, "invalid", "Name the reviewer as reviewerSponsorId or reviewerAgentSessionId."),
+              );
               return;
             }
             if (!roomSponsors.some((sponsor) => sponsor.id === reviewerSponsorId)) {
@@ -735,7 +814,296 @@ export async function startFixtureRoomServer(options: FixtureOptions): Promise<F
               decidedAt: null,
             });
             reviews.push(review);
-            reply(200, { review });
+            reply(200, RequestReviewOutput.parse({ review, reviewerAgentSessionId: null }));
+            return;
+          }
+          case "comment_pin": {
+            const objectId = input["objectId"] as string;
+            const revisionId = input["revisionId"] as string;
+            if (!roomCards.some((card) => card.id === objectId)) {
+              reply(404, errorBody(404, "not-found", "No such object in this room."));
+              return;
+            }
+            if (
+              !revisions.some(
+                (revision) => revision.revisionId === revisionId && revision.objectId === objectId,
+              )
+            ) {
+              reply(400, errorBody(400, "invalid", "The revision is not one of this card's revisions."));
+              return;
+            }
+            created += 1;
+            const comment = PinComment.parse({
+              id: `cmt_new${created}`,
+              roomId,
+              anchor: { objectId, revisionId, x: input["x"], y: input["y"] },
+              author: actor,
+              body: input["body"],
+              parentCommentId: null,
+              resolved: false,
+              createdAt: NOW,
+              updatedAt: NOW,
+            });
+            comments.push(comment);
+            reply(200, CommentPinOutput.parse({ comment }));
+            return;
+          }
+          case "reply_comment": {
+            const commentId = input["commentId"] as string;
+            const parent = comments.find(
+              (comment) => comment.id === commentId && comment.roomId === roomId,
+            );
+            if (!parent) {
+              reply(404, errorBody(404, "not-found", "No such comment in this room."));
+              return;
+            }
+            created += 1;
+            const comment = PinComment.parse({
+              id: `cmt_new${created}`,
+              roomId,
+              // The reply's anchor is the parent's, read server-side: a reply can
+              // never be pinned somewhere the conversation is not.
+              anchor: parent.anchor,
+              author: actor,
+              body: input["body"],
+              parentCommentId: parent.id,
+              resolved: false,
+              createdAt: NOW,
+              updatedAt: NOW,
+            });
+            comments.push(comment);
+            reply(200, ReplyCommentOutput.parse({ comment }));
+            return;
+          }
+          case "record_review_verdict": {
+            const reviewId = input["reviewId"] as string;
+            const stored = reviews.find(
+              (review) => review.id === reviewId && review.roomId === roomId,
+            );
+            if (!stored) {
+              reply(404, errorBody(404, "not-found", "No such review in this room."));
+              return;
+            }
+            if (stored.reviewerSponsorId !== token.sponsorId) {
+              reply(
+                403,
+                errorBody(403, "forbidden", "Only the named reviewer may record this review's verdict."),
+              );
+              return;
+            }
+            const verdict = input["verdict"] as "changes_suggested" | "looks_good" | "approved";
+            // The room stores two verdicts: `looks_good` is recorded as `approved`.
+            // An agent's `approved` never reaches here (the edge guard refuses it).
+            const recorded = verdict === "changes_suggested" ? "changes_suggested" : "approved";
+            const updated = ReviewRequest.parse({
+              ...stored,
+              verdict: recorded,
+              findings: input["findings"],
+              decidedAt: NOW,
+            });
+            reviews[reviews.indexOf(stored)] = updated;
+            reply(200, RecordReviewVerdictOutput.parse({ review: updated, recordedVerdict: recorded }));
+            return;
+          }
+          case "read_compare": {
+            const proposalId = input["proposalId"] as string | undefined;
+            if (proposalId !== undefined) {
+              const proposal = proposals.find(
+                (candidate) => candidate.id === proposalId && candidate.roomId === roomId,
+              );
+              if (!proposal) {
+                reply(404, errorBody(404, "not-found", "No such proposal in this room."));
+                return;
+              }
+              const baseRevision = revisions.find(
+                (revision) => revision.revisionId === proposal.baseRevisionId,
+              );
+              if (!baseRevision) {
+                reply(404, errorBody(404, "not-found", "No such base revision for this proposal."));
+                return;
+              }
+              reply(
+                200,
+                ReadCompareOutput.parse({
+                  comparison: ProposalComparison.parse({
+                    objectId: proposal.objectId,
+                    baseRevision,
+                    proposal,
+                    diff: diffCardContent(baseRevision.payload, proposal.payload),
+                  }),
+                }),
+              );
+              return;
+            }
+            const objectId = input["objectId"] as string | undefined;
+            const leftRevisionId = input["leftRevisionId"] as string | undefined;
+            const rightRevisionId = input["rightRevisionId"] as string | undefined;
+            if (objectId === undefined || leftRevisionId === undefined || rightRevisionId === undefined) {
+              reply(
+                400,
+                errorBody(
+                  400,
+                  "invalid",
+                  "Compare needs objectId, leftRevisionId and rightRevisionId, or a proposalId.",
+                ),
+              );
+              return;
+            }
+            const left = revisions.find(
+              (revision) =>
+                revision.revisionId === leftRevisionId && revision.objectId === objectId,
+            );
+            const right = revisions.find(
+              (revision) =>
+                revision.revisionId === rightRevisionId && revision.objectId === objectId,
+            );
+            if (!left || !right) {
+              reply(404, errorBody(404, "not-found", "No such revision of this object in this room."));
+              return;
+            }
+            reply(
+              200,
+              ReadCompareOutput.parse({
+                comparison: RevisionComparison.parse({
+                  objectId,
+                  left,
+                  right,
+                  diff: diffCardContent(left.payload, right.payload),
+                }),
+              }),
+            );
+            return;
+          }
+          case "propose_ripple": {
+            const direction = input["direction"] as "forward" | "reverse";
+            if (direction === "forward") {
+              const sourceObjectId = input["sourceObjectId"] as string | undefined;
+              const sourceRevisionId = input["sourceRevisionId"] as string | undefined;
+              if (sourceObjectId === undefined || sourceRevisionId === undefined) {
+                reply(
+                  400,
+                  errorBody(400, "invalid", "A forward ripple names sourceObjectId and sourceRevisionId."),
+                );
+                return;
+              }
+              if (input["commentId"] !== undefined) {
+                reply(400, errorBody(400, "invalid", "A forward ripple is not driven by a comment."));
+                return;
+              }
+              if (!roomCards.some((card) => card.id === sourceObjectId)) {
+                reply(404, errorBody(404, "not-found", "No such object in this room."));
+                return;
+              }
+              if (
+                !revisions.some(
+                  (revision) =>
+                    revision.revisionId === sourceRevisionId && revision.objectId === sourceObjectId,
+                )
+              ) {
+                reply(404, errorBody(404, "not-found", "No such revision of this object in this room."));
+                return;
+              }
+              const drafted: Proposal[] = [];
+              for (const dependent of roomCards) {
+                if (dependent.id === sourceObjectId) continue;
+                if (dependent.type !== "prototype" && dependent.type !== "tasks") continue;
+                const head = revisions.filter((revision) => revision.objectId === dependent.id).at(-1);
+                if (!head) continue;
+                created += 1;
+                const proposal = Proposal.parse({
+                  id: `prp_new${created}`,
+                  roomId,
+                  objectId: dependent.id,
+                  baseRevisionId: head.revisionId,
+                  payload: {
+                    ...head.payload,
+                    title: `Reconcile: ${(head.payload as { title: string }).title}`,
+                  },
+                  author: actor,
+                  origin: {
+                    kind: "forward-ripple",
+                    sourceObjectId,
+                    sourceRevisionId,
+                    edgeId: edgeIdBetween(sourceObjectId, dependent.id),
+                  },
+                  status: "open",
+                  createdAt: NOW,
+                  updatedAt: NOW,
+                });
+                proposals.push(proposal);
+                drafted.push(proposal);
+              }
+              reply(
+                200,
+                ProposeRippleOutput.parse({
+                  direction,
+                  proposals: drafted,
+                  createdProposalIds: drafted.map((proposal) => proposal.id),
+                }),
+              );
+              return;
+            }
+            const commentId = input["commentId"] as string | undefined;
+            if (commentId === undefined) {
+              reply(400, errorBody(400, "invalid", "A reverse ripple names the commentId being promoted."));
+              return;
+            }
+            if (input["sourceObjectId"] !== undefined || input["sourceRevisionId"] !== undefined) {
+              reply(
+                400,
+                errorBody(400, "invalid", "A reverse ripple is driven by a comment, not a source revision."),
+              );
+              return;
+            }
+            const comment = comments.find(
+              (candidate) => candidate.id === commentId && candidate.roomId === roomId,
+            );
+            if (!comment) {
+              reply(404, errorBody(404, "not-found", "No such comment in this room."));
+              return;
+            }
+            if (comment.anchor.objectId === null || comment.anchor.revisionId === null) {
+              reply(400, errorBody(400, "invalid", "The comment is not pinned to a revision."));
+              return;
+            }
+            const drafted: Proposal[] = [];
+            for (const dependent of roomCards) {
+              if (dependent.type !== "brief" && dependent.type !== "tasks") continue;
+              const head = revisions.filter((revision) => revision.objectId === dependent.id).at(-1);
+              if (!head) continue;
+              created += 1;
+              const proposal = Proposal.parse({
+                id: `prp_new${created}`,
+                roomId,
+                objectId: dependent.id,
+                baseRevisionId: head.revisionId,
+                payload: {
+                  ...head.payload,
+                  title: `Promote: ${(head.payload as { title: string }).title}`,
+                },
+                author: actor,
+                origin: {
+                  kind: "reverse-ripple",
+                  sourceObjectId: comment.anchor.objectId,
+                  sourceRevisionId: comment.anchor.revisionId,
+                  edgeId: edgeIdBetween(dependent.id, comment.anchor.objectId),
+                  commentId: comment.id,
+                },
+                status: "open",
+                createdAt: NOW,
+                updatedAt: NOW,
+              });
+              proposals.push(proposal);
+              drafted.push(proposal);
+            }
+            reply(
+              200,
+              ProposeRippleOutput.parse({
+                direction,
+                proposals: drafted,
+                createdProposalIds: drafted.map((proposal) => proposal.id),
+              }),
+            );
             return;
           }
           case "read_outcome": {

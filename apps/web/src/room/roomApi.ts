@@ -13,6 +13,8 @@ import {
   Proposal as ProposalSchema,
   Revision,
   RevisionId,
+  RoomState as RoomStateSchema,
+  type JsonValue,
   RippleResponse,
   Trial,
   Variant,
@@ -27,6 +29,7 @@ import {
   type PrototypeContent,
   type RippleResponse as RippleResponseValue,
   type RoomId,
+  type RoomState,
   type SharedRevisionPayload,
   type StaleBaseConflict,
 } from '@kiln/protocol';
@@ -76,7 +79,7 @@ export class RoomApi {
     private readonly token: string,
   ) {}
 
-  private async call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  private async call<T>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<T> {
     const response = await fetch(`${this.origin}${path}`, {
       method,
       headers: {
@@ -123,6 +126,25 @@ export class RoomApi {
   async snapshot(): Promise<{ revisions: Revision[]; cards: Card[] }> {
     const body = await this.call<{ revisions: unknown[]; cards: unknown[] }>('GET', `/rooms/${this.roomId}`);
     return { revisions: Revision.array().parse(body.revisions), cards: CardSchema.array().parse(body.cards) };
+  }
+
+  /**
+   * Writes one card's live state. `null` removes the key, which is the room's own
+   * convention, so a caller never has to distinguish "remove" from "store null".
+   *
+   * The answer is the whole room state; the browser does not need it, because the
+   * authority also publishes a snapshot carrying the new `stateSeq`, and applying
+   * both would race. It is returned so a caller can use it when there is no socket.
+   */
+  async writeState(cardId: string, patch: Record<string, JsonValue | null>): Promise<RoomState> {
+    const body = await this.call<{ state: unknown }>('PUT', `/rooms/${this.roomId}/state`, { cardId, patch });
+    return RoomStateSchema.parse(asRecord(body, 'state response')['state']);
+  }
+
+  /** One card's slice of the live state, for a tab that joined before a write landed. */
+  async readState(): Promise<RoomState> {
+    const body = await this.call<{ state: unknown }>('GET', `/rooms/${this.roomId}/state`);
+    return RoomStateSchema.parse(asRecord(body, 'state response')['state']);
   }
 
   async createBranch(objectId: string, name: string, fromRevisionId: RevisionId): Promise<Branch> {

@@ -26,7 +26,9 @@ Every step prints `PASS` or `FAIL` with its exit code and wall clock, then the r
 | `KILN_TMPDIR` | `/tmp` | Where the temp clone is created |
 | `KILN_KEEP` | `0` | `1` keeps the temp directory for debugging |
 
-Requires Node 26 and pnpm 10 (`packageManager` pins pnpm; the run above was measured on Node v26.13.1, pnpm 10.0.0).
+Requires Node 26 and pnpm 10 (`packageManager` pins pnpm; the run above was measured on Node v26.13.1, pnpm 10.0.0): **14.9 s wall clock**, 8 of 8 steps, on a warm pnpm store. With an empty store the same run takes 23.3 s, almost all of it `pnpm build`.
+
+The step that moves most is the build: it went from 7.4 s to 8.5 s as the workspace grew. Nothing else drifted by more than a few hundred milliseconds.
 
 ## Running it by hand
 
@@ -125,7 +127,8 @@ pnpm --filter @kiln/server seed:demo
 Agents reach Kiln over MCP. The authority already mounts the same eight tools at `POST /mcp`; the standalone server exposes them over stdio or Streamable HTTP.
 
 ```bash
-# stdio (what an MCP client launches)
+# stdio, from a checkout (there is no published stdio package — the modal offers
+# the Streamable HTTP endpoint instead)
 KILN_SERVER_URL=http://127.0.0.1:8787 pnpm --filter @kiln/mcp-server start
 
 # Streamable HTTP on 127.0.0.1:8788/mcp

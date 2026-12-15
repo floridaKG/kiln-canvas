@@ -1,7 +1,8 @@
 import type { TaskRow } from '@kiln/protocol';
 import type { NodeProps } from '@xyflow/react';
 import type { CardNode } from '../projection';
-import { ActorChip, CardTypeBadge, StaleBadge } from '../badges';
+import { ActorChip, CardTypeBadge, StaleBadge, StaleNotice } from '../badges';
+import { useRoomActions } from '../context';
 import { cn } from '../../lib/cn';
 
 const STATUS_STYLE: Record<TaskRow['status'], { label: string; pill: string; dot: string }> = {
@@ -27,6 +28,7 @@ function OwnerChip({ row }: { row: TaskRow }) {
 
 export function TasksNode({ data, selected }: NodeProps<CardNode>) {
   const { card } = data;
+  const { rippleForward } = useRoomActions();
   if (card.type !== 'tasks') return null;
   const done = card.rows.filter((row) => row.status === 'done').length;
   return (
@@ -36,11 +38,20 @@ export function TasksNode({ data, selected }: NodeProps<CardNode>) {
         <h2 className="min-w-0 flex-1 truncate font-display text-[16px] font-semibold leading-tight">
           {card.title}
         </h2>
-        {data.stale ? <StaleBadge /> : null}
+        {data.stale ? <StaleBadge reason={data.staleReason} /> : null}
         <span className="font-mono text-[10px] text-ink-faint">
           {done}/{card.rows.length}
         </span>
       </header>
+      {data.stale ? (
+        <StaleNotice
+          reason={data.staleReason}
+          busy={data.rippleBusy}
+          error={data.rippleError}
+          canRipple={data.canRipple}
+          onRipple={() => rippleForward(card.id)}
+        />
+      ) : null}
       <div className="card-body">
         <ul className="divide-y divide-rule-soft">
           {card.rows.map((row) => {

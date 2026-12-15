@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 import type { ChecklistItem } from '@kiln/protocol';
 import type { NodeProps } from '@xyflow/react';
 import type { CardNode } from '../projection';
-import { CardTypeBadge, StaleBadge } from '../badges';
+import { CardTypeBadge, StaleBadge, StaleNotice } from '../badges';
+import { useRoomActions } from '../context';
 
 function Checklist({ title, items }: { title: string; items: readonly ChecklistItem[] }) {
   if (items.length === 0) return null;
@@ -100,6 +101,7 @@ function inline(text: string): ReactNode {
 
 export function BriefNode({ data, selected }: NodeProps<CardNode>) {
   const { card } = data;
+  const { rippleForward } = useRoomActions();
   if (card.type !== 'brief') return null;
   return (
     <article className={`card-frame${selected ? ' is-selected' : ''}${data.stale ? ' is-stale' : ''}`}>
@@ -108,8 +110,17 @@ export function BriefNode({ data, selected }: NodeProps<CardNode>) {
         <h2 className="min-w-0 flex-1 truncate font-display text-[16px] font-semibold leading-tight">
           {card.title}
         </h2>
-        {data.stale ? <StaleBadge /> : null}
+        {data.stale ? <StaleBadge reason={data.staleReason} /> : null}
       </header>
+      {data.stale ? (
+        <StaleNotice
+          reason={data.staleReason}
+          busy={data.rippleBusy}
+          error={data.rippleError}
+          canRipple={data.canRipple}
+          onRipple={() => rippleForward(card.id)}
+        />
+      ) : null}
       <div className="card-body">
         <div className="px-4 py-3">
           <MarkdownBody markdown={card.bodyMarkdown} />

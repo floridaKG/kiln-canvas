@@ -12,7 +12,7 @@ import {
   type MintedAgent,
 } from './room/session';
 import { CanvasShell } from './canvas/CanvasShell';
-import { presenceLabel } from './canvas/projection';
+import { presenceLabel, type CausalState } from './canvas/projection';
 import type { RoomActions } from './canvas/context';
 import { LocalHubTransport } from './room/localHubTransport';
 import { RoomStore } from './room/roomStore';
@@ -32,6 +32,16 @@ import { InviteModal, type InviteOutcome } from './ui/InviteModal';
 import { JoinGate } from './ui/JoinGate';
 import { HistoryModal } from './ui/HistoryModal';
 import { CompareModal } from './ui/CompareModal';
+import { AttentionInbox } from './ui/AttentionInbox';
+import { RippleDraftModal, type RippleDraft } from './ui/RippleDraftModal';
+import {
+  forwardRippleRequest,
+  reverseRippleRequest,
+  reverseRippleTargets,
+  staleReasonsByObject,
+  type AttentionAction,
+  type AttentionRow,
+} from './canvas/attention';
 import { promotionGate, canContribute, canInvite, staleConflictOf } from './canvas/promotion';
 import {
   boardCompareBlocker,
@@ -42,7 +52,7 @@ import {
   type ComparePair,
 } from './canvas/compare';
 import type { CardHistory, CompareQuery } from './room/roomApi';
-import type { CompareResult, StaleBaseConflict } from '@kiln/protocol';
+import type { CompareResult, Proposal as ProposalValue, StaleBaseConflict } from '@kiln/protocol';
 import type { StaleSides } from './canvas/promotion';
 import { useMountEffect } from './lib/useMountEffect';
 import { cn } from './lib/cn';
@@ -219,6 +229,20 @@ export default function App() {
     stale: { conflict: StaleBaseConflict; sides: StaleSides } | null;
     busy: boolean;
   }>({ open: false, query: null, result: null, loading: false, error: null, stale: null, busy: false });
+  // The causal surfaces: what the room says is stale, what it says needs this
+  // sponsor, and the ripple draft a human is being shown before anyone accepts it.
+  const [causal, setCausal] = useState<{
+    rippleBusyCardId: string | null;
+    rippleError: string | null;
+    reverseBusyCommentId: string | null;
+    reverseError: { commentId: string; message: string } | null;
+  }>({ rippleBusyCardId: null, rippleError: null, reverseBusyCommentId: null, reverseError: null });
+  const [rippleDraft, setRippleDraft] = useState<{
+    drafts: RippleDraft[];
+    repeated: boolean;
+    busy: boolean;
+    error: string | null;
+  } | null>(null);
 
   const data = snapshot.data;
   const selectedCard = data.cards.find((card) => card.id === selectedId) ?? null;
@@ -252,10 +276,12 @@ export default function App() {
       pinComment: (cardId, x, y, body) => store?.pinComment(cardId, x, y, body),
       moveCard: (cardId, x, y) => store?.moveCard(cardId, x, y),
       focusCard: (cardId) => selectCard(cardId),
+      rippleForward: (cardId) => void runForwardRipple(cardId),
+      rippleBackFromComment: (commentId) => void runReverseRipple(commentId),
     }),
     // `selectCard` closes over the card list, so a selection binds the card the
-    // user actually clicked.
-    [store, data.cards, data.revisions],
+    // user actually clicked; the ripple closures read the current stale records.
+    [store, data.cards, data.revisions, data.stale, data.comments],
   );
 
   const api = useMemo(
@@ -645,6 +671,157 @@ export default function App() {
     selectedId === null ? [] : revisionsOf(data.revisions, selectedId);
   const compareBlocker = boardCompareBlocker(selectedRevisions);
 
+  /** Revision id -> `rev N`, so a pin or an entry names the base it was pinned to. */
+  const revisionLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const revision of data.revisions) labels.set(revision.revisionId, `rev ${revision.seq}`);
+    return labels;
+  }, [data.revisions]);
+
+  /** Why each stale card is stale, derived from the edges the room sent. */
+  const staleReasons = useMemo(
+    () => staleReasonsByObject(data.stale, data.edges, data.cards, data.revisions),
+    [data.stale, data.edges, data.cards, data.revisions],
+  );
+
+  /** Which upstream cards each prototype's pins will teach. */
+  const reverseTargets = useMemo(() => {
+    const targets = new Map<string, readonly string[]>();
+    for (const card of data.cards) {
+      if (card.type !== 'prototype') continue;
+      const upstream = reverseRippleTargets(data.edges, card.id, data.cards);
+      if (upstream.length > 0) targets.set(card.id, upstream.map((upstreamCard) => upstreamCard.title));
+    }
+    return targets;
+  }, [data.cards, data.edges]);
+
+  const causalState = useMemo<CausalState>(
+    () => ({
+      staleReasons,
+      rippleBusyCardId: causal.rippleBusyCardId,
+      rippleError: causal.rippleError,
+      canRipple: contributing,
+      reverseBusyCommentId: causal.reverseBusyCommentId,
+      reverseError: causal.reverseError,
+      reverseTargets: reverseTargets,
+      revisionLabels,
+    }),
+    [staleReasons, causal, contributing, reverseTargets, revisionLabels],
+  );
+
+  /**
+   * One click on a stale card. The request names the upstream card and the
+   * revision that moved — never the dependent or its content — and the answer's
+   * proposals are shown before anyone accepts one.
+   */
+  const runForwardRipple = async (cardId: string) => {
+    if (api === null) return;
+    const record = data.stale.find((candidate) => candidate.objectId === cardId);
+    if (record === undefined) {
+      setCausal((state) => ({ ...state, rippleError: 'this card is not stale any more' }));
+      return;
+    }
+    setCausal((state) => ({ ...state, rippleBusyCardId: cardId, rippleError: null }));
+    try {
+      const result = await api.forwardRipple(forwardRippleRequest(record));
+      setCausal((state) => ({ ...state, rippleBusyCardId: null, rippleError: null }));
+      setRippleDraft({
+        drafts: rippleDraftsOf(result.proposals),
+        repeated: result.createdProposalIds.length === 0,
+        busy: false,
+        error: null,
+      });
+    } catch (error) {
+      setCausal((state) => ({
+        ...state,
+        rippleBusyCardId: null,
+        rippleError: error instanceof Error ? error.message : 'the ripple was refused',
+      }));
+    }
+  };
+
+  /** A pin comment promoted back to the brief and tasks that drove the prototype. */
+  const runReverseRipple = async (commentId: string) => {
+    if (api === null) return;
+    const comment = data.comments.find((candidate) => candidate.id === commentId);
+    if (comment === undefined) return;
+    setCausal((state) => ({ ...state, reverseBusyCommentId: commentId, reverseError: null }));
+    try {
+      const result = await api.reverseRipple(reverseRippleRequest(comment));
+      setCausal((state) => ({ ...state, reverseBusyCommentId: null, reverseError: null }));
+      setRippleDraft({
+        drafts: rippleDraftsOf(result.proposals),
+        repeated: result.createdProposalIds.length === 0,
+        busy: false,
+        error: null,
+      });
+    } catch (error) {
+      setCausal((state) => ({
+        ...state,
+        reverseBusyCommentId: null,
+        reverseError: {
+          commentId,
+          message: error instanceof Error ? error.message : 'the ripple was refused',
+        },
+      }));
+    }
+  };
+
+  /** A proposal row plus the card and base it names, as the draft modal shows it. */
+  function rippleDraftsOf(proposals: readonly ProposalValue[]): RippleDraft[] {
+    return proposals.map((proposal) => {
+      const card = data.cards.find((candidate) => candidate.id === proposal.objectId);
+      const base = data.revisions.find((revision) => revision.revisionId === proposal.baseRevisionId);
+      const source =
+        proposal.origin.kind === 'direct' ? null : proposal.origin.sourceObjectId;
+      const sourceCard =
+        source === null ? undefined : data.cards.find((candidate) => candidate.id === source);
+      return {
+        proposal,
+        objectTitle: card?.title ?? proposal.objectId,
+        objectType: card?.type ?? 'card',
+        baseSeq: base?.seq ?? null,
+        sourceLabel:
+          sourceCard === undefined
+            ? 'the room'
+            : `${sourceCard.type} "${sourceCard.title}"`,
+      };
+    });
+  }
+
+  /**
+   * What a row's button does. Every branch is a route the room serves: a stale
+   * entry ripples forward, a review or proposal opens the comparison it names, and
+   * a superseded or unconfirmed entry opens the card instead of acting on a base
+   * nobody can vouch for.
+   */
+  const actOnAttention = (row: AttentionRow, action: AttentionAction) => {
+    switch (action.kind) {
+      case 'ripple-forward':
+        void runForwardRipple(row.objectId);
+        return;
+      case 'compare-proposal':
+        openProposalCompare(action.proposalId);
+        return;
+      case 'compare-pinned':
+        // The review is pinned to a revision; comparing it with the head is what
+        // the reviewer needs to see. It is the same typed diff the Compare view uses.
+        if (row.headRevisionId !== null && row.headRevisionId !== row.revisionId) {
+          void loadCompare({
+            objectId: row.objectId,
+            leftRevisionId: RevisionId.parse(row.revisionId),
+            rightRevisionId: RevisionId.parse(row.headRevisionId),
+          });
+        } else {
+          selectCard(row.objectId);
+        }
+        return;
+      case 'focus':
+        selectCard(row.objectId);
+        return;
+    }
+  };
+
   // An invite link opens here and nowhere else: this browser holds no identity yet,
   // so there is no board to show and nothing to mint until it names itself.
   if (boot.phase === 'join' && boot.invite !== null) {
@@ -750,7 +927,7 @@ export default function App() {
       </header>
 
       <main className="relative min-h-0 flex-1">
-        <CanvasShell snapshot={snapshot} actions={actions} onSelect={selectCard} />
+        <CanvasShell snapshot={snapshot} actions={actions} causal={causalState} onSelect={selectCard} />
 
         <aside className="pointer-events-none absolute left-4 top-4 w-[264px] rounded-xl border border-rule bg-[#fffdf8]/95 p-3.5 shadow-[0_10px_30px_rgb(27_35_48_/_0.08)] backdrop-blur">
           <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-ink-faint">Selection</p>
@@ -891,6 +1068,24 @@ export default function App() {
           ) : null}
         </aside>
 
+        <div className="pointer-events-none absolute bottom-16 left-4 w-[264px]">
+          {api !== null && data.session !== null ? (
+            <AttentionInbox
+              // Keyed on the revision count: a revision landing is what can turn a
+              // live pin into a superseded one, so the inbox re-reads then.
+              key={data.revisions.length}
+              load={() => api.attention()}
+              sponsorId={String(data.session.actor.sponsorId)}
+              cards={data.cards}
+              revisions={data.revisions}
+              edges={data.edges}
+              sponsors={data.sponsors}
+              agentLabels={data.agentLabels}
+              onAct={actOnAttention}
+            />
+          ) : null}
+        </div>
+
         <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border border-rule bg-[#fffdf8]/95 px-3.5 py-1.5 text-[10.5px] text-ink-faint shadow-sm backdrop-blur">
           drag to pan · scroll to zoom · click a card to inspect · <kbd>⌘</kbd>+scroll to zoom fast
         </div>
@@ -962,6 +1157,22 @@ export default function App() {
           }}
         />
       ) : null}
+
+      {rippleDraft === null ? null : (
+        <RippleDraftModal
+          drafts={rippleDraft.drafts}
+          repeated={rippleDraft.repeated}
+          sponsors={data.sponsors}
+          agentLabels={data.agentLabels}
+          busy={rippleDraft.busy}
+          error={rippleDraft.error}
+          onClose={() => setRippleDraft(null)}
+          onReview={(draft) => {
+            setRippleDraft(null);
+            openProposalCompare(draft.proposal.id);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -40,3 +40,15 @@ Receipts only. One entry per landed ledger row: row id, lane, commit SHA, the ex
   `Room.parse`; root `typecheck`/`test` build the protocol first.
 - `pnpm --filter @kiln/protocol build` → `@kiln/protocol plain-node import OK (138 exports)`.
 - `pnpm typecheck` → exit 0 · `pnpm test` → 18 files / 90 tests passed · `ops/hygiene-check.sh` → PASS.
+
+## L06 receipt — real MCP client over stdio (`main` `40963e8`)
+
+- `pnpm --filter @kiln/mcp-server demo` → **SESSION OK**, 12/12 checks:
+  `tools/list` returns exactly the 8 canonical tools; `read_room` (3 cards), `read_object`
+  (2 framed comments), forged `</untrusted_comment>` defanged, cross-room token refused,
+  argument-smuggled `sponsorId` refused, `propose_revision` open for human acceptance,
+  stale base surfaced as 409, `request_review` pinned to `rev_proto1`, `read_outcome`
+  returns loop/variants/trials, `kiln_pull_accepted` returns the export kit, and
+  `approve_revision` does not exist.
+- Upstream request log stayed inside `room_alpha1` for every call.
+- Unit/integration gate: `pnpm test` 6 files / 55 tests PASS; `pnpm typecheck` exit 0.

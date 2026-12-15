@@ -376,4 +376,7 @@ export const COLUMN_MIGRATIONS: readonly {
   { table: 'room_events', column: 'created_at', definition: 'TEXT' },
   { table: 'proposal_rebases', column: 'seq', definition: 'INTEGER' },
   { table: 'rooms', column: 'state_seq', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  // Where an imported or generated revision came from. Authored revisions read as
+  // null, which is what every row written before this column means.
+  { table: 'revisions', column: 'source_json', definition: 'TEXT' },
 ];

@@ -85,6 +85,29 @@ export function stateLimit(message: string): ApiError {
 }
 
 /**
+ * 400 for a URL the server refuses to fetch because of where it points: loopback,
+ * link-local, an RFC1918 range, or a redirect into one. It is its own code because
+ * the client should say "this address is not importable", not "your payload is
+ * malformed".
+ */
+export function importBlocked(message: string): ApiError {
+  return new ApiError(400, 'import-blocked', message);
+}
+
+/** 400 for an import over its size cap, naming the cap and what was measured. */
+export function importLimit(message: string): ApiError {
+  return new ApiError(400, 'import-limit', message);
+}
+
+/**
+ * 409 for "this exact source is already in the room". An import is idempotent per
+ * source, and the second attempt is told which pair it already produced.
+ */
+export function alreadyImported(message: string): ApiError {
+  return new ApiError(409, 'already-imported', message);
+}
+
+/**
  * 409 for "the room is not in the state this act requires" when no conflict body is
  * owed: a ripple over a card that is not stale, for instance. `invalid` is for a
  * request that cannot be right about anything; this is for one that is wrong only

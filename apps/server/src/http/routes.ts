@@ -47,6 +47,7 @@ import {
   RestoreRevisionBody,
   ReverseRippleBody,
   CompilePrototypeBody,
+  ImportSourceBody,
   SetProviderBody,
   StatePatchBody,
   SynthesizeBody,
@@ -310,6 +311,22 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
         );
         return result.status === 'failed' ? { status: 400, body: result } : ok(result);
       },
+    },
+    {
+      // Drop what the team already has into the room: a pasted PRD, a page fetched
+      // server-side under the SSRF rules, or a note. Lands a brief and a prototype
+      // drafted from it, or the brief alone with a named reason.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'import'],
+      auth: 'required',
+      handler: async ({ params, body, session }) =>
+        created(
+          await authority.importSource(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ImportSourceBody.parse(body ?? {}),
+          ),
+        ),
     },
     {
       // The vendored browser runtime: React, its renderers, Recharts and lucide, bundled

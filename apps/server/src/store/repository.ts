@@ -486,8 +486,8 @@ export class Repository {
   insertRevision(revision: Revision, roomId: RoomId): void {
     this.run(
       `INSERT INTO revisions (revision_id, room_id, object_id, parent_revision_id, seq,
-                              author_json, payload_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                              author_json, payload_json, source_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       revision.revisionId,
       roomId,
       revision.objectId,
@@ -495,6 +495,7 @@ export class Repository {
       revision.seq,
       JSON.stringify(revision.author),
       JSON.stringify(revision.payload),
+      revision.source === undefined ? null : JSON.stringify(revision.source),
       revision.createdAt,
     );
   }

@@ -1,4 +1,5 @@
 import {
+  AttentionReport,
   AutoresearchLoop as LoopSchema,
   Branch,
   Card as CardSchema,
@@ -12,8 +13,10 @@ import {
   Proposal as ProposalSchema,
   Revision,
   RevisionId,
+  RippleResponse,
   Trial,
   Variant,
+  type AttentionReport as AttentionReportValue,
   type AutoresearchLoop,
   type Card,
   type CompareResult as CompareResultValue,
@@ -22,6 +25,7 @@ import {
   type MergePart,
   type Proposal,
   type PrototypeContent,
+  type RippleResponse as RippleResponseValue,
   type RoomId,
   type SharedRevisionPayload,
   type StaleBaseConflict,
@@ -259,6 +263,40 @@ export class RoomApi {
     proposalId?: string;
   }): Promise<Decision> {
     return DecisionSchema.parse(await this.call('POST', `/rooms/${this.roomId}/decisions`, input));
+  }
+
+  /**
+   * "Needs my attention", scoped by the server to the token's sponsor. There is no
+   * sponsor parameter: asking for someone else's inbox is not expressible here.
+   */
+  async attention(): Promise<AttentionReportValue> {
+    return AttentionReport.parse(await this.call('GET', `/rooms/${this.roomId}/attention`));
+  }
+
+  /**
+   * One click on a stale card: names the upstream revision that moved and lets the
+   * authority find the dependents, draft the change and pin each proposal to its
+   * edge. `createdProposalIds` is empty when the same ripple already exists, so a
+   * double click does not look like a new proposal.
+   */
+  async forwardRipple(input: {
+    sourceObjectId: string;
+    sourceRevisionId: string;
+  }): Promise<RippleResponseValue> {
+    return RippleResponse.parse(
+      await this.call('POST', `/rooms/${this.roomId}/ripples/forward`, input),
+    );
+  }
+
+  /**
+   * Promotes a pin comment back to the brief and tasks cards that drove the
+   * prototype. The comment is the whole request; its insight and its revision come
+   * from the row the server already holds.
+   */
+  async reverseRipple(input: { commentId: string }): Promise<RippleResponseValue> {
+    return RippleResponse.parse(
+      await this.call('POST', `/rooms/${this.roomId}/ripples/reverse`, input),
+    );
   }
 }
 

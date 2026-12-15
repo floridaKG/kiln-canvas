@@ -97,14 +97,70 @@ export function CheckSummary({ results }: { results: readonly CheckResult[] }) {
   );
 }
 
-export function StaleBadge() {
+export function StaleBadge({ reason }: { reason?: string | null }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-warn-soft px-2 py-0.5 text-[10.5px] font-semibold text-warn">
+    <span
+      className="inline-flex items-center gap-1 rounded-full bg-warn-soft px-2 py-0.5 text-[10.5px] font-semibold text-warn"
+      title={reason ?? 'this card is downstream of something that moved'}
+      data-stale="true"
+    >
       <span className="size-1.5 rounded-full bg-warn" />
       stale
     </span>
   );
 }
+
+/**
+ * The stale surface on a card: the badge, the reason in the server's own terms, and
+ * the one-click forward ripple. The action is hidden for an observer, because the
+ * server refuses their write; the reason still shows, because the staleness is real
+ * whether or not this reader may repair it.
+ */
+export function StaleNotice({
+  reason,
+  busy,
+  error,
+  canRipple,
+  onRipple,
+}: {
+  reason: string | null;
+  busy: boolean;
+  error: string | null;
+  canRipple: boolean;
+  onRipple(): void;
+}) {
+  return (
+    <div
+      className="border-b border-rule-soft bg-warn-soft/50 px-3 py-1.5"
+      data-stale-notice="true"
+    >
+      <div className="flex items-start gap-2">
+        <StaleBadge reason={reason} />
+        <p className="min-w-0 flex-1 text-[10.5px] leading-snug text-warn">
+          {reason ?? 'an upstream card moved since this one was reconciled'}
+        </p>
+        {canRipple ? (
+          <button
+            type="button"
+            onClick={onRipple}
+            disabled={busy}
+            title="Draft the ripple proposal the authority will pin to this card's edge"
+            className="flex-none rounded border border-warn/40 bg-[#fffdf8] px-1.5 py-0.5 text-[10px] font-semibold text-warn transition-colors hover:border-warn disabled:opacity-50"
+            data-ripple-action="forward"
+          >
+            {busy ? 'drafting…' : 'Ripple forward'}
+          </button>
+        ) : null}
+      </div>
+      {error === null ? null : (
+        <p className="mt-1 text-[10px] leading-snug text-danger" data-ripple-error="true">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 
 export function CardTypeBadge({ type }: { type: 'brief' | 'prototype' | 'tasks' }) {
   const label = type === 'brief' ? 'Brief' : type === 'prototype' ? 'Prototype' : 'Tasks';

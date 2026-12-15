@@ -12,7 +12,7 @@ import {
   type XYPosition,
 } from '@xyflow/react';
 import type { Card } from '@kiln/protocol';
-import { semanticZoomTier, staleCardIds, toNodes, type CardNode } from './projection';
+import { semanticZoomTier, staleCardIds, toNodes, type CardNode, type CausalState } from './projection';
 import { RoomActionsContext, SemanticZoomContext, type RoomActions } from './context';
 import { BriefNode } from './nodes/BriefNode';
 import { PrototypeNode } from './nodes/PrototypeNode';
@@ -30,10 +30,12 @@ const MINIMAP_COLOR: Record<Card['type'], string> = {
 function CanvasInner({
   snapshot,
   actions,
+  causal,
   onSelect,
 }: {
   snapshot: RoomStoreSnapshot;
   actions: RoomActions;
+  causal: CausalState;
   onSelect: (cardId: string | null) => void;
 }) {
   const { zoom: flowZoom } = useViewport();
@@ -51,8 +53,17 @@ function CanvasInner({
         snapshot.data.checkRuns,
         snapshot.data.sponsors,
         snapshot.data.agentLabels,
+        causal,
       ),
-    [snapshot.data.cards, snapshot.data.comments, snapshot.data.stale, snapshot.data.checkRuns],
+    [
+      snapshot.data.cards,
+      snapshot.data.comments,
+      snapshot.data.stale,
+      snapshot.data.checkRuns,
+      snapshot.data.sponsors,
+      snapshot.data.agentLabels,
+      causal,
+    ],
   );
 
   const nodes = useMemo(
@@ -147,6 +158,7 @@ function CanvasInner({
 export function CanvasShell(props: {
   snapshot: RoomStoreSnapshot;
   actions: RoomActions;
+  causal: CausalState;
   onSelect: (cardId: string | null) => void;
 }) {
   return (

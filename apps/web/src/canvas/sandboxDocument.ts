@@ -17,14 +17,32 @@ export interface SandboxDocumentInput {
   /** The card this frame belongs to; the bridge only ever addresses its own slice. */
   readonly cardId: string;
   readonly roomId: string;
-  /**
-   * URL of the app's single runtime chunk (`kilnRuntime.ts`). Every vendored
-   * specifier maps here, so a prototype's hooks and its renderer share one React.
-   */
-  readonly runtimeUrl: string;
   /** Static markup and styles from the prototype's source, shown before React mounts. */
   readonly html: string;
   readonly css: string;
+}
+
+/**
+ * Every bare specifier a compiled prototype may import, all mapped to the one blob.
+ *
+ * The frame cannot fetch a runtime module. It is `srcdoc` with `sandbox="allow-scripts"`,
+ * so it runs in an opaque origin, and Chromium refuses a cross-origin script fetch from
+ * it: measured against the live stack, `/runtime/react` and `/kiln-runtime.js` both came
+ * back `net::ERR_FAILED` with "No 'Access-Control-Allow-Origin' header". The app's parent
+ * document fetches its own chunk same-origin instead and posts the source in, so the
+ * frame needs no CORS header on any host, in dev or in production.
+ *
+ * One blob is also what keeps a prototype's hooks and its renderer on one React: the
+ * authority's `/runtime/react` and `/runtime/react-dom/client` bundles each inline a
+ * copy (the two-React defect), while this chunk is built from the app's single instance.
+ */
+export const RUNTIME_SPECIFIERS = ['react', 'react-dom/client', 'react/jsx-runtime'] as const;
+
+/** The import map every frame installs: each specifier resolves to the one blob URL. */
+export function runtimeImportMap(blobUrl: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const specifier of RUNTIME_SPECIFIERS) map[specifier] = blobUrl;
+  return map;
 }
 
 /** Escapes a value for embedding inside a `<script>` as a JS string literal. */
@@ -72,7 +90,10 @@ const BRIDGE_SOURCE = `(function () {
     if (appOrigin && event.origin !== appOrigin) return;
     var data = event.data;
     if (typeof data !== 'object' || data === null) return;
-    if (data.type === 'kiln.state.value' || data.type === 'kiln.state.refused') {
+    // Every reply carries the requestId it answers, including the compile answer a
+    // frame waits on to mount: a reply type this list forgets is a request that
+    // times out, which is how a prototype stayed blank with nothing in the console.
+    if (data.type === 'kiln.state.value' || data.type === 'kiln.state.refused' || data.type === 'kiln.compiled' || data.type === 'kiln.diagnostic') {
       var waiter = pending.get(data.requestId);
       if (waiter === undefined) return;
       pending.delete(data.requestId);
@@ -120,7 +141,13 @@ const BRIDGE_SOURCE = `(function () {
           stateRef.current = value;
           knownValues[key] = value;
           force(function (n) { return n + 1; });
-          post({ type: 'kiln.state.set', key: key, value: value });
+          // A write is a request, not a fire-and-forget post: it needs a requestId so
+          // the app can answer it, and a refusal must roll the optimistic value back.
+          request({ type: 'kiln.state.set', key: key, value: value }).catch(function (error) {
+            stateRef.current = knownValues[key] === undefined ? initial : knownValues[key];
+            force(function (n) { return n + 1; });
+            if (typeof config.onRefused === 'function') config.onRefused(String(error && error.message ? error.message : error));
+          });
         }, [key]);
         return [stateRef.current, setValue];
       },
@@ -155,24 +182,29 @@ const LOADER_SOURCE = `(async function () {
   if (!sandbox || !root) { return; }
   var fail = sandbox.fail;
   try {
-    // 1. Ask the app for the compiled module and the import map the room computed.
+    // 1. Ask the app for the compiled module and the runtime it may import.
     var reply = await sandbox.request({ type: 'kiln.ready' });
-    if (reply.type !== 'kiln.state.value') {
-      fail(['the app did not send the compiled module', '', String(reply.reason || '')]);
+    if (reply.type === 'kiln.diagnostic') {
+      fail([].concat(reply.lines || ['the app could not compile this prototype']));
       return;
     }
-    // 2. Install the map first: every import below resolves through it.
+    if (reply.type !== 'kiln.compiled') {
+      fail(['the app did not send the compiled module', '', String(reply.reason || reply.type || '')]);
+      return;
+    }
+    // 2. One blob for the whole runtime. The frame is opaque-origin and cannot fetch
+    //    it, so the app posts the source in; every specifier maps to this one URL, so
+    //    a prototype's hooks and its renderer are guaranteed the same React.
+    var runtimeUrl = URL.createObjectURL(new Blob([reply.runtimeSource], { type: 'text/javascript' }));
     var map = document.createElement('script');
     map.type = 'importmap';
-    map.textContent = JSON.stringify({
-      imports: Object.assign({ 'kiln-runtime': (window.__kilnSandbox || {}).runtimeUrl || '/kiln-runtime.js' }, reply.importMap || {}),
-    });
+    map.textContent = JSON.stringify({ imports: window.__kilnImportMap(runtimeUrl) });
     document.head.appendChild(map);
-    // 3. The vendored runtime, from the app's own single chunk. It publishes itself
-    //    on window.__kilnRuntime because a bundled chunk's exports are tree-shaken
-    //    away when nothing in the app imports them; the prototype's module imports
-    //    the same URLs, so its hooks share this React instance.
-    await import('kiln-runtime');
+    // 3. The runtime, from that blob. It publishes itself on window.__kilnRuntime
+    //    because a bundled chunk's exports are tree-shaken away when nothing in the
+    //    app imports them; the prototype's module imports the same URL, so its hooks
+    //    share this React instance.
+    await import(runtimeUrl);
     var shared = window.__kilnRuntime;
     if (!shared || typeof shared.createRoot !== 'function') {
       fail(['the vendored runtime did not expose createRoot', '', 'got: ' + Object.keys(shared || {}).join(', ')]);
@@ -182,9 +214,9 @@ const LOADER_SOURCE = `(async function () {
     var createRoot = shared.createRoot;
     sandbox.defineKiln(React);
     // 4. The compiled module itself, then render whatever it exported as default.
-    var url = URL.createObjectURL(new Blob([reply.module], { type: 'text/javascript' }));
-    var mod = await import(url);
-    URL.revokeObjectURL(url);
+    var moduleUrl = URL.createObjectURL(new Blob([reply.module], { type: 'text/javascript' }));
+    var mod = await import(moduleUrl);
+    URL.revokeObjectURL(moduleUrl);
     var Component = mod.default;
     if (typeof Component !== 'function') {
       fail(['this prototype does not export a component', '', 'exported: ' + Object.keys(mod).join(', ')]);
@@ -201,14 +233,24 @@ const LOADER_SOURCE = `(async function () {
   }
 })();`;
 
+/**
+ * The map builder, inlined as plain script.
+ *
+ * It is generated from `RUNTIME_SPECIFIERS` so the document and the tests agree on
+ * the exact specifier list: every one maps to the single blob URL, and there is no
+ * second entry a duplicate React could be resolved through.
+ */
+function importMapBuilderSource(): string {
+  return `function (blobUrl) { var specifiers = ${JSON.stringify(RUNTIME_SPECIFIERS)}; var imports = {}; specifiers.forEach(function (name) { imports[name] = blobUrl; }); return imports; }`;
+}
+
 /** The full `srcdoc` document for one prototype frame. */
 export function sandboxDocument(input: SandboxDocumentInput): string {
   const config = [
     '{',
     `appOrigin: ${jsString(input.appOrigin)},`,
     `cardId: ${jsString(input.cardId)},`,
-    `roomId: ${jsString(input.roomId)},`,
-    `runtimeUrl: ${jsString(input.runtimeUrl)}`,
+    `roomId: ${jsString(input.roomId)}`,
     '}',
   ].join(' ');
   const bridge = BRIDGE_SOURCE.replace(/<\/script/g, '<\\/script');
@@ -219,6 +261,9 @@ export function sandboxDocument(input: SandboxDocumentInput): string {
     '<meta name="viewport" content="width=device-width, initial-scale=1" />',
     `<style>${input.css}</style>`,
     `<script>window.__kilnSandbox = ${config};</script>`,
+    // The map builder is a separate plain script: the module loader runs after the
+    // import map exists, and a module cannot create the map it will be resolved by.
+    `<script>window.__kilnImportMap = ${importMapBuilderSource()};</script>`,
     `<script>${bridge}</script>`,
     `<script type="module">${loader}</script>`,
     `</head><body data-kiln-card="${card}">`,

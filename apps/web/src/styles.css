@@ -56,8 +56,25 @@ body {
   background-color: var(--color-paper);
 }
 
+/* Kept visible on purpose: React Flow's licence asks that the credit not be hidden,
+   and hiding it logged a console warning on every boot. Styled to sit quietly in
+   the paper stock instead of being removed. */
 .react-flow__attribution {
-  display: none;
+  background: transparent;
+  padding: 0 6px 2px 0;
+}
+
+.react-flow__attribution a {
+  color: var(--color-ink-faint);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  text-decoration: none;
+}
+
+.react-flow__attribution a:hover,
+.react-flow__attribution a:focus-visible {
+  color: var(--color-ink-soft);
+  text-decoration: underline;
 }
 
 .react-flow__node {

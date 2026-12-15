@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { sandboxDocument } from './sandboxDocument';
+import { RUNTIME_SPECIFIERS, runtimeImportMap, sandboxDocument } from './sandboxDocument';
 
 const input = {
   appOrigin: 'http://localhost:5173',
   cardId: 'obj_proto09',
   roomId: 'room_kiln01',
-  runtimeUrl: '/assets/kiln-runtime.js',
   html: '<div id="placeholder">static</div>',
   css: 'body{margin:0}',
 };
@@ -29,20 +28,35 @@ describe('a failed compile renders as text, not as an empty frame', () => {
     expect(doc).toContain('this prototype does not export a component');
   });
 
-  it('installs the import map before importing the runtime', () => {
+  it('builds the map before importing the runtime, and imports the blob it built', () => {
     const doc = sandboxDocument(input);
-    const mapAt = doc.indexOf("map.type = 'importmap'");
-    const runtimeAt = doc.indexOf("await import('kiln-runtime')");
+    const mapAt = doc.indexOf('window.__kilnImportMap');
+    const runtimeAt = doc.indexOf('await import(runtimeUrl)');
     expect(mapAt).toBeGreaterThan(-1);
     expect(runtimeAt).toBeGreaterThan(-1);
     // Importing before the map exists is the bug that made hooks unusable.
     expect(mapAt).toBeLessThan(runtimeAt);
   });
 
-  it('maps every vendored specifier to the app\'s one runtime chunk', () => {
+  it('maps every runtime specifier to the one blob the parent sent', () => {
     const doc = sandboxDocument(input);
-    expect(doc).toContain('runtimeUrl: "/assets/kiln-runtime.js"');
-    expect(doc).toContain("'kiln-runtime'");
+    // The specifier list is generated from one constant, so a specifier cannot be
+    // mapped somewhere else (a second URL is how a second React loads).
+    for (const specifier of RUNTIME_SPECIFIERS) expect(doc).toContain(JSON.stringify(specifier));
+    expect(doc).toContain('URL.createObjectURL(new Blob([reply.runtimeSource]');
+    expect(doc).toContain('specifiers.forEach(function (name) { imports[name] = blobUrl; })');
+    // The frame must not fetch a runtime module itself: it is opaque-origin, and
+    // Chromium refuses that fetch (measured: net::ERR_FAILED, no CORS header).
+    expect(doc).not.toMatch(/import\('\/runtime\//);
+    expect(doc).not.toContain("await import('kiln-runtime')");
+    expect(doc).not.toContain('/kiln-runtime.js');
+  });
+
+  it('has exactly one entry per specifier, all pointing at the same blob', () => {
+    const map = runtimeImportMap('blob:null/one');
+    expect(Object.keys(map).sort()).toEqual([...RUNTIME_SPECIFIERS].sort());
+    // One React: every specifier resolves to the identical URL.
+    expect(new Set(Object.values(map)).size).toBe(1);
   });
 
   it('pins the bridge to the app origin instead of posting anywhere', () => {

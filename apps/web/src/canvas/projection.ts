@@ -8,6 +8,7 @@ import type {
 } from '@kiln/protocol';
 import type { Node } from '@xyflow/react';
 import { EMPTY_ROOM_STATE } from '@kiln/protocol';
+import type { CompileCacheEntry } from './compileCache';
 
 export type CardNodeData = {
   card: Card;
@@ -39,6 +40,13 @@ export type CardNodeData = {
    * only ever sees the keys prefixed with its own id.
    */
   roomState: RoomState;
+  /**
+   * Compiles this card's current revision for the sandbox frame, or null when the
+   * canvas has no compile route (a read-only tab still reads the module, so this is
+   * about the room, not the role). A prototype node hands it to the frame when the
+   * frame asks what to render.
+   */
+  compile: (() => Promise<CompileCacheEntry>) | null;
 };
 
 /** What the canvas knows about one card's causal state beyond the card row. */
@@ -97,6 +105,7 @@ export function toNodes(
   agentLabels: ReadonlyMap<string, string> = new Map(),
   causal: CausalState = NO_CAUSAL_STATE,
   roomState: RoomState = EMPTY_ROOM_STATE,
+  compileFor: ((card: Card) => (() => Promise<CompileCacheEntry>) | null) | null = null,
 ): CardNode[] {
   const runs = latestRuns(checkRuns);
   return cards.map((card) => {
@@ -131,6 +140,9 @@ export function toNodes(
         sponsors,
         agentLabels,
         roomState,
+        // Only a prototype has anything to compile; every other card gets null so a
+        // node never has to ask what kind of card it is holding.
+        compile: card.type === 'prototype' && compileFor !== null ? compileFor(card) : null,
       },
       style: { width: card.width, height: card.height, zIndex: card.zIndex },
       draggable: true,

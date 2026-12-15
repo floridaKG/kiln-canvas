@@ -57,7 +57,7 @@ import type { RoomProvider } from '../generation/room-provider.ts';
  */
 export type Row = Record<string, SQLOutputValue>;
 
-function column(row: Row, name: string): SQLOutputValue {
+export function column(row: Row, name: string): SQLOutputValue {
   const value = row[name];
   if (value === undefined) throw new Error(`row is missing column "${name}"`);
   return value;
@@ -449,6 +449,19 @@ export type StoredInvite = {
   readonly usedAt: IsoDateTime | null;
   readonly usedBy: SponsorId | null;
   readonly revokedAt: IsoDateTime | null;
+};
+
+/** One stored screenshot: the bytes and what a client needs to render them. */
+export type StoredScreenshot = {
+  readonly runId: RunId;
+  readonly roomId: RoomId;
+  readonly objectId: ObjectId;
+  readonly revisionId: RevisionId;
+  readonly viewport: string;
+  readonly contentType: string;
+  readonly byteSize: number;
+  readonly bytes: Buffer;
+  readonly createdAt: IsoDateTime;
 };
 
 /** One live-state row, mapped to the protocol entry the snapshot carries. */

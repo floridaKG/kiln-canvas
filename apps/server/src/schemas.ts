@@ -295,6 +295,12 @@ export const RebaseResponse = z.strictObject({
 });
 export type RebaseResponse = z.infer<typeof RebaseResponse>;
 
+/** Which shot of a revision to fetch. */
+export const ScreenshotQuery = z.strictObject({
+  viewport: z.enum(['desktop', 'mobile']),
+});
+export type ScreenshotQuery = z.infer<typeof ScreenshotQuery>;
+
 /** Compile one prototype revision: the head when no revision is named. */
 export const CompilePrototypeBody = z.strictObject({
   revisionId: RevisionId.optional(),

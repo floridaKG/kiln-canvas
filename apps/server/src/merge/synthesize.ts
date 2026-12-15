@@ -23,6 +23,7 @@ import type {
   ProposedVariant,
   VariantGenerator,
 } from '../generation/seam.ts';
+import type { VariantGeneratorFor } from '../generation/room-provider.ts';
 import { newBranchId, newRevisionId, newRunId } from '../ids.ts';
 import type { RoomHub } from '../realtime/hub.ts';
 import type { Repository } from '../store/repository.ts';
@@ -51,20 +52,20 @@ export class MergeSynthesizer {
   private readonly repository: Repository;
   private readonly hub: RoomHub;
   private readonly authority: Authority;
-  private readonly generator: VariantGenerator;
+  private readonly generatorFor: VariantGeneratorFor;
   private readonly evaluator: CheckEvaluator;
 
   constructor(
     repository: Repository,
     hub: RoomHub,
     authority: Authority,
-    generator: VariantGenerator,
+    generatorFor: VariantGeneratorFor,
     evaluator: CheckEvaluator = staticCheckEvaluator,
   ) {
     this.repository = repository;
     this.hub = hub;
     this.authority = authority;
-    this.generator = generator;
+    this.generatorFor = generatorFor;
     this.evaluator = evaluator;
   }
 
@@ -101,13 +102,24 @@ export class MergeSynthesizer {
         ? this.latestLoop(roomId, merge.targetObjectId)
         : this.requireLoop(roomId, input.loopId, merge.targetObjectId);
     const suite = this.requireSuite(loop.suiteId);
-    const composed = await this.compose({
-      card: targetCard,
-      sourceRevision: { revisionId: sourceRevision.revisionId, source: sourceRevision.payload.source },
-      targetRevision: { revisionId: targetRevision.revisionId, source: targetRevision.payload.source },
-      parts: merge.parts,
-      suite,
-    });
+    // Fusion resolves the generator for this room too, so a room that brought its own
+    // provider composes on it and a room without one keeps the injected default.
+    const composed = await this.compose(
+      {
+        card: targetCard,
+        sourceRevision: {
+          revisionId: sourceRevision.revisionId,
+          source: sourceRevision.payload.source,
+        },
+        targetRevision: {
+          revisionId: targetRevision.revisionId,
+          source: targetRevision.payload.source,
+        },
+        parts: merge.parts,
+        suite,
+      },
+      this.generatorFor(roomId),
+    );
     const head = this.repository.headRevision(merge.targetObjectId);
     if (head === null) throw invalid(`card ${merge.targetObjectId} has no revisions`);
 
@@ -183,9 +195,12 @@ export class MergeSynthesizer {
   }
 
   /** One composition, with its failures mapped onto the room's error surface. */
-  private async compose(request: ComposeRequest): Promise<ProposedVariant> {
+  private async compose(
+    request: ComposeRequest,
+    generator: VariantGenerator,
+  ): Promise<ProposedVariant> {
     try {
-      return await this.generator.compose(request);
+      return await generator.compose(request);
     } catch (error) {
       const mapped = asApiError(error);
       if (mapped !== null) throw mapped;

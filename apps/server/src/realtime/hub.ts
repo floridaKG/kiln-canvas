@@ -5,6 +5,7 @@ import {
   type RoomSeq,
 } from '@kiln/protocol';
 import { WebSocket } from 'ws';
+import { now } from '../clock.ts';
 import type { Repository } from '../store/repository.ts';
 import { eventObjectId } from '../store/room-events.ts';
 
@@ -99,7 +100,7 @@ export class RoomHub {
     const seq = this.repository.bumpSeq(roomId);
     this.lastSeq.set(roomId, seq);
     const event = build(seq);
-    this.repository.recordRoomEvent(roomId, seq, eventObjectId(event), event.type);
+    this.repository.recordRoomEvent(roomId, seq, eventObjectId(event), event.type, now());
     this.broadcast(roomId, event);
     return seq;
   }

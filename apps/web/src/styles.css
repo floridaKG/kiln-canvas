@@ -130,6 +130,20 @@ pre {
   background-color: var(--color-paper);
 }
 
+/* A typed edge's name, on the line itself. It is information, so it reads at the
+   canvas's own small mono size rather than shouting over the cards. */
+.react-flow .edge-label {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-paper) 88%, transparent);
+  white-space: nowrap;
+}
+
 /* Kept visible on purpose: React Flow's licence asks that the credit not be hidden,
    and hiding it logged a console warning on every boot. Styled to sit quietly in
    the paper stock instead of being removed. */
@@ -296,9 +310,11 @@ pre {
   place-items: center;
   width: 22px;
   height: 22px;
+  padding: 0;
   border-radius: 999px;
   background: var(--color-accent);
   color: #fff8f2;
+  font-family: inherit;
   font-size: 10.5px;
   font-weight: 600;
   border: 2px solid #fffdf8;

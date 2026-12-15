@@ -52,7 +52,10 @@ export function JoinGate({
         </label>
 
         {error !== null ? (
-          <p className="mt-3 rounded-md bg-danger-soft px-2.5 py-1.5 text-[11.5px] leading-relaxed text-danger">
+          <p
+            className="mt-3 rounded-md bg-danger-soft px-2.5 py-1.5 text-[11.5px] leading-relaxed text-danger"
+            role="alert"
+          >
             {error}
           </p>
         ) : null}
@@ -60,7 +63,7 @@ export function JoinGate({
         <button
           type="submit"
           disabled={!ready}
-          className="mt-5 w-full rounded-lg bg-ink px-4 py-2.5 text-[13px] font-semibold text-paper hover:bg-slate-deep disabled:opacity-40"
+          className="mt-5 w-full rounded-lg bg-ink px-4 py-2.5 text-[13px] font-semibold text-paper transition-colors hover:bg-slate-deep active:bg-ink disabled:opacity-40"
         >
           {busy ? 'Joining…' : 'Join the board'}
         </button>

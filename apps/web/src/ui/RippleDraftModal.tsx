@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { Proposal, Sponsor } from '@kiln/protocol';
 import { attributionOf, type AgentLabelMap } from '../canvas/attribution';
+import { useDialogFocus } from '../lib/useDialogFocus';
 import { cn } from '../lib/cn';
 
 /**
@@ -68,14 +69,18 @@ export function RippleDraftModal({
 }: RippleDraftModalProps) {
   const [openIndex, setOpenIndex] = useState(0);
   const active = drafts[openIndex] ?? null;
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(panelRef, onClose);
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
+        ref={panelRef}
         className="modal-panel max-w-[620px]"
         role="dialog"
         aria-modal="true"
         aria-label="Ripple draft"
+        tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
         data-ripple-modal="true"
       >

@@ -97,6 +97,7 @@ export function AttentionInbox({
       className="pointer-events-auto rounded-xl border border-rule bg-[#fffdf8]/95 p-3.5 shadow-[0_10px_30px_rgb(27_35_48_/_0.08)] backdrop-blur"
       data-attention-inbox="true"
       aria-label="Needs my attention"
+      aria-busy={state.loading}
     >
       <header className="flex items-baseline justify-between">
         <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-ink-faint">
@@ -107,13 +108,14 @@ export function AttentionInbox({
           onClick={refresh}
           disabled={state.loading}
           title="Re-read the inbox from the authority"
+          aria-label={state.loading ? 'Refreshing your attention list' : 'Refresh your attention list'}
           className="rounded px-1 font-mono text-[9px] uppercase tracking-[0.1em] text-ink-faint hover:text-ink disabled:opacity-40"
         >
           {state.loading ? '…' : 'refresh'}
         </button>
       </header>
 
-      <p className="mt-0.5 text-[11px] text-ink-soft" data-attention-summary="true">
+      <p className="mt-0.5 text-[11px] text-ink-soft" data-attention-summary="true" aria-live="polite">
         {state.error !== null
           ? state.error
           : state.report === null && state.loading

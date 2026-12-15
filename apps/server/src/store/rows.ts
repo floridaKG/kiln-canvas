@@ -42,9 +42,9 @@ import {
   Variant,
   BranchId,
   RevisionId,
-  type ActorIdentity,
+  ActorIdentity,
+  IsoDateTime,
   type Card,
-  type IsoDateTime,
 } from '@kiln/protocol';
 import type { SQLOutputValue } from 'node:sqlite';
 import type { RoomProvider } from '../generation/room-provider.ts';
@@ -541,5 +541,24 @@ export function inviteFrom(row: Row): StoredInvite {
     usedAt: optionalText(row, 'used_at'),
     usedBy: optionalText(row, 'used_by') === null ? null : SponsorId.parse(text(row, 'used_by')),
     revokedAt: optionalText(row, 'revoked_at'),
+  };
+}
+
+/** One row of the card-delegate log: a hand-over, or the clearing of one. */
+export type StoredDelegate = {
+  readonly objectId: ObjectId;
+  readonly sponsorId: SponsorId | null;
+  readonly setBy: ActorIdentity;
+  readonly createdAt: IsoDateTime;
+};
+
+export function delegateFrom(row: Row): StoredDelegate {
+  return {
+    objectId: ObjectId.parse(text(row, 'object_id')),
+    sponsorId: optionalText(row, 'sponsor_id') === null
+      ? null
+      : SponsorId.parse(optionalText(row, 'sponsor_id')),
+    setBy: ActorIdentity.parse(json(row, 'set_by_json')),
+    createdAt: IsoDateTime.parse(text(row, 'created_at')),
   };
 }

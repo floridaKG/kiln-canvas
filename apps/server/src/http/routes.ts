@@ -48,7 +48,9 @@ import {
   RestoreRevisionBody,
   ReverseRippleBody,
   CompilePrototypeBody,
+  AcceptApprovalsBody,
   ClaimTaskBody,
+  SetCardDelegateBody,
   CreateShareBody,
   type TaskRowOutcome,
   SetRowSelfServeBody,
@@ -340,6 +342,46 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
             session,
             RoomId.parse(param(params, 'roomId')),
             ImportSourceBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // The owner's backlog, ordered by readiness: passing checks first, then no
+      // checks, then failing, and never a stale proposal as ready.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'approvals'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(authority.approvals(session, RoomId.parse(param(params, 'roomId')))),
+    },
+    {
+      // Accept exactly the ready ones, in one transaction, with a reason for the rest.
+      // A human is the only caller: an agent is refused before any id is read.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'approvals', 'accept'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          authority.acceptApprovals(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            AcceptApprovalsBody.parse(body),
+          ),
+        ),
+    },
+    {
+      // The card owner names the human who may decide this card's proposals. The
+      // hand-over is appended to a log, never rewritten.
+      method: 'PUT',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'delegate'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          authority.setCardDelegate(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            SetCardDelegateBody.parse(body),
           ),
         ),
     },

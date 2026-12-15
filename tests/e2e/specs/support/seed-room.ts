@@ -149,7 +149,7 @@ repository.transaction(() => {
   repository.insertRevision(revision, ROOM_ID);
 });
 
-const roomPort = process.env["KILN_ROOM_PORT"] ?? "8890";
+const roomPort = process.env["KILN_E2E_PORT"] ?? "8890";
 writeFileSync(join(TMP, "ws-url.txt"), `ws://127.0.0.1:${roomPort}/rooms/${ROOM_ID}/ws?token=${secret}`, "utf8");
 writeFileSync(
   join(TMP, "room.json"),

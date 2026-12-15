@@ -303,33 +303,43 @@ describe('the inbox is sponsor-scoped on the client too', () => {
   });
 });
 
-describe('a newer room reports a kind this build does not know', () => {
-  // The protocol's entry union grows additively: a room on a newer build reports
-  // `stale-proposal`, and this build must still render it rather than drop it or
-  // fail to compile. The entry is passed structurally, exactly as an older client
-  // would receive it off the wire.
-  const futureEntry = {
-    kind: 'stale-proposal',
-    objectId: PROTO,
-    revisionId: REV_PROTO_1,
-    proposalId: 'prp_0909',
-    baseRevisionId: REV_PROTO_1,
-    headRevisionId: REV_PROTO_1,
-    author: mayaHuman,
-    origin: { kind: 'direct' },
-    reason: 'the room moved under this proposal',
-    detectedAt: NOW,
-  } as const;
+describe('a stale proposal', () => {
+  // L13d added this fourth entry kind. The inbox's switches are exhaustive over the
+  // protocol union, so a future kind is a compile error rather than a silent
+  // `undefined` reason at runtime — that is the enforcement, not a runtime fallback.
+  // Parsed through the report schema so the entry is the shape the room really sends,
+  // branded ids included, rather than a cast the compiler cannot check.
+  const staleProposal = AttentionReport.parse({
+    roomId: ROOM,
+    sponsorId: ALEX,
+    actor: alexHuman,
+    entries: [
+      {
+        kind: 'stale-proposal',
+        objectId: PROTO,
+        revisionId: REV_PROTO_1,
+        proposalId: 'prp_0909',
+        baseRevisionId: REV_PROTO_1,
+        headRevisionId: REV_PROTO_1,
+        author: mayaHuman,
+        origin: { kind: 'direct' },
+        reason: 'the room moved under this proposal',
+        detectedAt: NOW,
+      },
+    ],
+  }).entries[0];
 
-  it('fails if an unknown kind loses its revision binding or its reason', () => {
-    const rows = attentionRows([futureEntry] as never, cards, revisions, edges);
+  it('keeps its revision binding, repeats the room\'s reason, and offers the comparison', () => {
+    if (staleProposal === undefined) throw new Error('expected the report to carry the entry');
+    const rows = attentionRows([staleProposal], cards, revisions, edges);
     const row = rows[0];
-    if (row === undefined) throw new Error('expected a row for the unknown kind');
-    // The binding survives: an unknown kind is still pinned to a revision.
+    if (row === undefined) throw new Error('expected a row for the stale proposal');
+    // The binding survives: the entry is still pinned to the revision it was raised on.
     expect(row.revisionId).toBe(String(REV_PROTO_1));
-    // The reason the room sent is what the human reads, not an empty label.
+    // The reason the room sent is what the human reads, not a re-worded summary.
     expect(row.reason).toBe('the room moved under this proposal');
-    // And it still offers an honest action rather than nothing at all.
-    expect(row.action.kind).toBe('focus');
+    // Rebasing belongs to the author or card owner, so the inbox hands the human to
+    // the comparison rather than offering an action this tab cannot complete.
+    expect(row.action.kind).toBe('compare-proposal');
   });
 });

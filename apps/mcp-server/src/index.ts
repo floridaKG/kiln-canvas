@@ -1,37 +1,59 @@
-#!/usr/bin/env node
 /**
- * stdio entry point.
+ * Public API of `@kiln/mcp-server`.
  *
- * stdout is the JSON-RPC channel: nothing but protocol frames may be written
- * there. All diagnostics go to stderr.
+ * Importing this module has no side effects: no transport is started, no
+ * environment is read, no process handler is installed. The stdio and HTTP entry
+ * points are separate bins (`dist/src/bin/*.js`).
  *
- * The sponsor token comes from the environment (KILN_MCP_TOKEN or
- * KILN_MCP_AUTHORIZATION), never from argv.
+ * Decision D3: `apps/server` mounts `createStreamableHttpHandler` and injects a
+ * store-backed `RoomClient`; tool logic, validation and token authorization live
+ * here and are not re-implemented by the host.
  */
 
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { HmacTokenVerifier } from "./auth/token.js";
-import { tokenFromEnv } from "./auth/token.js";
-import { loadConfig } from "./config.js";
-import { HttpRoomClient } from "./kiln/client.js";
-import { createKilnServer } from "./server.js";
+export {
+  createKilnServer,
+  deriveAgentSessionId,
+  SERVER_NAME,
+  type KilnServerOptions,
+} from "./server.js";
 
-async function main(): Promise<void> {
-  const config = loadConfig();
-  const client = new HttpRoomClient({
-    baseUrl: config.serverUrl,
-    timeoutMs: config.requestTimeoutMs,
-  });
-  const verifier = new HmacTokenVerifier({ secret: config.tokenSecret });
-  const server = createKilnServer({ client, verifier, token: () => tokenFromEnv() });
+export {
+  createStreamableHttpHandler,
+  type McpHttpHandler,
+  type StreamableHttpHandlerOptions,
+} from "./mount.js";
 
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  process.stderr.write(`kiln-mcp-server: stdio ready (room server ${config.serverUrl})\n`);
-}
+export { createHttpServer } from "./http.js";
 
-main().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`kiln-mcp-server: fatal: ${message}\n`);
-  process.exitCode = 1;
-});
+export {
+  HttpRoomClient,
+  type CallContext,
+  type HttpRoomClientOptions,
+  type RoomClient,
+} from "./kiln/client.js";
+export { endpoints } from "./kiln/endpoints.js";
+
+export {
+  HmacTokenVerifier,
+  TokenError,
+  extractBearerToken,
+  signPayload,
+  tokenFromEnv,
+  type HmacTokenVerifierOptions,
+  type TokenRefusal,
+  type TokenVerifier,
+  type VerifiedToken,
+} from "./auth/token.js";
+export { mintDevToken, type MintDevTokenInput } from "./auth/dev-token.js";
+
+export {
+  ToolFailure,
+  fail,
+  fromCapabilityDenial,
+  fromHttpFailure,
+  fromTokenError,
+  toMcpError,
+  type FailOptions,
+} from "./errors.js";
+
+export { ConfigError, loadConfig, type Config } from "./config.js";

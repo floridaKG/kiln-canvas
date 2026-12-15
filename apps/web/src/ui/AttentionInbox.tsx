@@ -9,6 +9,7 @@ import {
   type AttentionRow,
 } from '../canvas/attention';
 import { useMountEffect } from '../lib/useMountEffect';
+import { EmptyState, LoadingState } from './states';
 import { cn } from '../lib/cn';
 
 export interface AttentionInboxProps {
@@ -113,14 +114,23 @@ export function AttentionInbox({
       </header>
 
       <p className="mt-0.5 text-[11px] text-ink-soft" data-attention-summary="true">
-        {state.error !== null ? state.error : attentionSummary(rows)}
+        {state.error !== null
+          ? state.error
+          : state.report === null && state.loading
+            ? 'Reading your attention list…'
+            : attentionSummary(rows)}
       </p>
 
-      {rows.length === 0 && state.error === null ? (
-        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-faint">
-          Nothing is waiting on you. A brief edit marks its downstream cards stale, and that
-          appears here for whoever owns them.
-        </p>
+      {state.report === null && state.loading && state.error === null ? (
+        <LoadingState className="mt-2" label="Reading the inbox" rows={2} />
+      ) : null}
+
+      {rows.length === 0 && state.error === null && !state.loading ? (
+        <EmptyState
+          className="mt-2"
+          title="Nothing is waiting on you."
+          body="A brief edit marks its downstream cards stale, and that appears here for whoever owns them."
+        />
       ) : null}
 
       {live.length > 0 ? (

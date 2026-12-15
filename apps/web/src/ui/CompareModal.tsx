@@ -11,6 +11,7 @@ import {
 import { attributionOf } from '../canvas/attribution';
 import type { AgentLabelMap } from '../canvas/attribution';
 import type { PromotionGate, StaleSides } from '../canvas/promotion';
+import { EmptyState, LoadingState } from './states';
 import { cn } from '../lib/cn';
 
 export interface CompareModalProps {
@@ -80,7 +81,7 @@ function Section({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex w-full items-center gap-2 text-left"
+        className="flex w-full items-center gap-2 text-left transition-colors hover:text-ink active:opacity-80"
       >
         <span className="min-w-0 flex-1 text-[11.5px] font-semibold text-ink">{section.label}</span>
         <span
@@ -259,9 +260,12 @@ export function CompareModal({
           )}
 
           {loading ? (
-            <p className="text-[11.5px] text-ink-faint">Reading the comparison from the room…</p>
+            <LoadingState label="Reading the comparison from the room" rows={3} />
           ) : view === null ? (
-            <p className="text-[11.5px] text-ink-faint">No comparison to show.</p>
+            <EmptyState
+              title="No comparison to show."
+              body="Pick two revisions of one card, or open a proposal, and the room's typed diff appears here."
+            />
           ) : (
             <>
               <div className="grid grid-cols-2 gap-2">
@@ -356,7 +360,7 @@ export function CompareModal({
             <button
               type="button"
               onClick={onReload}
-              className="mt-2 rounded-md border border-warn px-2 py-0.5 text-[10.5px] font-semibold text-warn"
+              className="mt-2 rounded-md border border-warn px-2 py-0.5 text-[10.5px] font-semibold text-warn transition-colors hover:bg-warn-soft active:bg-warn-soft"
             >
               Re-read the comparison
             </button>

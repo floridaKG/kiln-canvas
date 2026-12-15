@@ -7,6 +7,7 @@ const input = {
   roomId: 'room_kiln01',
   html: '<div id="placeholder">static</div>',
   css: 'body{margin:0}',
+  js: '',
 };
 
 describe('a failed compile renders as text, not as an empty frame', () => {

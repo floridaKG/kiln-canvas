@@ -131,9 +131,11 @@ export function BriefNode({ data, selected }: NodeProps<CardNode>) {
       </div>
       <footer className="card-footer">
         <span className="font-mono text-[9.5px] uppercase tracking-[0.12em] text-ink-faint">
-          brief · 3 goals
+          brief · {card.goals.length} goals
         </span>
-        <span className="ml-auto font-mono text-[9.5px] text-ink-faint">{card.goals.length} goals</span>
+        <span className="ml-auto font-mono text-[9.5px] text-ink-faint">
+          {card.openQuestions.length} open question{card.openQuestions.length === 1 ? '' : 's'}
+        </span>
       </footer>
     </article>
   );

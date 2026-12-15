@@ -3,6 +3,7 @@ import type { Card, Revision } from '@kiln/protocol';
 import { historyRows, restoreBlocker, type HistoryRow } from '../canvas/history';
 import type { CardHistory } from '../room/roomApi';
 import type { PromotionGate } from '../canvas/promotion';
+import { EmptyState, LoadingState } from './states';
 import { cn } from '../lib/cn';
 
 export interface HistoryModalProps {
@@ -157,7 +158,7 @@ export function HistoryModal({
               <button
                 type="button"
                 onClick={onReload}
-                className="mt-1.5 rounded-md border border-warn px-2 py-0.5 text-[10.5px] font-semibold text-warn"
+                className="mt-1.5 rounded-md border border-warn px-2 py-0.5 text-[10.5px] font-semibold text-warn transition-colors hover:bg-warn-soft active:bg-warn-soft"
               >
                 Reload history
               </button>
@@ -177,9 +178,12 @@ export function HistoryModal({
           )}
 
           {loading ? (
-            <p className="text-[11.5px] text-ink-faint">Reading the card's chain…</p>
+            <LoadingState label="Reading the card's chain" rows={3} />
           ) : history === null || rows.length === 0 ? (
-            <p className="text-[11.5px] text-ink-faint">This card has no revisions yet.</p>
+            <EmptyState
+              title="This card has no revisions yet."
+              body="A revision lands the first time someone accepts a change to it."
+            />
           ) : (
             <ol className="space-y-2">
               {[...rows].reverse().map((row) => (

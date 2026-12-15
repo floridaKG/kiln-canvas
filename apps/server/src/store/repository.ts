@@ -830,8 +830,8 @@ export class Repository {
   insertDecision(decision: Decision, roomId: RoomId): void {
     this.run(
       `INSERT INTO decisions (id, room_id, object_id, revision_id, base_revision_id, kind,
-                              decided_by_json, rationale, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                              decided_by_json, rationale, origin, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       decision.id,
       roomId,
       decision.objectId,
@@ -840,6 +840,7 @@ export class Repository {
       decision.kind,
       JSON.stringify(decision.decidedBy),
       decision.rationale,
+      decision.origin ?? null,
       decision.createdAt,
     );
   }

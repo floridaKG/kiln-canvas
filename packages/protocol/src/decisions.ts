@@ -19,6 +19,14 @@ export type DecisionKind = z.infer<typeof DecisionKind>;
  * `baseRevisionId` names the revision that was current when the human reviewed, so
  * a stale approval can be detected and refused with HTTP 409 semantics.
  */
+/**
+ * How a decision came to exist. The kit's changelog reports it, because an engineer
+ * pulling a delta wants to know whether a human cleared a backlog item from the
+ * approval queue or accepted a specific comparison by hand.
+ */
+export const DecisionOrigin = z.enum(['revision-compare', 'approval-queue', 'restore']);
+export type DecisionOrigin = z.infer<typeof DecisionOrigin>;
+
 export const Decision = z.strictObject({
   id: DecisionId,
   objectId: ObjectId,
@@ -27,6 +35,8 @@ export const Decision = z.strictObject({
   kind: DecisionKind,
   decidedBy: HumanActor,
   rationale: boundedString(2000),
+  /** Optional: a decision recorded before this field existed has no origin. */
+  origin: DecisionOrigin.optional(),
   createdAt: IsoDateTime,
 });
 export type Decision = z.infer<typeof Decision>;

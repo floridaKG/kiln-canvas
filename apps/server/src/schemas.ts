@@ -889,3 +889,23 @@ export const CardDelegateResponse = z.strictObject({
   updatedAt: IsoDateTime,
 });
 export type CardDelegateResponse = z.infer<typeof CardDelegateResponse>;
+
+/**
+ * The pull contract is the protocol's, re-exported here so the authority and the routes
+ * import one shape: the kit, the manifest a client keeps, and the changelog a delta
+ * carries.
+ */
+export { PullAcceptedInput, PullAcceptedOutput } from '@kiln/protocol';
+
+/**
+ * Section-level cherry-pick: the index of a revision's sections, and the compose that
+ * takes chosen sections from two branches. The response carries the composed source, the
+ * sections it was built from and the CheckRun measured against it.
+ */
+export {
+  PrototypeSection,
+  PrototypeSectionIndex,
+  ComposeSectionPart,
+  ComposeSectionsBody,
+  ComposeSectionsResponse,
+} from '@kiln/protocol';

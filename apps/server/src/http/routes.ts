@@ -12,9 +12,9 @@ import {
   type McpToolName,
 } from '@kiln/protocol';
 import type { Authority } from '../authority.ts';
+import { manifestInvalid } from '../errors.ts';
 import { authenticate, identify, type Session } from '../auth.ts';
 import { forbidden, invalid, notFound } from '../errors.ts';
-import { buildProjectKit } from '../export/kit.ts';
 import type { LoopRunner } from '../loops.ts';
 import { toMcpFailure } from '../mcp/errors.ts';
 import type { RoomToolClient } from '../mcp/room-client.ts';
@@ -49,6 +49,7 @@ import {
   ReverseRippleBody,
   CompilePrototypeBody,
   AcceptApprovalsBody,
+  ComposeSectionsBody,
   ClaimTaskBody,
   SetCardDelegateBody,
   CreateShareBody,
@@ -245,9 +246,23 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
       method: 'GET',
       segments: ['rooms', ':roomId', 'export'],
       auth: 'required',
-      handler: ({ params, session }) => {
-        const snapshot = authority.snapshot(session, RoomId.parse(param(params, 'roomId')));
-        return ok(buildProjectKit(snapshot));
+      handler: ({ params, session, query }) => {
+        // The same answer the MCP tool gives: the kit, the manifest to keep, and — when
+        // `since` names a manifest — only what moved, with the changelog that says so.
+        const since = query['since'];
+        let manifest: unknown;
+        if (since !== undefined) {
+          try {
+            manifest = JSON.parse(since);
+          } catch {
+            throw manifestInvalid('`since` is not JSON: pass the manifest a previous pull returned');
+          }
+        }
+        return ok(
+          authority.pullAccepted(session, RoomId.parse(param(params, 'roomId')), {
+            ...(since === undefined ? {} : { since: manifest }),
+          }),
+        );
       },
     },
     {
@@ -342,6 +357,37 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
             session,
             RoomId.parse(param(params, 'roomId')),
             ImportSourceBody.parse(body ?? {}),
+          ),
+        ),
+    },
+    {
+      // What a prototype revision is made of: the sections a compose can name.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'revisions', ':revisionId', 'sections'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(
+          authority.sections(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            ObjectId.parse(param(params, 'objectId')),
+            RevisionId.parse(param(params, 'revisionId')),
+          ),
+        ),
+    },
+    {
+      // Compose a candidate from chosen sections of two branches. It measures and stores
+      // the candidate; it never accepts, so a human still decides.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'merges', ':mergeId', 'compose'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          merges.composeSections(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            MergeRequestId.parse(param(params, 'mergeId')),
+            ComposeSectionsBody.parse(body),
           ),
         ),
     },

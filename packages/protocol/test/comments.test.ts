@@ -23,4 +23,27 @@ describe('pin comments', () => {
   it('rejects an empty comment body', () => {
     expect(PinComment.safeParse({ ...comment, body: '' }).success).toBe(false);
   });
+
+  it('parses a pin whose anchor carries a DOM selector', () => {
+    const anchored = PinComment.parse({
+      ...comment,
+      anchor: { ...comment.anchor, selector: '#checkout .pay-button' },
+    });
+    expect(anchored.anchor.selector).toBe('#checkout .pay-button');
+  });
+
+  it('parses an anchor with no selector, which is what every old client sends', () => {
+    expect(PinComment.safeParse(comment).success).toBe(true);
+    expect(PinComment.parse({ ...comment, anchor: { ...comment.anchor, selector: null } }).anchor
+      .selector).toBeNull();
+  });
+
+  it('rejects a selector longer than 500 characters', () => {
+    expect(
+      PinComment.safeParse({
+        ...comment,
+        anchor: { ...comment.anchor, selector: 'a'.repeat(501) },
+      }).success,
+    ).toBe(false);
+  });
 });

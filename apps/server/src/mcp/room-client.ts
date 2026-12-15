@@ -37,7 +37,6 @@ import type { ZodType } from 'zod';
 import type { Authority } from '../authority.ts';
 import type { Session } from '../auth.ts';
 import { ApiError, forbidden, invalid, notFound } from '../errors.ts';
-import { buildProjectKit } from '../export/kit.ts';
 import { newCheckId, newItemId } from '../ids.ts';
 import type { Repository } from '../store/repository.ts';
 import type { CompareQuery } from '../schemas.ts';
@@ -400,10 +399,9 @@ export function createRoomToolClient(deps: RoomToolClientDeps): RoomToolClient {
       }
       case 'kiln_pull_accepted': {
         const parsed = MCP_TOOL_CONTRACTS.kiln_pull_accepted.input.parse(input);
-        const snapshot = authority.snapshot(session, roomId);
-        return PullAcceptedOutput.parse({
-          kit: buildProjectKit(snapshot, { objectIds: parsed.objectIds }),
-        });
+        // One implementation for the tool and the export route, so a delta means the
+        // same thing on both surfaces.
+        return PullAcceptedOutput.parse(authority.pullAccepted(session, roomId, parsed));
       }
     }
   }

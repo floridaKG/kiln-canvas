@@ -1,4 +1,5 @@
 import {
+  EMPTY_ROOM_STATE,
   isNewerSequence,
   type ActorIdentity,
   type AutoresearchLoop,
@@ -14,6 +15,7 @@ import {
   type Revision,
   type Room,
   type RoomSeq,
+  type RoomState,
   type ScopedToken,
   type Sponsor,
   type StalenessRecord,
@@ -50,6 +52,13 @@ export interface RoomData {
   loops: AutoresearchLoop[];
   variants: Variant[];
   trials: Trial[];
+  /**
+   * The live state a prototype's controls write, with the room's own counter. It
+   * arrives whole in every snapshot, so a reconnecting tab rebuilds it without a
+   * second round trip, and it is keyed `<cardId>/<name>` so one card's keys are
+   * never another's.
+   */
+  state: RoomState;
   session: SessionInfo | null;
   /** Agent session id -> its label, so an agent is always named, never bare. */
   agentLabels: ReadonlyMap<string, string>;
@@ -72,6 +81,7 @@ export const EMPTY_ROOM_DATA: RoomData = {
   loops: [],
   variants: [],
   trials: [],
+  state: EMPTY_ROOM_STATE,
   session: null,
   agentLabels: new Map(),
   error: null,
@@ -140,6 +150,10 @@ export function applyServerEvent(data: RoomData, event: WsServerEvent): RoomData
         loops: snapshot.loops,
         variants: snapshot.variants,
         trials: snapshot.trials,
+        // The snapshot carries the whole state with its own counter, so replacing it
+        // wholesale is correct: a key this tab had that the room no longer holds is
+        // gone because the room removed it.
+        state: snapshot.state,
         error: null,
       };
     }

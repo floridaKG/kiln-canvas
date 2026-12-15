@@ -1,0 +1,73 @@
+L14a-E2E — the shared-state claim, in two real browsers
+=======================================================
+Slice: w4-mcp-L14a-e2e. Lane: mcp (branch lane/mcp).
+Spec: tests/e2e/specs/w4-shared-state.spec.ts — one test, run alone, green.
+
+What it proves, in order
+------------------------
+1. **Two browsers, one room.** Browser A boots its own room and mints an invite
+   through the header; browser B opens that link, names itself at the join gate and
+   lands on the same board. Both boards are asserted to show the same card ids.
+2. **A state write crosses the socket.** A member writes `<cardId>/counter = 1`
+   through `PUT /rooms/:id/state`; the write answers `stateSeq 1`, and browser B's
+   **own** socket carries a frame whose state holds `stateSeq 1` and the value `1`,
+   with no reload. Frames are captured by wrapping `window.WebSocket` in an init
+   script before any app code runs, so what is asserted is what the application
+   received, not a socket the test opened for itself.
+3. **A reload rebuilds it.** `pageB.reload()`, the board comes back live, and the
+   value is `1` again — and it is in the *boot snapshot* the fresh page received, so
+   it came from the room, not from memory.
+4. **Scoping holds.** A write to a second card's key (`<otherCard>/counter = 99`)
+   leaves this card's value at `1`; a second room's write (`<elsewhere>/counter = 7`)
+   never appears in any frame this room's socket received.
+5. **An observer is refused.** An observer joins by invite; its `PUT /state` is
+   refused 403, the value stays `1` and the room's `stateSeq` does not advance.
+6. **Zero console errors.** Both pages are watched for `console` errors and
+   `pageerror` for the whole run; the list must be empty.
+
+Observed values in the accepted run
+-----------------------------------
+`stateSeq: write answered 1, browser B holds 1, value 1`
+`stateSeq after reload: 1`
+(second card → 2, second room → 1, refused observer write → no change)
+
+Mutation proof (recorded here, not left in the tree)
+----------------------------------------------------
+`applyState` made to land the row but skip `publishSnapshot(roomId)` in
+`apps/server/src/authority.ts` → the spec fails at
+"browser B must receive the state change over its own socket". The mutation was
+made in this worktree only and restored before anything else; `git status --short`
+shows zero changes under `apps/server`, `packages` and `apps/web`.
+
+One deviation from the brief, reported rather than papered over
+---------------------------------------------------------------
+The brief expects `server.stateChanged` with a higher `stateSeq`. That frame does
+not exist: `applyState` publishes the room's authoritative **`server.snapshot`**,
+which carries `state.stateSeq` and the whole state (the server says so in its own
+comment: "A live state write has no dedicated event type yet (the canvas reducer is
+the other lane's file)"). The spec asserts the *claim* — a frame arrives carrying
+the newer `stateSeq` and the new value — and pins the envelope it actually saw
+(`server.snapshot`) so a rename shows up as a named failure instead of a silent
+pass. A dedicated `server.stateChanged` is a protocol + reducer change, not an E2E
+change; the assertion to add when it lands is one line in the same place.
+
+Also worth knowing
+------------------
+- The app bootstraps twice under dev `StrictMode` (two `POST /rooms`), so the spec
+  waits for a *live* board with `expect(...).toPass()` rather than for the first
+  paint to stay put. This is a product wart in dev, not in a production build.
+- `openSecondBrowser` now takes an optional page so a caller can attach console and
+  page-error listeners *before* the navigation it performs.
+- The two-browser invite helpers moved to `tests/e2e/specs/support/kiln-ui.ts` and
+  `w1-two-browser.spec.ts` imports them; that spec was re-run (5 passed) to prove the
+  extraction changed no behaviour.
+- The DOM assertion (a control clicked inside a prototype changing the other
+  browser) is deliberately absent: the canvas sandbox that renders state does not
+  exist yet. It belongs in a second commit on top of this one, against
+  `[data-state=...]` in the sandbox, without touching any assertion here.
+
+Gate
+----
+typecheck clean (0 errors); unit 609 green (protocol 132, web 202, mcp-server 113,
+server 162); hygiene PASS; the spec 1 passed (6.4s) on `KILN_E2E_PORT=8896
+KILN_E2E_WEB_PORT=5178`.

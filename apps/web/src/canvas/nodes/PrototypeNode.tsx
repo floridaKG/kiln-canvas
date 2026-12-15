@@ -2,9 +2,10 @@ import { useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type { PinComment, PrototypeCard, Sponsor, ViewportMode } from '@kiln/protocol';
 import type { NodeProps } from '@xyflow/react';
 import type { CardNode } from '../projection';
-import { CardTypeBadge, CheckPill, CheckSummary, StaleBadge } from '../badges';
+import { CardTypeBadge, CheckPill, CheckSummary, StaleBadge, StaleNotice } from '../badges';
 import { attributionOf, attributionText } from '../attribution';
 import { useRoomActions, useSemanticZoom } from '../context';
+import { canProposeFromPin } from '../attention';
 import { cn } from '../../lib/cn';
 
 const MOBILE_WIDTH = 390;
@@ -135,14 +136,26 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
   const { card } = data;
   if (card.type !== 'prototype') return null;
   const { tier } = useSemanticZoom();
+  const { rippleForward, rippleBackFromComment } = useRoomActions();
   const [mode, setMode] = useState<ViewportMode>(card.viewport);
   const [pinning, setPinning] = useState(false);
   const [interactive, setInteractivity] = useState(false);
+  // The pin whose reverse ripple the human is composing, keyed by comment id.
+  const [quoting, setQuoting] = useState<string | null>(null);
 
   const desktopWidth = card.width;
   const stageWidth = mode === 'mobile' ? MOBILE_WIDTH : desktopWidth;
   const pending = data.checkStatus === null;
   const resultsByCheck = new Map(data.checkResults.map((result) => [result.checkId, result]));
+  // Only a pin anchored to a revision of this prototype can teach the brief
+  // anything: an unanchored note has no base to propose against.
+  const promotable = data.comments.filter(canProposeFromPin);
+  const targetLabel = data.reverseTargets.length === 0 ? null : data.reverseTargets.join(' and ');
+
+  const submitReverse = (commentId: string) => {
+    rippleBackFromComment(commentId);
+    setQuoting(null);
+  };
 
   return (
     <article className={`card-frame${selected ? ' is-selected' : ''}${data.stale ? ' is-stale' : ''}`}>
@@ -151,7 +164,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
         <h2 className="min-w-0 flex-1 truncate font-display text-[16px] font-semibold leading-tight">
           {card.title}
         </h2>
-        {data.stale ? <StaleBadge /> : null}
+        {data.stale ? <StaleBadge reason={data.staleReason} /> : null}
         <div className="flex items-center gap-1 rounded-md border border-rule bg-paper p-0.5">
           {(['desktop', 'mobile'] as const).map((option) => (
             <button
@@ -169,6 +182,16 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
           ))}
         </div>
       </header>
+
+      {data.stale ? (
+        <StaleNotice
+          reason={data.staleReason}
+          busy={data.rippleBusy}
+          error={data.rippleError}
+          canRipple={data.canRipple}
+          onRipple={() => rippleForward(card.id)}
+        />
+      ) : null}
 
       <div className="card-body relative bg-paper-deep">
         <div className="flex justify-center px-3 py-3">
@@ -267,6 +290,68 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
             <CheckPill key={check.checkId} check={check} result={resultsByCheck.get(check.checkId)} pending={pending} />
           ))}
         </div>
+      ) : null}
+
+      {promotable.length > 0 ? (
+        <section
+          className="border-t border-rule-soft bg-[#fffdf8] px-3 py-2"
+          data-reverse-ripple="true"
+        >
+          <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-faint">
+            Pins that can teach the {targetLabel ?? 'brief'}
+          </p>
+          <ul className="mt-1 space-y-1">
+            {promotable.map((comment) => {
+              const open = quoting === comment.id;
+              const busy = data.reverseBusyCommentId === comment.id;
+              return (
+                <li key={comment.id} className="rounded border border-rule-soft bg-paper px-1.5 py-1">
+                  <p className="text-[10.5px] leading-snug text-ink-soft">{comment.body}</p>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <span className="font-mono text-[8.5px] text-ink-faint">
+                      pinned to {data.revisionLabels.get(comment.anchor.revisionId ?? '') ?? comment.anchor.revisionId}
+                    </span>
+                    {open ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => submitReverse(comment.id)}
+                          disabled={busy}
+                          className="rounded bg-ink px-1.5 py-0.5 text-[9.5px] font-semibold text-paper disabled:opacity-50"
+                          data-reverse-ripple-submit="true"
+                        >
+                          {busy ? 'proposing…' : `Propose to ${targetLabel ?? 'brief'}`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setQuoting(null)}
+                          className="rounded px-1 py-0.5 text-[9.5px] text-ink-faint hover:text-ink"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setQuoting(comment.id)}
+                        title={`Propose this comment back to the ${targetLabel ?? 'brief'} with the comment quoted as the reason`}
+                        className="rounded border border-rule bg-white px-1.5 py-0.5 text-[9.5px] font-semibold text-ink-soft hover:border-ink-faint"
+                        data-reverse-ripple-open="true"
+                      >
+                        Ripple back
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {data.reverseError === null ? null : (
+            <p className="mt-1 text-[10px] leading-snug text-danger" data-reverse-ripple-error="true">
+              {data.reverseError}
+            </p>
+          )}
+        </section>
       ) : null}
     </article>
   );

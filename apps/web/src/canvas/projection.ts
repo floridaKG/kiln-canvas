@@ -10,12 +10,55 @@ import type { Node } from '@xyflow/react';
 export type CardNodeData = {
   card: Card;
   stale: boolean;
+  /** Why the card is stale, in the causal terms the server recorded. */
+  staleReason: string | null;
+  /** The forward ripple this card offers, while it is stale. */
+  rippleBusy: boolean;
+  rippleError: string | null;
+  /** False for an observer: the server refuses their write, so no control is shown. */
+  canRipple: boolean;
+  /** The pin comment whose reverse ripple is in flight on this card. */
+  reverseBusyCommentId: string | null;
+  /** The failure of a reverse ripple on this card, already scoped to it. */
+  reverseError: string | null;
+  /** Titles of the upstream cards a pin on this card will be proposed to. */
+  reverseTargets: readonly string[];
+  /** Revision id -> the label a human reads (`rev 2`), so a pin names its base. */
+  revisionLabels: ReadonlyMap<string, string>;
   comments: PinComment[];
   /** Resolved attribution per author, so a pin names who wrote it. */
   agentLabels: ReadonlyMap<string, string>;
   sponsors: readonly Sponsor[];
   checkResults: CheckResult[];
   checkStatus: CheckRun['status'] | null;
+};
+
+/** What the canvas knows about one card's causal state beyond the card row. */
+export interface CausalState {
+  /** Reason per stale card id; a card absent here is current. */
+  readonly staleReasons: ReadonlyMap<string, string>;
+  readonly rippleBusyCardId: string | null;
+  readonly rippleError: string | null;
+  readonly canRipple: boolean;
+  /** The pin comment whose reverse ripple is in flight, if any. */
+  readonly reverseBusyCommentId: string | null;
+  /** The failure of one reverse ripple, named by the comment it was for. */
+  readonly reverseError: { readonly commentId: string; readonly message: string } | null;
+  /** Upstream card titles a pin on this card will be proposed to. */
+  readonly reverseTargets: ReadonlyMap<string, readonly string[]>;
+  /** Revision id -> `rev N`, so a pin can name the base it was anchored to. */
+  readonly revisionLabels: ReadonlyMap<string, string>;
+}
+
+const NO_CAUSAL_STATE: CausalState = {
+  staleReasons: new Map(),
+  rippleBusyCardId: null,
+  rippleError: null,
+  canRipple: false,
+  reverseBusyCommentId: null,
+  reverseError: null,
+  reverseTargets: new Map(),
+  revisionLabels: new Map(),
 };
 
 export type CardNode = Node<CardNodeData, 'brief' | 'prototype' | 'tasks'>;
@@ -44,17 +87,35 @@ export function toNodes(
   checkRuns: readonly CheckRun[],
   sponsors: readonly Sponsor[] = [],
   agentLabels: ReadonlyMap<string, string> = new Map(),
+  causal: CausalState = NO_CAUSAL_STATE,
 ): CardNode[] {
   const runs = latestRuns(checkRuns);
   return cards.map((card) => {
     const run = runs.get(card.id);
+    const stale = staleIds.has(card.id);
     return {
       id: card.id,
       type: card.type,
       position: { x: card.x, y: card.y },
       data: {
         card,
-        stale: staleIds.has(card.id),
+        stale,
+        staleReason: causal.staleReasons.get(card.id) ?? null,
+        rippleBusy: causal.rippleBusyCardId === card.id,
+        // The error belongs to the card whose ripple failed, so a failure on one
+        // card is never reported on another.
+        rippleError: causal.rippleBusyCardId === card.id ? null : causal.rippleError,
+        canRipple: stale && causal.canRipple,
+        reverseBusyCommentId: causal.reverseBusyCommentId,
+        reverseError:
+          causal.reverseError !== null && comments.some(
+            (comment) =>
+              comment.id === causal.reverseError?.commentId && comment.anchor.objectId === card.id,
+          )
+            ? causal.reverseError.message
+            : null,
+        reverseTargets: causal.reverseTargets.get(card.id) ?? [],
+        revisionLabels: causal.revisionLabels,
         comments: comments.filter((comment) => comment.anchor.objectId === card.id),
         checkResults: run?.results ?? [],
         checkStatus: run?.status ?? null,
@@ -68,9 +129,11 @@ export function toNodes(
   });
 }
 
+
 export function staleCardIds(stale: ReadonlyArray<{ objectId: string }>): Set<string> {
   return new Set(stale.map((record) => record.objectId));
 }
+
 
 export type SemanticZoomTier = 'far' | 'mid' | 'near';
 

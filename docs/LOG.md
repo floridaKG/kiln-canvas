@@ -52,3 +52,36 @@ Receipts only. One entry per landed ledger row: row id, lane, commit SHA, the ex
   `approve_revision` does not exist.
 - Upstream request log stayed inside `room_alpha1` for every call.
 - Unit/integration gate: `pnpm test` 6 files / 55 tests PASS; `pnpm typecheck` exit 0.
+
+## L04 receipt — room authority server (`main` `a9d8a07`)
+
+- `pnpm typecheck` → exit 0 · `pnpm test` → 90 protocol + 63 mcp-server + **61 server** tests, exit 0.
+- Live boot: `node apps/server/src/main.ts` → `[kiln] room authority on http://127.0.0.1:8791`;
+  `GET /rooms/room_probe1/history` with `Bearer nope.nope` → **401** `unknown bearer token`.
+- Governance proofs, named in `apps/server/test/`:
+  `refuses approve, decline and restore for an agent holding every scope`,
+  `refuses an agent decision on the socket with 403 even holding every scope`,
+  `rejects an unknown bearer token with 401`, `rejects a token minted for another room with 403`,
+  `refuses an outsider on the upgrade with 401 or 403`,
+  `refuses a decision whose base revision was superseded with 409`,
+  `marks a dependent prototype stale when the brief moves and refuses a stale approval`,
+  `reopens the same database, recreates the schema idempotently`.
+- `ops/hygiene-check.sh` PASS.
+
+## L06b receipt — mountable MCP handler (`main` `2b76c16`)
+
+- `createStreamableHttpHandler({ roomClient, verifier, path })` is exported for the host to mount;
+  `@kiln/mcp-server` now has real `exports`/`types`/`bins` over `dist` and needs no `tsx` loader.
+- `pnpm test` → 7 files / 63 tests PASS (adds `mount.test.ts`); stdio demo session 12/12 SESSION OK.
+- Open seam: `apps/server` does not yet mount it at `/mcp` (tracked as L04b).
+
+## L05 receipt — spatial studio canvas (`main` `ac463a7`)
+
+- `pnpm typecheck` → exit 0 across 5 projects · `pnpm test` → **25 web** tests PASS
+  (90 protocol + 25 web + 63 mcp-server + 61 server = 239 total).
+- `pnpm --filter @kiln/web build` → `✓ built in 381ms`, exit 0.
+- The board renders real `@kiln/protocol` values; `RoomTransport` carries
+  `WsServerEvent`/`WsClientIntent` with exponential backoff and re-syncs from the server
+  snapshot on every (re)connect. `VITE_ROOM_WS_URL` selects the real room socket
+  (`ws://host/rooms/:id/ws?token=…`); without it the app uses a local two-tab hub.
+- Two-browser realtime, refresh and reconnect recovery are asserted by the L07 exit gate.

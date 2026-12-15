@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { JsonValue } from '@kiln/protocol';
 import type { SemanticZoomTier } from './projection';
 
 /** Coarse zoom tier shared by every node, so semantic zoom is one render pass. */
@@ -28,6 +29,14 @@ export interface RoomActions {
    * prototype, with the comment quoted as the reason.
    */
   rippleBackFromComment(commentId: string): void;
+  /**
+   * Writes one card's live state. A prototype's control calls this through the
+   * sandbox bridge; `null` removes the key. Resolves when the room accepted it, and
+   * rejects with a message safe to show when it did not.
+   */
+  writeState(cardId: string, name: string, value: JsonValue | null): Promise<void>;
+  /** Whether this tab may write state at all; a read-only tab still reads. */
+  canWriteState(): boolean;
 }
 
 export const RoomActionsContext = createContext<RoomActions>({
@@ -36,6 +45,12 @@ export const RoomActionsContext = createContext<RoomActions>({
   focusCard: () => {},
   rippleForward: () => {},
   rippleBackFromComment: () => {},
+  // A missing provider must refuse, not pretend: a write that silently no-ops is
+  // how a prototype's control looks broken with nothing in the console.
+  writeState: async () => {
+    throw new Error('this tab cannot write room state');
+  },
+  canWriteState: () => false,
 });
 
 export function useRoomActions(): RoomActions {

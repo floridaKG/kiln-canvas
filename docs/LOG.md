@@ -1,0 +1,31 @@
+# Kiln Canvas — Build Log
+
+Receipts only. One entry per landed ledger row: row id, lane, commit SHA, the exact command that proved it, and the result.
+
+## W0 — repo and lanes live
+
+- 2026-12-15T03:2xZ · L03 dispatched to lane `room` (protocol v1 schemas).
+- 2026-12-15T03:20Z · lane `canvas` started L05 scaffold (apps/web spatial shell, WS client skeleton).
+- 2026-12-15T03:20Z · lane `mcp` started L06 scaffold (apps/mcp-server, sponsor-bound token auth).
+
+## Overseer decisions
+
+- **D1 (2026-12-15)** Shared contract package is `@kiln/protocol` (owner, supersedes my earlier `@app/protocol`). All lanes import it; no lane copies schema shapes.
+- **D2 (2026-12-15)** One MCP tool name surface, taken from `@kiln/protocol`: `read_room`, `read_object`, `read_selection`, `place_card_beside`, `propose_revision`, `request_review`, `read_outcome`, `kiln_pull_accepted`. No aliased duplicate tool set.
+- **D3 (2026-12-15)** Boundary for the HTTP MCP transport: `apps/mcp-server` owns tool definitions, handlers and token auth and exports one handler factory; `apps/server` mounts that factory at `/mcp`. The room lane never re-implements tool logic, the mcp lane never opens its own room store.
+- **D4 (2026-12-15)** Server storage is `node:sqlite` (built into Node 26). No ORM, no database dependency.
+- **D5 (2026-12-15)** Lane commits its own branch; overseer merges to `main` and pushes. Lanes never touch `main`.
+
+## L03 — protocol v1 (lane `room`)
+
+- Commit `7ba0af1` · `@kiln/protocol` · 42 files (23 src, 18 test, pkg/tsconfig, root lockfile).
+- `pnpm install` → up to date, exit 0.
+- `pnpm --filter @kiln/protocol typecheck` → `tsc --noEmit`, zero diagnostics, exit 0.
+- `pnpm --filter @kiln/protocol test` → vitest 17 files / 88 tests passed, exit 0.
+- Domains locked: ids, primitives, scopes, identity/sponsors/scoped tokens, permissions (human-only
+  approve/decline/restore/merge-approve refused before any scope read), rooms, cards (brief|prototype|tasks),
+  privacy (private draft vs shared payload), revisions (frozen, chain-validated), branches, proposals
+  (direct/forward-ripple/reverse-ripple), pin comments, causal edges (drives|revises|verifies|merges) with
+  staleness, check suites/runs (5 check kinds), autoresearch loops/variants/trials, cherry-pick merges,
+  review requests, decisions (baseRevisionId), typed 409 stale-base error, WS snapshot + seq deltas + intents,
+  REST envelopes, MCP tool I/O contracts (8 tools).

@@ -67,8 +67,13 @@ export function fromTokenError(error: TokenError): ToolFailure {
         ? "Token has expired; ask the sponsor for a fresh one."
         : error.refusal === "bad-signature"
           ? "Token signature did not verify."
-          : "Token is not a valid Kiln sponsor token.";
-  return fail("unauthorized", message);
+          : error.refusal === "inactive"
+            ? "This token is not active for any Kiln room; ask the sponsor for a fresh one."
+            : error.refusal === "unavailable"
+              ? error.message
+              : "Token is not a valid Kiln sponsor token.";
+  // A verifier outage is retryable; every other refusal is not.
+  return fail("unauthorized", message, { retryable: error.refusal === "unavailable" });
 }
 
 /** Maps a room-server HTTP failure onto the protocol error envelope. */

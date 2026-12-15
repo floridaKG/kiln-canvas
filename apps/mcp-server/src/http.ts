@@ -8,7 +8,7 @@
  */
 
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import { HmacTokenVerifier } from "./auth/token.js";
+import { createTokenVerifier } from "./auth/verifier.js";
 import type { Config } from "./config.js";
 import { HttpRoomClient } from "./kiln/client.js";
 import { createStreamableHttpHandler } from "./mount.js";
@@ -16,7 +16,7 @@ import { createStreamableHttpHandler } from "./mount.js";
 export function createHttpServer(config: Config, server: Server): Server {
   const handler = createStreamableHttpHandler({
     roomClient: new HttpRoomClient({ baseUrl: config.serverUrl, timeoutMs: config.requestTimeoutMs }),
-    verifier: new HmacTokenVerifier({ secret: config.tokenSecret }),
+    verifier: createTokenVerifier(config),
     path: config.http.path,
   });
 

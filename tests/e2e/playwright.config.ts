@@ -13,9 +13,9 @@ import { join } from "node:path";
  *
  *   :8890  apps/server   room authority — REST + WebSocket + SQLite, and since
  *                        L04b the mounted MCP handler at `/mcp` (the D3 seam).
- *   :5173  apps/web      the spatial studio, built against the real room socket
- *                        (`VITE_ROOM_WS_URL=ws://…/rooms/room_kiln01/ws?token=…`),
- *                        never the local two-tab hub.
+ *   :5174  apps/web      the spatial studio, talking to that authority through the
+ *                        Vite dev proxy (`KILN_PROXY_TARGET`), never the local
+ *                        two-tab hub.
  *
  * `apps/web` pins `ROOM_ID = room_kiln01` and `POST /rooms` always generates a
  * fresh id, so `specs/support/seed-room.ts` seeds that exact room through the
@@ -51,7 +51,6 @@ const SKIP_SERVERS = process.env["KILN_E2E_SKIP_SERVERS"] === "1";
 const dbDir = join(process.cwd(), ".tmp");
 mkdirSync(dbDir, { recursive: true });
 const dbPath = join(dbDir, `kiln-e2e-${process.pid}-${Date.now()}.sqlite`);
-const wsUrlFile = join(dbDir, "ws-url.txt");
 
 export default defineConfig({
   testDir: "./specs",
@@ -99,15 +98,22 @@ export default defineConfig({
           },
         },
         {
-          // The canvas, wired to the real socket. Vite reads VITE_* at start, so
-          // the seeded ws URL is injected here rather than by the app.
-          command: `until [ -s ${wsUrlFile} ]; do sleep 0.2; done; VITE_ROOM_WS_URL="$(cat ${wsUrlFile})" pnpm --filter @kiln/web dev --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
+          // The canvas, talking to the gate's own authority through the Vite dev
+          // proxy. `KILN_PROXY_TARGET` is the proxy's target and is deliberately
+          // NOT a VITE_ variable: the browser bundle must stay same-origin, since
+          // the authority sends no CORS headers. A previous revision set
+          // VITE_ROOM_WS_URL, which nothing read, so the proxy fell back to the
+          // default :8787 and every assertion failed against a dead port.
+          command: `pnpm --filter @kiln/web dev --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
           url: WEB_URL,
           reuseExistingServer: false,
           timeout: 120_000,
           stdout: "pipe",
           stderr: "pipe",
           cwd: "../..",
+          env: {
+            KILN_PROXY_TARGET: ROOM_URL,
+          },
         },
       ],
 

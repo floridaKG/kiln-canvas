@@ -340,7 +340,11 @@ test.describe("L13e — two teams, one room, one journey", () => {
     expect(rebase.status(), `re-basing a stale proposal: ${await rebase.text()}`).toBe(200);
     const rebased = (await rebase.json()) as {
       status: string;
-      proposal: { id: string; baseRevisionId: string; payload: { title: string } };
+      proposal: {
+        id: string;
+        baseRevisionId: string;
+        payload: { title: string; source: { html: string; css: string; js: string } };
+      };
       previousBaseRevisionId: string;
       headRevisionId: string;
       diff: { entries: Array<{ path: string }> };

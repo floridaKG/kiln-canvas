@@ -40,6 +40,7 @@ import {
   VariantId,
 } from '@kiln/protocol';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
+import type { RoomProvider } from '../generation/room-provider.ts';
 import { COLUMN_MIGRATIONS, SCHEMA_SQL } from './schema.ts';
 import {
   branchFrom,
@@ -53,10 +54,13 @@ import {
   mergeAttemptFrom,
   mergeFrom,
   numeric,
+  optionalNumeric,
+  optionalText,
   proposalFrom,
   reviewFrom,
   revisionFrom,
   roomFrom,
+  roomProviderFrom,
   inviteFrom,
   agentSessionFrom,
   sponsorFrom,
@@ -1039,14 +1043,92 @@ export class Repository {
   // Written by RoomHub.publish, where the room sequence is assigned; read by the
   // MCP read_room tool to answer "what changed after this sequence".
 
-  recordRoomEvent(roomId: RoomId, seq: number, objectId: ObjectId | null, type: string): void {
+  recordRoomEvent(
+    roomId: RoomId,
+    seq: number,
+    objectId: ObjectId | null,
+    type: string,
+    createdAt: IsoDateTime,
+  ): void {
     this.run(
-      'INSERT INTO room_events (room_id, seq, object_id, type) VALUES (?, ?, ?, ?)',
+      'INSERT INTO room_events (room_id, seq, object_id, type, created_at) VALUES (?, ?, ?, ?, ?)',
       roomId,
       seq,
       objectId,
       type,
+      createdAt,
     );
+  }
+
+  /** Every event up to and including `seq`, in sequence order: the replay index. */
+  roomEventsUpTo(
+    roomId: RoomId,
+    seq: number,
+  ): { readonly seq: number; readonly objectId: ObjectId | null; readonly type: string }[] {
+    return this.select(
+      `SELECT seq, object_id, type FROM room_events
+       WHERE room_id = ? AND seq <= ? ORDER BY seq`,
+      roomId,
+      seq,
+    ).map((row) => ({
+      seq: numeric(row, 'seq'),
+      objectId:
+        optionalText(row, 'object_id') === null
+          ? null
+          : ObjectId.parse(optionalText(row, 'object_id')),
+      type: text(row, 'type'),
+    }));
+  }
+
+  /** The moment the boundary sequence happened: the newest event at or before it. */
+  roomEventAt(roomId: RoomId, seq: number): IsoDateTime | null {
+    const row = this.selectOne(
+      'SELECT MAX(seq) AS seq FROM room_events WHERE room_id = ? AND seq <= ?',
+      roomId,
+      seq,
+    );
+    const at = row === null ? null : optionalNumeric(row, 'seq');
+    if (at === null) return null;
+    const event = this.selectOne(
+      'SELECT created_at FROM room_events WHERE room_id = ? AND seq = ?',
+      roomId,
+      at,
+    );
+    if (event === null) return null;
+    return optionalText(event, 'created_at');
+  }
+
+  // --- room providers -------------------------------------------------------
+
+  /**
+   * One row per room. `api_key` is replaced only when a new one is supplied, so an
+   * owner changing the model or the URL does not have to paste the secret again.
+   */
+  upsertRoomProvider(provider: RoomProvider): void {
+    this.run(
+      `INSERT INTO room_providers (room_id, base_url, model, api_key, updated_at, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(room_id) DO UPDATE SET
+         base_url = excluded.base_url,
+         model = excluded.model,
+         api_key = excluded.api_key,
+         updated_at = excluded.updated_at,
+         updated_by = excluded.updated_by`,
+      provider.roomId,
+      provider.baseUrl,
+      provider.model,
+      provider.apiKey,
+      provider.updatedAt,
+      provider.updatedBy,
+    );
+  }
+
+  roomProvider(roomId: RoomId): RoomProvider | null {
+    const row = this.selectOne(
+      'SELECT room_id, base_url, model, api_key, updated_at, updated_by FROM room_providers WHERE room_id = ?',
+      roomId,
+    );
+    return row === null ? null : roomProviderFrom(row);
   }
 
   /** The highest room sequence that touched each object in the room. */

@@ -26,6 +26,7 @@ import { invalid, notFound, upstream } from './errors.ts';
 import { asApiError } from './generation/failure.ts';
 import { renderSource } from './generation/render.ts';
 import type { ProposedVariant, VariantGenerator, VariantRequest } from './generation/seam.ts';
+import type { VariantGeneratorFor } from './generation/room-provider.ts';
 import {
   newBranchId,
   newLoopId,
@@ -76,20 +77,20 @@ export class LoopRunner {
   private readonly repository: Repository;
   private readonly hub: RoomHub;
   private readonly authority: Authority;
-  private readonly generator: VariantGenerator;
+  private readonly generatorFor: VariantGeneratorFor;
   private readonly evaluator: CheckEvaluator;
 
   constructor(
     repository: Repository,
     hub: RoomHub,
     authority: Authority,
-    generator: VariantGenerator,
+    generatorFor: VariantGeneratorFor,
     evaluator: CheckEvaluator = staticCheckEvaluator,
   ) {
     this.repository = repository;
     this.hub = hub;
     this.authority = authority;
-    this.generator = generator;
+    this.generatorFor = generatorFor;
     this.evaluator = evaluator;
   }
 
@@ -266,13 +267,18 @@ export class LoopRunner {
     if (head.payload.type !== 'prototype') {
       throw invalid(`revision ${head.revisionId} carries no prototype source to measure`);
     }
-    const proposed = await this.generate({
-      card,
-      baseRevision: { revisionId: head.revisionId, source: head.payload.source },
-      suite,
-      count: input.count,
-      ...(input.direction === undefined ? {} : { direction: input.direction }),
-    });
+    // The generator is resolved for this room at call time: a room with its own
+    // provider generates against it, every other room keeps the injected default.
+    const proposed = await this.generate(
+      {
+        card,
+        baseRevision: { revisionId: head.revisionId, source: head.payload.source },
+        suite,
+        count: input.count,
+        ...(input.direction === undefined ? {} : { direction: input.direction }),
+      },
+      this.generatorFor(roomId),
+    );
     const branch = this.raceBranch(roomId, loop, head, session);
     const prior = this.repository.trialsForLoop(loop.id);
     const baseline = prior[0] === undefined ? 0 : prior[0].score;
@@ -584,10 +590,13 @@ export class LoopRunner {
   }
 
   /** One generator call, with its failures mapped onto the room's error surface. */
-  private async generate(request: VariantRequest): Promise<readonly ProposedVariant[]> {
+  private async generate(
+    request: VariantRequest,
+    generator: VariantGenerator,
+  ): Promise<readonly ProposedVariant[]> {
     let proposed: readonly ProposedVariant[];
     try {
-      proposed = await this.generator.generate(request);
+      proposed = await generator.generate(request);
     } catch (error) {
       const mapped = asApiError(error);
       if (mapped !== null) throw mapped;

@@ -10,6 +10,7 @@ import { LoopRunner } from '../loops.ts';
 import { rippleDrafterFromEnv, variantGeneratorFromEnv } from '../generation/select.ts';
 import type { RippleDrafter } from '../generation/ripple.ts';
 import type { VariantGenerator } from '../generation/seam.ts';
+import { roomVariantGenerator } from '../generation/room-provider.ts';
 import { createRoomToolClient } from '../mcp/room-client.ts';
 import { createStoreTokenVerifier } from '../mcp/verifier.ts';
 import { MergeSynthesizer } from '../merge/synthesize.ts';
@@ -101,10 +102,15 @@ export function createKilnServer(options: KilnServerOptions): KilnServer {
   const repository = new Repository(options.databasePath);
   const hub = new RoomHub(repository);
   const generator = options.variantGenerator ?? variantGeneratorFromEnv();
+  // One resolver, resolved per room at call time: a room's own provider row wins, and
+  // a room without one keeps the injected default. Nothing global is mutated, so two
+  // rooms can generate against two different endpoints in one process.
+  const generatorFor = (roomId: RoomId): VariantGenerator =>
+    roomVariantGenerator(repository, roomId, generator);
   const drafter = options.rippleDrafter ?? rippleDrafterFromEnv();
   const authority = new Authority(repository, hub, drafter);
-  const loops = new LoopRunner(repository, hub, authority, generator);
-  const merges = new MergeSynthesizer(repository, hub, authority, generator);
+  const loops = new LoopRunner(repository, hub, authority, generatorFor);
+  const merges = new MergeSynthesizer(repository, hub, authority, generatorFor);
   const tools = createRoomToolClient({ authority, repository });
   const routes = createRoutes({ authority, loops, merges, tools, repository });
   // Decision D3: the MCP transport runs inside this process, so tool calls reach

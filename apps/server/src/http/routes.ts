@@ -40,15 +40,17 @@ import {
   RaceBody,
   RecordTrialBody,
   RequestReviewBody,
+  ReplayQuery,
   RestoreRevisionBody,
   ReverseRippleBody,
+  SetProviderBody,
   SynthesizeBody,
   TokenIntrospectionResponse,
   UpdateCardBody,
 } from '../schemas.ts';
 import type { Repository } from '../store/repository.ts';
 
-export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
 export type HandlerResult = {
   readonly status: number;
@@ -284,6 +286,38 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
       auth: 'public',
       handler: ({ params, body }) =>
         created(authority.joinInvite(param(params, 'code'), JoinInviteBody.parse(body))),
+    },
+    {
+      // The room's own generation endpoint. Owner-only, and the key is write-only: it
+      // is accepted here and never appears in an answer.
+      method: 'PUT',
+      segments: ['rooms', ':roomId', 'provider'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          authority.setProvider(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            SetProviderBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'provider'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(authority.provider(session, RoomId.parse(param(params, 'roomId')))),
+    },
+    {
+      // Time travel: the room as of a sequence, for a canvas scrubber.
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'replay'],
+      auth: 'required',
+      handler: ({ params, query, session }) => {
+        const { seq } = ReplayQuery.parse(query);
+        return ok(authority.replay(session, RoomId.parse(param(params, 'roomId')), seq));
+      },
     },
     {
       // The owner's "connected agents" panel: what is connected, for whom, until when.

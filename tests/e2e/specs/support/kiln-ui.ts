@@ -24,9 +24,13 @@ export function cardNode(page: Page, objectId: string) {
   return page.locator(`.react-flow__node[data-id="${objectId}"]`);
 }
 
-/** The connection chip in the header; "live" means the socket is open. */
+/**
+ * The connection chip in the header; "live" means the socket is open. The header
+ * carries several titled spans (invite, agent, sponsor, read-only badges), so the
+ * chip is selected by the title it owns rather than by being first.
+ */
 export function statusChip(page: Page) {
-  return page.locator("header span[title]").first();
+  return page.locator('header span[title^="Room server"], header span[title^="Local hub"]');
 }
 
 /** The header control that mints an invite: owner-only by design. */
@@ -36,7 +40,16 @@ export function inviteButton(page: Page) {
 
 /** Waits for a live board with at least one card; returns the card ids. */
 export async function waitForBoard(page: Page): Promise<string[]> {
-  await expect(statusChip(page)).toHaveText(/live/i);
+  try {
+    // A cold dev server compiles the module graph on the first navigation, so this
+    // waits longer than an action timeout; a page that never renders says why.
+    await expect(statusChip(page)).toHaveText(/live/i, { timeout: 45_000 });
+  } catch {
+    const body = await page
+      .evaluate(() => document.body.innerText.slice(0, 400))
+      .catch(() => "<the page has no body>");
+    throw new Error(`the board never went live at ${page.url()}: ${JSON.stringify(body)}`);
+  }
   const nodes = page.locator(".react-flow__node");
   await expect(nodes.first()).toBeVisible();
   return (await nodes.evaluateAll((elements) =>

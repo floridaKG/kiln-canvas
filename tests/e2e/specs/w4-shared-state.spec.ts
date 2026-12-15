@@ -159,10 +159,7 @@ test.describe("W4 shared state — two browsers, one room", () => {
       // The app boots, then re-enters as the room it created; in dev StrictMode that
       // is two boots and a navigation, so wait for a live board rather than for the
       // first paint to stay put.
-      await expect(async () => {
-        const chip = await pageA.locator("header span[title]").first().innerText({ timeout: 2000 });
-        expect(chip).toMatch(/live/i);
-      }).toPass({ timeout: 60_000, intervals: [500, 1000, 2000] });
+      await waitForBoard(pageA);
       const cardsA = await waitForBoard(pageA);
       const link = await readRoomLink(pageA);
 

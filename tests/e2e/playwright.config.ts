@@ -25,18 +25,24 @@ import { join } from "node:path";
  * Targets are supplied by environment so the same suite runs against a local dev
  * server, a preview build, or the deployed judge demo:
  *
- *   KILN_ROOM_URL         default http://127.0.0.1:8890   (apps/server)
+ *   KILN_E2E_PORT          default 8890   the authority the suite boots
+ *   KILN_E2E_WEB_PORT      default 5174   the canvas the suite boots
+ *   KILN_ROOM_URL         default http://127.0.0.1:${KILN_E2E_PORT}   (apps/server)
  *   KILN_MCP_HTTP_URL     default ${KILN_ROOM_URL}/mcp    (the mounted handler)
- *   KILN_WEB_URL          default http://127.0.0.1:5173   (apps/web)
+ *   KILN_WEB_URL          default http://127.0.0.1:${KILN_E2E_WEB_PORT}   (apps/web)
  *   KILN_E2E_SKIP_SERVERS=1  do not boot anything (probe externally running ones)
+ *
+ * The two ports are the suite's own and must be overridable: a merge gate and a
+ * lane's proof run at the same time on one host, and strictPort turns a shared
+ * port into EADDRINUSE rather than a silently shared stack.
  *
  * Run: pnpm --dir tests/e2e test
  */
 
-const ROOM_PORT = Number(process.env["KILN_ROOM_PORT"] ?? 8890);
+const ROOM_PORT = Number(process.env["KILN_E2E_PORT"] ?? 8890);
 // 5174, not vite's default 5173: another worktree on this host may already own
 // 5173, and reusing a foreign dev server would silently prove the wrong app.
-const WEB_PORT = Number(process.env["KILN_WEB_PORT"] ?? 5174);
+const WEB_PORT = Number(process.env["KILN_E2E_WEB_PORT"] ?? 5174);
 
 export const ROOM_URL = process.env["KILN_ROOM_URL"] ?? `http://127.0.0.1:${ROOM_PORT}`;
 export const MCP_URL = process.env["KILN_MCP_HTTP_URL"] ?? `${ROOM_URL}/mcp`;

@@ -18,6 +18,9 @@ import { bestTrial, type RaceTrial } from './canvas/race';
 import { RoomApi } from './room/roomApi';
 import { forkAndRace, synthesize } from './room/fork';
 import { ConnectAgentModal } from './ui/ConnectAgentModal';
+import { HistoryModal } from './ui/HistoryModal';
+import { promotionGate, staleConflictOf } from './canvas/promotion';
+import type { CardHistory } from './room/roomApi';
 import { useMountEffect } from './lib/useMountEffect';
 import { cn } from './lib/cn';
 
@@ -110,6 +113,9 @@ const EMPTY_SNAPSHOT = {
     decisions: [],
     presence: [],
     checkRuns: [],
+    loops: [],
+    variants: [],
+    trials: [],
     session: null,
     agentLabels: new Map<string, string>(),
     error: null,
@@ -138,6 +144,17 @@ export default function App() {
     busy: boolean;
   }>({ trials: [], labels: new Map(), forkCardId: null, error: null, busy: false });
   const [pendingMerge, setPendingMerge] = useState<{ id: string; winnerLabel: string } | null>(null);
+  // The History panel's own state: the chain is read from the authority when it
+  // opens, so it never claims a revision this tab did not actually receive.
+  const [historyPanel, setHistoryPanel] = useState<{
+    open: boolean;
+    cardId: string | null;
+    history: CardHistory | null;
+    loading: boolean;
+    error: string | null;
+    staleNotice: string | null;
+    busy: boolean;
+  }>({ open: false, cardId: null, history: null, loading: false, error: null, staleNotice: null, busy: false });
 
   const data = snapshot.data;
   const selectedCard = data.cards.find((card) => card.id === selectedId) ?? null;
@@ -310,6 +327,78 @@ export default function App() {
       ? null
       : { token: boot.room.agentScopedToken, bearer: boot.room.agentToken };
 
+  /** Reads the chain from the authority; the panel renders only what came back. */
+  const loadHistory = async (cardId: string) => {
+    if (api === null) return;
+    setHistoryPanel((state) => ({ ...state, loading: true, error: null, staleNotice: null }));
+    try {
+      const history = await api.cardHistory(cardId);
+      setHistoryPanel((state) => ({ ...state, history, loading: false }));
+    } catch (error) {
+      setHistoryPanel((state) => ({
+        ...state,
+        loading: false,
+        error: error instanceof Error ? error.message : 'could not read the card history',
+      }));
+    }
+  };
+
+  const openHistory = (cardId: string) => {
+    setHistoryPanel({
+      open: true,
+      cardId,
+      history: null,
+      loading: true,
+      error: null,
+      staleNotice: null,
+      busy: false,
+    });
+    void loadHistory(cardId);
+  };
+
+  /**
+   * Restore is append-only and human-only. A 409 means the head moved while the
+   * human was choosing, so the panel reloads the chain and says so instead of
+   * retrying the same stale base.
+   */
+  const runRestore = async (revision: (typeof data.revisions)[number]) => {
+    const cardId = historyPanel.cardId;
+    const history = historyPanel.history;
+    if (api === null || cardId === null || history === null || history.headRevisionId === null) return;
+    setHistoryPanel((state) => ({ ...state, busy: true, error: null, staleNotice: null }));
+    try {
+      await api.restoreRevision(cardId, {
+        revisionId: revision.revisionId,
+        baseRevisionId: history.headRevisionId,
+      });
+      const reloaded = await api.cardHistory(cardId);
+      setHistoryPanel((state) => ({ ...state, busy: false, history: reloaded }));
+    } catch (error) {
+      const conflict = staleConflictOf(error);
+      if (conflict === null) {
+        setHistoryPanel((state) => ({
+          ...state,
+          busy: false,
+          error: error instanceof Error ? error.message : 'restore failed',
+        }));
+        return;
+      }
+      // Refetch, then report: the human sees the head that superseded their choice.
+      const reloaded = await api.cardHistory(cardId);
+      setHistoryPanel((state) => ({
+        ...state,
+        busy: false,
+        history: reloaded,
+        staleNotice: conflict.message,
+      }));
+    }
+  };
+
+  const historyCard =
+    historyPanel.cardId === null
+      ? null
+      : (data.cards.find((card) => card.id === historyPanel.cardId) ?? null);
+
   return (
     <div className="flex h-full flex-col bg-paper text-ink">
       <header className="flex flex-none items-center gap-4 border-b border-rule bg-[#fbf8f1] px-5 py-2.5">
@@ -443,6 +532,14 @@ export default function App() {
                 >
                   Propose as agent
                 </button>
+                <button
+                  type="button"
+                  onClick={() => openHistory(selectedCard.id)}
+                  title="Every revision of this card, with a restore that appends a new head"
+                  className="w-full rounded-md border border-rule bg-white px-2.5 py-1 text-[10.5px] font-semibold text-ink-soft hover:border-ink-faint"
+                >
+                  History ({data.revisions.filter((revision) => revision.objectId === selectedCard.id).length})
+                </button>
               </div>
               {selectedCard.type === 'prototype' ? (
                 <div className="pointer-events-auto -mx-3.5 -mb-3.5 mt-2 overflow-hidden rounded-b-xl">
@@ -509,6 +606,23 @@ export default function App() {
 
       {agentOpen ? (
         <ConnectAgentModal token={agentToken} mcpUrl={MCP_URL} onClose={() => setAgentOpen(false)} />
+      ) : null}
+
+      {historyPanel.open && historyCard !== null ? (
+        <HistoryModal
+          card={historyCard}
+          history={historyPanel.history}
+          loading={historyPanel.loading}
+          error={historyPanel.error}
+          gate={promotionGate(data.session, 'restore')}
+          busy={historyPanel.busy}
+          staleNotice={historyPanel.staleNotice}
+          onClose={() => setHistoryPanel((state) => ({ ...state, open: false }))}
+          onRestore={(revision) => void runRestore(revision)}
+          onReload={() => {
+            if (historyPanel.cardId !== null) void loadHistory(historyPanel.cardId);
+          }}
+        />
       ) : null}
     </div>
   );

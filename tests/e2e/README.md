@@ -18,9 +18,16 @@ committed.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `KILN_WEB_URL` | `http://127.0.0.1:5173` | Web app under test (`apps/web`) |
-| `KILN_MCP_HTTP_URL` | unset | Live MCP Streamable HTTP endpoint (`…/mcp`) |
+| `KILN_E2E_PORT` | `8890` | Port the suite boots the authority on |
+| `KILN_E2E_WEB_PORT` | `5174` | Port the suite boots the canvas on |
+| `KILN_ROOM_URL` | `http://127.0.0.1:${KILN_E2E_PORT}` | Authority under test (`apps/server`) |
+| `KILN_WEB_URL` | `http://127.0.0.1:${KILN_E2E_WEB_PORT}` | Web app under test (`apps/web`) |
+| `KILN_MCP_HTTP_URL` | `${KILN_ROOM_URL}/mcp` | Live MCP Streamable HTTP endpoint (`…/mcp`) |
 | `KILN_MCP_TOKEN` | unset | Sponsor bearer token for the MCP handshake spec |
+
+Both ports are overridable because a merge gate and a lane's proof run share one
+host, and `strictPort` turns a taken port into `EADDRINUSE` instead of a stack
+shared by two runs.
 
 ## Projects
 

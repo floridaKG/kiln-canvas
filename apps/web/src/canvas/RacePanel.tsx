@@ -10,6 +10,7 @@ import {
   trialsByBranch,
   type RaceTrial,
 } from './race';
+import { depthOf, formatDelta, type VariantNodeView, type VariantTree } from './variantTree';
 import { cn } from '../lib/cn';
 
 const SPARK_WIDTH = 120;
@@ -46,6 +47,12 @@ export interface RacePanelProps {
   card: Card;
   /** Trials the server recorded for this card's loop. */
   trials: readonly RaceTrial[];
+  /**
+   * The card's variant tree, projected from the snapshot's loop/variant/trial rows.
+   * When present it is what the panel lists, so a reconnect shows the same tree as
+   * the live events did; `trials` stays the fallback for a local hub with no loop.
+   */
+  tree?: VariantTree | null;
   /** Branch names, so rows read as variants rather than ids. */
   branchLabels: ReadonlyMap<string, string>;
   busy: boolean;
@@ -58,9 +65,57 @@ export interface RacePanelProps {
   targetRevision: Revision | null;
 }
 
+const STATE_STYLE: Record<VariantNodeView['state'], string> = {
+  kept: 'bg-ok-soft text-ok',
+  discarded: 'bg-warn-soft text-warn',
+  pending: 'bg-paper-deep text-ink-faint',
+};
+
+/** One variant row: its own trials on a fixed 0..1 axis, and the delta it recorded. */
+function VariantRow({ node, depth }: { node: VariantNodeView; depth: number }) {
+  const series = node.trials.map((trial) => trial.score);
+  return (
+    <li
+      className="flex items-center gap-2 rounded-md border border-rule-soft bg-white px-2 py-1"
+      style={{ marginLeft: depth * 12 }}
+      data-variant={node.variant.id}
+      data-state={node.state}
+    >
+      <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-soft" title={node.variant.label}>
+        {depth > 0 ? '↳ ' : ''}
+        {node.variant.label}
+      </span>
+      <Sparkline series={series} label={`${node.variant.label} score`} />
+      <span className="font-mono text-[10px] tabular-nums text-ink">
+        {node.bestScore === null ? '—' : formatScore(node.bestScore)}
+      </span>
+      <span className="font-mono text-[9.5px] tabular-nums text-ink-faint" title="delta of the latest trial">
+        {formatDelta(node.latestDelta)}
+      </span>
+      <span
+        className={cn(
+          'rounded px-1 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.1em]',
+          STATE_STYLE[node.state],
+        )}
+      >
+        {node.state}
+      </span>
+      {node.stale ? (
+        <span
+          className="rounded bg-danger-soft px-1 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.1em] text-danger"
+          title="the card head has moved past what this variant was measured on"
+        >
+          stale
+        </span>
+      ) : null}
+    </li>
+  );
+}
+
 export function RacePanel({
   card,
   trials,
+  tree = null,
   branchLabels,
   busy,
   error,
@@ -71,10 +126,14 @@ export function RacePanel({
   targetRevision,
 }: RacePanelProps) {
   const [open, setOpen] = useState(false);
-  const series = scoreSeries(trials);
+  // The snapshot-projected tree is the durable view; the local race state only has
+  // trials this tab measured, so it is the fallback for a room with no loop row.
+  const treeTrials = tree === null ? [] : tree.trials;
+  const series = tree === null ? scoreSeries(trials) : treeTrials.map((trial) => trial.score);
   const winner = bestTrial(trials);
   const grouped = trialsByBranch(trials);
   const delta = scoreDelta(series);
+  const treeNodes = tree === null ? [] : tree.nodes;
 
   return (
     <section className="border-t border-rule bg-[#fbf8f1]">
@@ -100,7 +159,13 @@ export function RacePanel({
 
       {open ? (
         <div className="px-3 pb-2.5">
-          {trials.length === 0 ? (
+          {tree !== null && treeNodes.length > 0 ? (
+            <ul className="mb-2 space-y-1" aria-label="Variant tree">
+              {treeNodes.map((node) => (
+                <VariantRow key={node.variant.id} node={node} depth={depthOf(tree, node)} />
+              ))}
+            </ul>
+          ) : trials.length === 0 ? (
             <p className="mb-2 text-[11px] leading-relaxed text-ink-soft">
               No trial has been measured for this card. Forking creates a sibling prototype and races
               parameter sets through the room's own check suite.

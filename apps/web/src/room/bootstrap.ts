@@ -1,80 +1,88 @@
-import {
-  AgentSession,
-  Card,
-  Room,
-  RoomSnapshot,
-  ScopedToken,
-  Sponsor,
-  type RoomId,
-} from '@kiln/protocol';
+import { Card, Room, Sponsor, type RoomId } from '@kiln/protocol';
 import { demoCardContents } from './demoContent';
+import {
+  asRecord,
+  asString,
+  call,
+  type FetchLike,
+  type KeyValueStorage,
+} from './http';
+import {
+  adoptJoinedIdentity,
+  clearStoredSession,
+  joinRoom,
+  readInviteLink,
+  readStoredSession,
+  withoutJoinParams,
+  writeStoredSession,
+  type InviteLink,
+  type JoinedIdentity,
+} from './session';
 
 /**
- * Creates the demo room through the real REST surface and seeds it with the three
- * cards. Nothing here is a fixture: the server assigns ids, sequences and the
- * scoped token, and every response is parsed through `@kiln/protocol` before use.
+ * Opening the board, and the only two ways in: this browser already holds its own
+ * token (it created the room or redeemed an invite earlier), or it arrived with a
+ * single-use invite code and has to name itself first.
+ *
+ * Nothing here mints an agent token. A page load that quietly minted one left a
+ * live 12-hour write token behind on every refresh, labelled as the owner's agent,
+ * whoever was signed in. That act belongs to the Connect My Agent action.
  */
-export interface BootstrappedRoom {
+
+/** A room this browser may enter, with the identity it will act as. */
+export interface OpenedRoom {
   room: Room;
   roomId: RoomId;
-  ownerToken: string;
-  ownerSponsor: Sponsor;
-  agentToken: string;
-  agentScopedToken: ScopedToken;
-  /** The session the issued agent token is bound to, including its display label. */
-  agentSession: AgentSession;
-  cards: Card[];
-  /** Link another browser can open to join this same room. */
-  joinLink: string;
+  /** This browser's own bearer. Never the owner's when the browser joined by code. */
+  token: string;
+  /** Who this browser is: its own sponsor, not the room owner unless it is. */
+  sponsor: Sponsor;
 }
+
+export type BootOutcome =
+  | { readonly kind: 'room'; readonly room: OpenedRoom }
+  | { readonly kind: 'join'; readonly invite: InviteLink };
 
 export interface BootstrapOptions {
   /** Base origin of the room server; empty means same-origin (dev proxy). */
   origin?: string;
+  /** Injected for tests; defaults to the browser's `fetch`. */
+  fetchImpl?: FetchLike;
+  /** Injected for tests; defaults to `localStorage`. */
+  storage?: KeyValueStorage;
+  /** Injected for tests; defaults to `window.location.search`. */
+  search?: string;
+  /** Injected for tests; defaults to `window.location.href`. */
+  href?: string;
 }
 
-function asRecord(value: unknown, what: string): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) throw new Error(`${what}: expected an object`);
-  return value as Record<string, unknown>;
+function defaultFetch(): FetchLike {
+  return (input, init) => window.fetch(input, init);
 }
 
-function asString(value: unknown, what: string): string {
-  if (typeof value !== 'string' || value.length === 0) throw new Error(`${what}: expected a non-empty string`);
-  return value;
+function defaultStorage(): KeyValueStorage {
+  return window.localStorage;
 }
 
-async function call(
-  origin: string,
-  method: 'GET' | 'POST',
-  path: string,
-  init: { token?: string; body?: unknown } = {},
-): Promise<unknown> {
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (init.token !== undefined) headers['authorization'] = `Bearer ${init.token}`;
-  const response = await fetch(`${origin}${path}`, {
-    method,
-    headers,
-    body: init.body === undefined ? undefined : JSON.stringify(init.body),
-  });
-  const text = await response.text();
-  const parsed: unknown = text.length === 0 ? undefined : JSON.parse(text);
-  if (!response.ok) {
-    const detail = asRecord(parsed, 'error');
-    const message = typeof detail['message'] === 'string' ? detail['message'] : `HTTP ${response.status}`;
-    throw new Error(`${method} ${path}: ${message}`);
-  }
-  return parsed;
-}
-
-export async function bootstrapRoom(options: BootstrapOptions = {}): Promise<BootstrappedRoom> {
+/**
+ * Creates a room through the real REST surface and seeds it with the three cards.
+ * Nothing here is a fixture: the server assigns ids, sequences and the scoped token,
+ * and every response is parsed through `@kiln/protocol` before use.
+ *
+ * No second sponsor is added: a collaborator is a person who accepted an invite,
+ * not a name the app invented so the presence rail looked busy.
+ */
+export async function bootstrapRoom(options: BootstrapOptions = {}): Promise<OpenedRoom> {
   const origin = options.origin ?? '';
+  const fetchImpl = options.fetchImpl ?? defaultFetch();
 
   const created = asRecord(
-    await call(origin, 'POST', '/rooms', {
+    await call(fetchImpl, origin, 'POST', '/rooms', {
       body: {
         name: 'Onboarding redesign',
         owner: { displayName: 'Alex Rivera', color: '#2f5d8a', badge: 'alex-1' },
       },
+      what: 'create the room',
     }),
     'create room',
   );
@@ -82,29 +90,6 @@ export async function bootstrapRoom(options: BootstrapOptions = {}): Promise<Boo
   const ownerSponsor = Sponsor.parse(created['sponsor']);
   const ownerToken = asString(created['token'], 'create room token');
   const roomId = room.id;
-
-  // A second human sponsor, so the presence rail and "collaborators" count are real.
-  await call(origin, 'POST', `/rooms/${roomId}/members`, {
-    token: ownerToken,
-    body: { displayName: 'Maya Chen', color: '#a04b2a', badge: 'maya-1', role: 'member' },
-  });
-
-  // The token "Connect my agent" hands out: scoped, sponsor-bound, no promotion.
-  const agent = asRecord(
-    await call(origin, 'POST', `/rooms/${roomId}/tokens`, {
-      token: ownerToken,
-      body: {
-        agentLabel: "Alex's Agent",
-        scopes: ['room:read', 'object:read', 'object:write', 'revision:propose', 'review:request'],
-      },
-    }),
-    'issue agent token',
-  );
-  const agentToken = asString(agent['token'], 'agent token');
-  const agentScopedToken = ScopedToken.parse(agent['scopedToken']);
-  // The label ("Alex's Agent") only exists on the session, so keep it: attribution
-  // must name the session, never a bare "agent".
-  const agentSession = AgentSession.parse(agent['agentSession']);
 
   const placements = [
     { x: 0, y: 40, width: 400, height: 360, zIndex: 1 },
@@ -115,9 +100,10 @@ export async function bootstrapRoom(options: BootstrapOptions = {}): Promise<Boo
   for (const [index, content] of demoCardContents().entries()) {
     const placement = placements[index] ?? placements[0];
     if (placement === undefined) continue;
-    const createdCard = await call(origin, 'POST', `/rooms/${roomId}/cards`, {
+    const createdCard = await call(fetchImpl, origin, 'POST', `/rooms/${roomId}/cards`, {
       token: ownerToken,
       body: { content, ...placement },
+      what: 'seed a card',
     });
     cards.push(Card.parse(createdCard));
   }
@@ -125,7 +111,7 @@ export async function bootstrapRoom(options: BootstrapOptions = {}): Promise<Boo
   // An edge makes the server's staleness engine real: the brief drives the prototype.
   const [briefCard, prototypeCard] = cards;
   if (briefCard !== undefined && prototypeCard !== undefined) {
-    await call(origin, 'POST', `/rooms/${roomId}/edges`, {
+    await call(fetchImpl, origin, 'POST', `/rooms/${roomId}/edges`, {
       token: ownerToken,
       body: {
         relation: 'drives',
@@ -133,130 +119,121 @@ export async function bootstrapRoom(options: BootstrapOptions = {}): Promise<Boo
         to: { kind: 'object', objectId: prototypeCard.id },
         rationale: 'The brief defines what the prototype must show.',
       },
+      what: 'link the brief to the prototype',
     });
   }
 
-  return {
-    room,
-    roomId,
-    ownerToken,
-    ownerSponsor,
-    agentToken,
-    agentScopedToken,
-    agentSession,
-    cards,
-    joinLink: roomLink({ roomId, token: ownerToken }),
-  };
-}
-
-const SESSION_KEY = 'kiln.session.v1';
-
-interface StoredSession {
-  roomId: string;
-  token: string;
-}
-
-function readStoredSession(): StoredSession | null {
-  try {
-    const raw = window.localStorage.getItem(SESSION_KEY);
-    if (raw === null) return null;
-    const parsed: unknown = JSON.parse(raw);
-    const record = asRecord(parsed, 'stored session');
-    return {
-      roomId: asString(record['roomId'], 'stored roomId'),
-      token: asString(record['token'], 'stored token'),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredSession(session: StoredSession): void {
-  try {
-    window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-  } catch {
-    // Storage can be unavailable; the tab then boots its own room.
-  }
+  return { room, roomId, token: ownerToken, sponsor: ownerSponsor };
 }
 
 /**
- * A room link is `?room=<roomId>&token=<bearer>`, so a second browser (or a
- * teammate) opens the same board. Without a link the tab reuses the room it
- * already joined — stored in `localStorage`, so a refresh and a new tab both
- * land back on the same board.
+ * Asks the authority who a stored bearer belongs to. This is the reload path: it
+ * proves the token is still live and returns that sponsor, so a reload re-enters as
+ * the same person and a revoked token falls back to a fresh room instead of
+ * pretending to be connected.
  */
-function readLinkSession(): StoredSession | null {
-  const params = new URLSearchParams(window.location.search);
-  const roomId = params.get('room');
-  const token = params.get('token');
-  return roomId !== null && token !== null ? { roomId, token } : null;
+async function identify(
+  fetchImpl: FetchLike,
+  origin: string,
+  token: string,
+): Promise<{ sponsor: Sponsor; roomId: RoomId } | null> {
+  // The introspection route reads the bearer from the header and answers
+  // `active: false` for anything it cannot resolve, so a revoked token is not an
+  // error here — it is simply nobody.
+  const answer = asRecord(
+    await call(fetchImpl, origin, 'POST', '/api/tokens/introspect', { token, what: 'identify' }),
+    'introspection',
+  );
+  if (answer['active'] !== true) return null;
+  const sponsor = Sponsor.safeParse(answer['sponsor']);
+  const roomId = asRecord(answer['token'], 'introspected token')['roomId'];
+  if (!sponsor.success || typeof roomId !== 'string') return null;
+  return { sponsor: sponsor.data, roomId: roomId as RoomId };
 }
 
-/** The link another browser can use to join this exact room. */
-export function roomLink(session: StoredSession): string {
-  const url = new URL(window.location.href);
-  url.searchParams.set('room', session.roomId);
-  url.searchParams.set('token', session.token);
-  return url.toString();
+async function loadRoom(
+  fetchImpl: FetchLike,
+  origin: string,
+  session: { roomId: string; token: string },
+  sponsor: Sponsor,
+): Promise<OpenedRoom> {
+  const snapshot = asRecord(
+    await call(fetchImpl, origin, 'GET', `/rooms/${session.roomId}`, {
+      token: session.token,
+      what: 'open the room',
+    }),
+    'room detail',
+  );
+  const room = Room.parse(snapshot['room']);
+  return { room, roomId: room.id, token: session.token, sponsor };
 }
-
-export type { StoredSession };
 
 /**
- * Reuse the room this browser already joined so a refresh rejoins the same board
- * and a second tab shares it. A room that no longer resolves (server restarted
- * with a fresh database) falls back to bootstrapping a new one.
+ * The boot decision, in the order a browser actually experiences it:
+ *
+ * 1. an invite code in the URL means "you were invited; name yourself" — it is
+ *    never a token, and nothing is stored until the join succeeds;
+ * 2. a stored session means "this browser already joined" — re-enter as that person;
+ * 3. otherwise create a room, which makes this browser its owner.
  */
-export async function openRoom(options: BootstrapOptions = {}): Promise<BootstrappedRoom> {
+export async function openRoom(options: BootstrapOptions = {}): Promise<BootOutcome> {
   const origin = options.origin ?? '';
-  const stored = readLinkSession() ?? readStoredSession();
+  const fetchImpl = options.fetchImpl ?? defaultFetch();
+  const storage = options.storage ?? defaultStorage();
+  const search = options.search ?? window.location.search;
+
+  const invite = readInviteLink(search);
+  if (invite !== null) return { kind: 'join', invite };
+
+  const stored = readStoredSession(storage);
   if (stored !== null) {
     try {
-      const snapshot = RoomSnapshot.parse(await call(origin, 'GET', `/rooms/${stored.roomId}`, { token: stored.token }));
-      const agent = await issueAgentToken(origin, snapshot.room.id, stored.token);
-      const ownerSponsor =
-        snapshot.sponsors.find((sponsor) => sponsor.id === snapshot.room.ownerSponsorId) ??
-        snapshot.sponsors[0];
-      if (ownerSponsor === undefined) throw new Error('room has no sponsors');
-      writeStoredSession({ roomId: stored.roomId, token: stored.token });
-      return {
-        room: snapshot.room,
-        roomId: snapshot.room.id,
-        ownerToken: stored.token,
-        ownerSponsor,
-        agentToken: agent.token,
-        agentScopedToken: agent.scopedToken,
-        agentSession: agent.agentSession,
-        cards: snapshot.cards,
-        joinLink: roomLink({ roomId: stored.roomId, token: stored.token }),
-      };
+      const identity = await identify(fetchImpl, origin, stored.token);
+      if (identity !== null && identity.roomId === stored.roomId) {
+        const room = await loadRoom(fetchImpl, origin, stored, identity.sponsor);
+        return { kind: 'room', room };
+      }
     } catch {
-      // Fall through to a fresh bootstrap.
+      // A stored token that no longer resolves falls through to a fresh room.
     }
+    clearStoredSession(storage);
   }
-  const bootstrapped = await bootstrapRoom({ origin });
-  writeStoredSession({ roomId: bootstrapped.roomId, token: bootstrapped.ownerToken });
-  return bootstrapped;
+
+  const room = await bootstrapRoom({ ...options, origin, fetchImpl });
+  writeStoredSession(storage, { roomId: room.roomId, token: room.token });
+  return { kind: 'room', room };
 }
 
-async function issueAgentToken(
-  origin: string,
-  roomId: RoomId,
-  ownerToken: string,
-): Promise<{ token: string; scopedToken: ScopedToken; agentSession: AgentSession }> {
-  const agent = asRecord(
-    await call(origin, 'POST', `/rooms/${roomId}/tokens`, {
-      token: ownerToken,
-      body: {
-        agentLabel: "Alex's Agent",
-        scopes: ['room:read', 'object:read', 'object:write', 'revision:propose', 'review:request'],
-      },
-    }),
-    'issue agent token',
-  );
-  return {
-    token: asString(agent['token'], 'agent token'),
-    scopedToken: ScopedToken.parse(agent['scopedToken']),
-    agentSession: AgentSession.parse(agent['agentSession']),
-  };
+/**
+ * Redeems the invite for this browser. The token in the answer is the newcomer's
+ * own; storing it replaces whatever identity the browser held before, so a second
+ * teammate opening the same link is a second sponsor with their own badge.
+ */
+export async function redeemInvite(options: {
+  origin: string;
+  code: string;
+  displayName: string;
+  fetchImpl?: FetchLike;
+  storage?: KeyValueStorage;
+  href?: string;
+}): Promise<JoinedIdentity> {
+  const joined = await joinRoom({
+    origin: options.origin,
+    code: options.code,
+    displayName: options.displayName,
+    fetchImpl: options.fetchImpl ?? defaultFetch(),
+  });
+  adoptJoinedIdentity(options.storage ?? defaultStorage(), joined);
+  return joined;
 }
+
+/**
+ * After a join the code is spent, so the URL must stop carrying it: a refresh would
+ * otherwise re-post a burned code and land on "already used". The caller navigates
+ * to this URL, which is the same board with no join parameters.
+ */
+export function postJoinUrl(href: string): string {
+  return withoutJoinParams(href);
+}
+
+export type { KeyValueStorage };

@@ -1,6 +1,16 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { RoomId } from '@kiln/protocol';
-import { openRoom, type BootstrappedRoom } from './room/bootstrap';
+import { openRoom, postJoinUrl, redeemInvite, type OpenedRoom } from './room/bootstrap';
+import {
+  agentLabelFor,
+  agentScopesFor,
+  createInvite,
+  inviteLink,
+  mintAgentToken,
+  type InviteLink,
+  type InviteRole,
+  type MintedAgent,
+} from './room/session';
 import { CanvasShell } from './canvas/CanvasShell';
 import { presenceLabel } from './canvas/projection';
 import type { RoomActions } from './canvas/context';
@@ -18,6 +28,8 @@ import { bestTrial, type RaceTrial } from './canvas/race';
 import { RoomApi } from './room/roomApi';
 import { forkAndRace, synthesize } from './room/fork';
 import { ConnectAgentModal } from './ui/ConnectAgentModal';
+import { InviteModal, type InviteOutcome } from './ui/InviteModal';
+import { JoinGate } from './ui/JoinGate';
 import { HistoryModal } from './ui/HistoryModal';
 import { promotionGate, staleConflictOf } from './canvas/promotion';
 import type { CardHistory } from './room/roomApi';
@@ -33,19 +45,29 @@ const LOCAL_ROOM_ID = RoomId.parse('room_kiln01');
 const MCP_URL = `${ROOM_SERVER_ORIGIN === '' ? window.location.origin : ROOM_SERVER_ORIGIN}/mcp`;
 
 interface BootState {
-  phase: 'connecting' | 'ready' | 'failed';
-  room: BootstrappedRoom | null;
+  phase: 'connecting' | 'join' | 'ready' | 'failed';
+  /** The room this browser may enter; null while joining or on failure. */
+  room: OpenedRoom | null;
+  /** The single-use invite this tab arrived with, when it has not joined yet. */
+  invite: InviteLink | null;
   store: RoomStore | null;
   error: string | null;
 }
 
 /**
- * Opening the board is one server round trip: create the demo room over REST, then
- * subscribe to it over the room WebSocket. The snapshot that arrives is the whole
- * board, so no client-side seed data can drift from the authority.
+ * Opening the board is one server round trip: either re-enter as the identity this
+ * browser already holds, or — when the URL carries an invite code — stop at the join
+ * gate and ask who is arriving. The snapshot that arrives over the socket is the
+ * whole board, so no client-side seed data can drift from the authority.
  */
 function useRoomBoot(): BootState {
-  const [state, setState] = useState<BootState>({ phase: 'connecting', room: null, store: null, error: null });
+  const [state, setState] = useState<BootState>({
+    phase: 'connecting',
+    room: null,
+    invite: null,
+    store: null,
+    error: null,
+  });
 
   useMountEffect(() => {
     let cancelled = false;
@@ -58,23 +80,29 @@ function useRoomBoot(): BootState {
           const localStore = new RoomStore(local, { roomId: LOCAL_ROOM_ID });
           localStore.connect();
           opened = localStore;
-          if (!cancelled) setState({ phase: 'ready', room: null, store: localStore, error: null });
+          if (!cancelled) setState({ phase: 'ready', room: null, invite: null, store: localStore, error: null });
           return;
         }
-        const room = await openRoom({ origin: ROOM_SERVER_ORIGIN });
+        const outcome = await openRoom({ origin: ROOM_SERVER_ORIGIN });
         if (cancelled) return;
-        const transport = new ServerRoomTransport({ roomId: room.roomId, token: room.ownerToken });
-        // The agent session this tab minted is the only source of its label.
-        const knownAgentLabels = new Map([[String(room.agentSession.id), room.agentSession.agentLabel]]);
-        const store = new RoomStore(transport, { roomId: room.roomId, knownAgentLabels });
+        if (outcome.kind === 'join') {
+          // No socket yet: this browser has no identity until it names itself.
+          setState({ phase: 'join', room: null, invite: outcome.invite, store: null, error: null });
+          return;
+        }
+        const room = outcome.room;
+        const transport = new ServerRoomTransport({ roomId: room.roomId, token: room.token });
+        // No agent token is minted here, so this tab knows no agent session labels.
+        const store = new RoomStore(transport, { roomId: room.roomId });
         store.connect();
         opened = store;
-        setState({ phase: 'ready', room, store, error: null });
+        setState({ phase: 'ready', room, invite: null, store, error: null });
       } catch (error) {
         if (cancelled) return;
         setState({
           phase: 'failed',
           room: null,
+          invite: null,
           store: null,
           error: error instanceof Error ? error.message : 'could not reach the room server',
         });
@@ -135,7 +163,14 @@ export default function App() {
   // context for the next action is explicit state, never re-derived at send time.
   const [binding, setBinding] = useState<SelectionBinding | null>(null);
   const [agentOpen, setAgentOpen] = useState(false);
-  const [invited, setInvited] = useState(false);
+  // The invite dialog owns the code it just minted, so the link it shows is the
+  // one that was actually issued rather than a re-render of the same state.
+  const [invitePanel, setInvitePanel] = useState<{
+    open: boolean;
+    busy: boolean;
+    error: string | null;
+    issued: InviteOutcome | null;
+  }>({ open: false, busy: false, error: null, issued: null });
   const [race, setRace] = useState<{
     trials: RaceTrial[];
     labels: Map<string, string>;
@@ -144,6 +179,13 @@ export default function App() {
     busy: boolean;
   }>({ trials: [], labels: new Map(), forkCardId: null, error: null, busy: false });
   const [pendingMerge, setPendingMerge] = useState<{ id: string; winnerLabel: string } | null>(null);
+  // The agent this human connected, if any. Null on every page load: minting is the
+  // Connect My Agent click, never a side effect of opening the board.
+  const [connectedAgent, setConnectedAgent] = useState<MintedAgent | null>(null);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [agentError, setAgentError] = useState<string | null>(null);
+  const [joinBusy, setJoinBusy] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
   // The History panel's own state: the chain is read from the authority when it
   // opens, so it never claims a revision this tab did not actually receive.
   const [historyPanel, setHistoryPanel] = useState<{
@@ -191,7 +233,7 @@ export default function App() {
 
   const api = useMemo(
     () =>
-      boot.room === null ? null : new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, boot.room.ownerToken),
+      boot.room === null ? null : new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, boot.room.token),
     [boot.room],
   );
   // One adapter owns how racing is spelled on the wire, so L08a changes one file.
@@ -201,14 +243,106 @@ export default function App() {
   );
 
   /**
+   * Redeems the invite this tab arrived with. The answer is this browser's own
+   * identity, so the page navigates to the same board with the code stripped (a
+   * spent code must not be re-posted on refresh) and boots again as that sponsor.
+   */
+  const submitJoin = async (displayName: string) => {
+    if (boot.invite === null) return;
+    setJoinBusy(true);
+    setJoinError(null);
+    try {
+      await redeemInvite({
+        origin: ROOM_SERVER_ORIGIN,
+        code: boot.invite.code,
+        displayName,
+      });
+      window.location.assign(postJoinUrl(window.location.href));
+    } catch (error) {
+      setJoinBusy(false);
+      setJoinError(error instanceof Error ? error.message : 'could not join this room');
+    }
+  };
+
+  /**
+   * Mints the invite code and the link that carries it. The link names the room and
+   * the code; it never contains a bearer, so whoever opens it is themselves.
+   */
+  const runInvite = async (role: InviteRole) => {
+    if (boot.room === null) return;
+    setInvitePanel((state) => ({ ...state, busy: true, error: null }));
+    try {
+      const issued = await createInvite({
+        origin: ROOM_SERVER_ORIGIN,
+        roomId: boot.room.roomId,
+        token: boot.room.token,
+        role,
+        fetchImpl: (input, init) => window.fetch(input, init),
+      });
+      setInvitePanel({
+        open: true,
+        busy: false,
+        error: null,
+        issued: {
+          link: inviteLink(window.location.href, boot.room.roomId, issued.code),
+          role: issued.role,
+          expiresAt: issued.expiresAt,
+        },
+      });
+    } catch (error) {
+      setInvitePanel((state) => ({
+        ...state,
+        busy: false,
+        error: error instanceof Error ? error.message : 'could not create the invite',
+      }));
+    }
+  };
+
+  /**
+   * The Connect My Agent click. The scopes are intersected with this human's own,
+   * so an observer's agent asks for — and gets — a read-only token. Minting waits
+   * for the socket's `server.session`: before it arrives this tab does not yet know
+   * the human's scopes, and guessing would ask for more than they hold.
+   */
+  const connectAgent = async () => {
+    if (boot.room === null) return;
+    if (data.session === null) {
+      setAgentError('Waiting for the room to confirm your identity. Try again in a moment.');
+      return;
+    }
+    setAgentBusy(true);
+    setAgentError(null);
+    try {
+      const minted = await mintAgentToken({
+        origin: ROOM_SERVER_ORIGIN,
+        roomId: boot.room.roomId,
+        token: boot.room.token,
+        agentLabel: agentLabelFor(boot.room.sponsor.displayName),
+        scopes: agentScopesFor(data.session.token.scopes),
+        fetchImpl: (input, init) => window.fetch(input, init),
+      });
+      setConnectedAgent(minted);
+      setAgentBusy(false);
+    } catch (error) {
+      setAgentBusy(false);
+      setAgentError(error instanceof Error ? error.message : 'could not connect an agent');
+    }
+  };
+
+  /**
    * Files a proposal as the connected agent, against the bound revision the human
    * saw. The agent's own token authors it, so the server records an agent author.
+   * Nothing is connected on page load, so this is refused until Connect My Agent
+   * has actually minted a token.
    */
   const proposeAsAgent = async (card: (typeof data.cards)[number]) => {
-    if (boot.room === null || binding === null || binding.revisionId === null) return;
+    if (boot.room === null || connectedAgent === null || binding === null || binding.revisionId === null) {
+      setRace((state) => ({ ...state, error: 'Connect an agent before proposing as one.' }));
+      return;
+    }
     setRace((state) => ({ ...state, busy: true, error: null }));
     try {
-      const agentApi = new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, boot.room.agentToken);
+      const agentApi = new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, connectedAgent.bearer);
       // A proposal payload is card *content*: placement and check-run bookkeeping
       // belong to the card row, and the schema rejects them.
       const { id, roomId, x, y, width, height, zIndex, ownerSponsorId, createdAt, updatedAt, ...content } =
@@ -323,9 +457,7 @@ export default function App() {
   };
 
   const agentToken =
-    boot.room === null
-      ? null
-      : { token: boot.room.agentScopedToken, bearer: boot.room.agentToken };
+    connectedAgent === null ? null : { token: connectedAgent.token, bearer: connectedAgent.bearer };
 
   /** Reads the chain from the authority; the panel renders only what came back. */
   const loadHistory = async (cardId: string) => {
@@ -399,6 +531,12 @@ export default function App() {
       ? null
       : (data.cards.find((card) => card.id === historyPanel.cardId) ?? null);
 
+  // An invite link opens here and nowhere else: this browser holds no identity yet,
+  // so there is no board to show and nothing to mint until it names itself.
+  if (boot.phase === 'join' && boot.invite !== null) {
+    return <JoinGate busy={joinBusy} error={joinError} onSubmit={(name) => void submitJoin(name)} />;
+  }
+
   return (
     <div className="flex h-full flex-col bg-paper text-ink">
       <header className="flex flex-none items-center gap-4 border-b border-rule bg-[#fbf8f1] px-5 py-2.5">
@@ -452,26 +590,32 @@ export default function App() {
           ))}
           <button
             type="button"
-            onClick={() => {
-              const link = boot.room?.joinLink;
-              if (link === undefined) return;
-              void navigator.clipboard.writeText(link).then(
-                () => setInvited(true),
-                () => setInvited(false),
-              );
-            }}
+            onClick={() =>
+              setInvitePanel({ open: true, busy: false, error: null, issued: null })
+            }
             disabled={boot.room === null}
-            title={boot.room?.joinLink ?? 'Room link is not ready yet'}
+            title="Mint a single-use code and copy a link that carries it"
             className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint disabled:opacity-40"
           >
-            {invited ? 'Link copied' : 'Copy room link'}
+            Invite teammate
           </button>
           <button
             type="button"
-            onClick={() => setAgentOpen(true)}
-            className="rounded-lg border border-ink bg-ink px-3 py-1.5 text-[11.5px] font-semibold text-paper transition-colors hover:bg-slate-deep"
+            onClick={() => {
+              setAgentOpen(true);
+              // Minting happens on this click, never on page load.
+              if (connectedAgent === null && !agentBusy) void connectAgent();
+            }}
+            disabled={boot.room === null || agentBusy}
+            title={
+              connectedAgent === null
+                ? 'Mint a scoped token for your own agent'
+                : 'This agent is connected; open to copy its token'
+            }
+            data-agent-connected={connectedAgent === null ? 'false' : 'true'}
+            className="rounded-lg border border-ink bg-ink px-3 py-1.5 text-[11.5px] font-semibold text-paper transition-colors hover:bg-slate-deep disabled:opacity-40"
           >
-            Connect my agent
+            {agentBusy ? 'Connecting…' : connectedAgent === null ? 'Connect my agent' : 'Agent connected'}
           </button>
         </div>
       </header>
@@ -605,7 +749,24 @@ export default function App() {
       </main>
 
       {agentOpen ? (
-        <ConnectAgentModal token={agentToken} mcpUrl={MCP_URL} onClose={() => setAgentOpen(false)} />
+        <ConnectAgentModal
+          token={agentToken}
+          mcpUrl={MCP_URL}
+          busy={agentBusy}
+          error={agentError}
+          onClose={() => setAgentOpen(false)}
+        />
+      ) : null}
+
+      {invitePanel.open ? (
+        <InviteModal
+          roomName={data.room?.name ?? boot.room?.room.name ?? 'this room'}
+          busy={invitePanel.busy}
+          error={invitePanel.error}
+          invite={invitePanel.issued}
+          onInvite={(role) => void runInvite(role)}
+          onClose={() => setInvitePanel({ open: false, busy: false, error: null, issued: null })}
+        />
       ) : null}
 
       {historyPanel.open && historyCard !== null ? (

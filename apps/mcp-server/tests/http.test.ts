@@ -85,11 +85,11 @@ describe("streamable http transport", () => {
     expect(response.status).toBe(401);
   });
 
-  it("completes a real handshake and lists the nine tools", async () => {
+  it("completes a real handshake and lists the fourteen tools", async () => {
     const client = await connect(token);
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(9);
+      expect(tools).toHaveLength(14);
     } finally {
       await client.close();
     }

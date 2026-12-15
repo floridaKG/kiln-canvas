@@ -3,12 +3,17 @@ import { RoomId } from '@kiln/protocol';
 import { openRoom, type BootstrappedRoom } from './room/bootstrap';
 import { CanvasShell } from './canvas/CanvasShell';
 import { presenceLabel } from './canvas/projection';
-import { sponsorInitials } from './canvas/badges';
 import type { RoomActions } from './canvas/context';
 import { LocalHubTransport } from './room/localHubTransport';
 import { RoomStore } from './room/roomStore';
 import { ServerRoomTransport } from './room/serverTransport';
 import { RacePanel } from './canvas/RacePanel';
+import { AttributionChip, SponsorPair } from './canvas/badges';
+import { attributionOf, groupPresence } from './canvas/attribution';
+import { BindingBar } from './canvas/BindingBar';
+import { bindSelection, bindingStatus, type SelectionBinding } from './canvas/binding';
+import { createRaceSurface } from './canvas/raceAdapter';
+import { RevisionId } from '@kiln/protocol';
 import { bestTrial, type RaceTrial } from './canvas/race';
 import { RoomApi } from './room/roomApi';
 import { forkAndRace, synthesize } from './room/fork';
@@ -56,7 +61,9 @@ function useRoomBoot(): BootState {
         const room = await openRoom({ origin: ROOM_SERVER_ORIGIN });
         if (cancelled) return;
         const transport = new ServerRoomTransport({ roomId: room.roomId, token: room.ownerToken });
-        const store = new RoomStore(transport, { roomId: room.roomId });
+        // The agent session this tab minted is the only source of its label.
+        const knownAgentLabels = new Map([[String(room.agentSession.id), room.agentSession.agentLabel]]);
+        const store = new RoomStore(transport, { roomId: room.roomId, knownAgentLabels });
         store.connect();
         opened = store;
         setState({ phase: 'ready', room, store, error: null });
@@ -104,6 +111,7 @@ const EMPTY_SNAPSHOT = {
     presence: [],
     checkRuns: [],
     session: null,
+    agentLabels: new Map<string, string>(),
     error: null,
   },
   status: 'connecting' as const,
@@ -117,6 +125,9 @@ export default function App() {
     store === null ? () => EMPTY_SNAPSHOT : store.getSnapshot,
   );
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Set when the user selects, cleared when the selection changes: the bound
+  // context for the next action is explicit state, never re-derived at send time.
+  const [binding, setBinding] = useState<SelectionBinding | null>(null);
   const [agentOpen, setAgentOpen] = useState(false);
   const [invited, setInvited] = useState(false);
   const [race, setRace] = useState<{
@@ -128,24 +139,80 @@ export default function App() {
   }>({ trials: [], labels: new Map(), forkCardId: null, error: null, busy: false });
   const [pendingMerge, setPendingMerge] = useState<{ id: string; winnerLabel: string } | null>(null);
 
+  const data = snapshot.data;
+  const selectedCard = data.cards.find((card) => card.id === selectedId) ?? null;
+  const live = snapshot.status === 'open';
+  // A human and their own agent share one row and one colour; two sponsors' agents
+  // can never look alike because each sits under its own sponsor.
+  const presenceGroups = groupPresence(data.presence, data.sponsors, data.agentLabels);
+  const cardProposals =
+    selectedId === null ? [] : data.proposals.filter((proposal) => proposal.objectId === selectedId);
+  const ownAttribution =
+    data.session === null
+      ? null
+      : attributionOf(data.session.actor, data.sponsors, data.agentLabels);
+
+  /** Selecting a card binds it, and rebinding is what clears a stale context. */
+  const selectCard = (cardId: string | null) => {
+    setSelectedId(cardId);
+    const card = data.cards.find((candidate) => candidate.id === cardId) ?? null;
+    setBinding(bindSelection(card, data.revisions));
+    // Presence context, not authorship: this says where the user is looking.
+    store?.shareSelection(card?.x ?? 0, card?.y ?? 0);
+  };
+
   const actions = useMemo<RoomActions>(
     () => ({
       pinComment: (cardId, x, y, body) => store?.pinComment(cardId, x, y, body),
       moveCard: (cardId, x, y) => store?.moveCard(cardId, x, y),
-      focusCard: (cardId) => setSelectedId(cardId),
+      focusCard: (cardId) => selectCard(cardId),
     }),
-    [store],
+    // `selectCard` closes over the card list, so a selection binds the card the
+    // user actually clicked.
+    [store, data.cards, data.revisions],
   );
-
-  const data = snapshot.data;
-  const selectedCard = data.cards.find((card) => card.id === selectedId) ?? null;
-  const live = snapshot.status === 'open';
 
   const api = useMemo(
     () =>
       boot.room === null ? null : new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, boot.room.ownerToken),
     [boot.room],
   );
+  // One adapter owns how racing is spelled on the wire, so L08a changes one file.
+  const surface = useMemo(
+    () => (api === null || boot.room === null ? null : createRaceSurface(api, boot.room.roomId)),
+    [api, boot.room],
+  );
+
+  /**
+   * Files a proposal as the connected agent, against the bound revision the human
+   * saw. The agent's own token authors it, so the server records an agent author.
+   */
+  const proposeAsAgent = async (card: (typeof data.cards)[number]) => {
+    if (boot.room === null || binding === null || binding.revisionId === null) return;
+    setRace((state) => ({ ...state, busy: true, error: null }));
+    try {
+      const agentApi = new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, boot.room.agentToken);
+      // A proposal payload is card *content*: placement and check-run bookkeeping
+      // belong to the card row, and the schema rejects them.
+      const { id, roomId, x, y, width, height, zIndex, ownerSponsorId, createdAt, updatedAt, ...content } =
+        card as typeof card & { lastCheckRunId?: unknown };
+      const { lastCheckRunId, ...payload } = content as typeof content & { lastCheckRunId?: unknown };
+      void id; void roomId; void x; void y; void width; void height; void zIndex;
+      void ownerSponsorId; void createdAt; void updatedAt; void lastCheckRunId;
+      await agentApi.createProposal({
+        objectId: card.id,
+        baseRevisionId: RevisionId.parse(binding.revisionId),
+        payload: payload as never,
+      });
+      setRace((state) => ({ ...state, busy: false }));
+    } catch (error) {
+      setRace((state) => ({
+        ...state,
+        busy: false,
+        error: error instanceof Error ? error.message : 'proposal failed',
+      }));
+    }
+  };
 
   const headOf = (objectId: string) => {
     const revisions = data.revisions.filter((revision) => revision.objectId === objectId);
@@ -159,7 +226,8 @@ export default function App() {
     if (api === null) return;
     setRace((state) => ({ ...state, busy: true, error: null }));
     try {
-      const result = await forkAndRace({ api, card });
+      if (surface === null) return;
+      const result = await forkAndRace({ api, surface, card });
       setRace((state) => ({
         trials: [...state.trials, ...result.trials],
         labels: new Map([
@@ -193,8 +261,10 @@ export default function App() {
     }
     setRace((state) => ({ ...state, busy: true, error: null }));
     try {
+      if (surface === null) return;
       const { mergeId } = await synthesize({
         api,
+        surface,
         forkCard,
         winner,
         targetCard: card,
@@ -271,22 +341,26 @@ export default function App() {
           <span className="hidden text-[11px] text-ink-faint sm:inline">
             {presenceLabel(Math.max(0, data.presence.length - 1))}
           </span>
+          {ownAttribution === null ? null : (
+            <span
+              className="hidden items-center gap-1 rounded-full border border-rule bg-white px-2 py-0.5 md:inline-flex"
+              title="You are acting as this identity"
+            >
+              <span className="font-mono text-[8.5px] uppercase tracking-[0.12em] text-ink-faint">you</span>
+              <AttributionChip attribution={ownAttribution} />
+            </span>
+          )}
         </div>
 
         <div className="ml-auto flex items-center gap-2">
-          {data.presence.slice(0, 4).map((entry) => {
-            const sponsor = data.sponsors.find((candidate) => candidate.id === entry.actor.sponsorId);
-            return (
-              <span
-                key={`${entry.actor.kind}-${entry.displayName}`}
-                className="grid size-6 place-items-center rounded-full border-2 border-[#fbf8f1] text-[8.5px] font-semibold text-white"
-                style={{ backgroundColor: sponsor?.color ?? '#46505f' }}
-                title={`${entry.displayName}${entry.actor.kind === 'agent' ? ' (agent)' : ''}`}
-              >
-                {sponsorInitials(entry.displayName)}
-              </span>
-            );
-          })}
+          {presenceGroups.slice(0, 3).map((group) => (
+            <span
+              key={group.sponsorId}
+              className="flex items-center gap-1.5 rounded-lg border border-rule bg-white px-1.5 py-1"
+            >
+              <SponsorPair group={group} />
+            </span>
+          ))}
           <button
             type="button"
             onClick={() => {
@@ -314,14 +388,26 @@ export default function App() {
       </header>
 
       <main className="relative min-h-0 flex-1">
-        <CanvasShell snapshot={snapshot} actions={actions} onSelect={setSelectedId} />
+        <CanvasShell snapshot={snapshot} actions={actions} onSelect={selectCard} />
 
         <aside className="pointer-events-none absolute left-4 top-4 w-[264px] rounded-xl border border-rule bg-[#fffdf8]/95 p-3.5 shadow-[0_10px_30px_rgb(27_35_48_/_0.08)] backdrop-blur">
           <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-ink-faint">Selection</p>
           {selectedCard === null ? (
-            <p className="mt-1.5 text-[12px] leading-relaxed text-ink-soft">
-              Click a card to inspect it. Drag the board to pan; scroll to zoom.
-            </p>
+            <div className="mt-1.5 space-y-2">
+              <p className="text-[12px] leading-relaxed text-ink-soft">
+                Click a card to inspect it. Drag the board to pan; scroll to zoom.
+              </p>
+              <div className="pointer-events-auto">
+                <BindingBar
+                  binding={binding}
+                  revisions={data.revisions}
+                  action="Proposing"
+                  onRebind={() => {}}
+                  onClear={() => setBinding(null)}
+                  disabled
+                />
+              </div>
+            </div>
           ) : (
             <div className="mt-1.5">
               <p className="font-display text-[15px] font-semibold leading-tight">{selectedCard.title}</p>
@@ -335,6 +421,29 @@ export default function App() {
                     ? `${selectedCard.goals.length} goals · ${selectedCard.openQuestions.length} open questions`
                     : `${selectedCard.rows.length} tasks · ${selectedCard.rows.filter((row) => row.status === 'done').length} done`}
               </p>
+              <div className="pointer-events-auto mt-2 space-y-1.5">
+                <BindingBar
+                  binding={binding}
+                  revisions={data.revisions}
+                  action="Proposing"
+                  onRebind={() => setBinding(bindSelection(selectedCard, data.revisions))}
+                  onClear={() => setBinding(null)}
+                  disabled={race.busy}
+                />
+                <button
+                  type="button"
+                  onClick={() => void proposeAsAgent(selectedCard)}
+                  disabled={race.busy || bindingStatus(binding, data.revisions).state !== 'bound'}
+                  title={
+                    bindingStatus(binding, data.revisions).state === 'bound'
+                      ? "File a proposal as this room's agent, against the bound revision"
+                      : 'Bind a revision before proposing'
+                  }
+                  className="w-full rounded-md border border-ink bg-ink px-2.5 py-1 text-[10.5px] font-semibold text-paper disabled:opacity-40"
+                >
+                  Propose as agent
+                </button>
+              </div>
               {selectedCard.type === 'prototype' ? (
                 <div className="pointer-events-auto -mx-3.5 -mb-3.5 mt-2 overflow-hidden rounded-b-xl">
                   <RacePanel
@@ -352,6 +461,33 @@ export default function App() {
                     pendingMerge={pendingMerge}
                     targetRevision={headOf(selectedCard.id)}
                   />
+                </div>
+              ) : null}
+              {cardProposals.length > 0 ? (
+                <div className="pointer-events-auto mt-2 border-t border-rule-soft pt-1.5">
+                  <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-faint">
+                    Proposals ({cardProposals.length})
+                  </p>
+                  <ul className="mt-1 space-y-1">
+                    {cardProposals.map((proposal) => {
+                      // An agent's proposal keeps its agent marker: the sponsor is
+                      // credited, but the action is never presented as the human's.
+                      const attribution = attributionOf(proposal.author, data.sponsors, data.agentLabels);
+                      return (
+                        <li
+                          key={proposal.id}
+                          className="rounded border border-rule-soft bg-white px-1.5 py-1"
+                          data-proposal={proposal.id}
+                        >
+                          <AttributionChip attribution={attribution} />
+                          <span className="mt-0.5 block font-mono text-[9px] text-ink-faint">
+                            base {data.revisions.find((r) => r.revisionId === proposal.baseRevisionId)?.seq ?? '?'} ·{' '}
+                            {proposal.status}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 </div>
               ) : null}
             </div>

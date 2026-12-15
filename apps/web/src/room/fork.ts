@@ -1,5 +1,6 @@
 import type { Card, PrototypeContent, Revision, Trial, Variant } from '@kiln/protocol';
 import { RoomApi, prototypeAt } from './roomApi';
+import type { RaceSurface } from '../canvas/raceAdapter';
 import { type RaceTrial } from '../canvas/race';
 
 /**
@@ -48,6 +49,8 @@ export interface ForkResult {
 
 export interface ForkOptions {
   api: RoomApi;
+  /** The one module that owns how racing is spelled on the wire. */
+  surface: RaceSurface;
   card: Card;
   /** Existing branch ids to race; a fork creates two when this is empty. */
   existingBranchIds?: readonly string[];
@@ -60,7 +63,7 @@ export interface ForkOptions {
  * whatever the server actually landed.
  */
 export async function forkAndRace(options: ForkOptions): Promise<ForkResult> {
-  const { api, card } = options;
+  const { api, surface, card } = options;
   const base = await api.headRevision(card.id);
   if (base === null) throw new Error('this card has no revision to fork yet');
   const content = prototypeAt(card, base);
@@ -70,23 +73,13 @@ export async function forkAndRace(options: ForkOptions): Promise<ForkResult> {
   // renders a genuinely different document. The original card keeps real CSS.
   const parameterized = parameterizeWidth(content);
 
-  const forkCard = await api.createCard({
-    content: parameterized,
-    x: card.x,
-    y: card.y + card.height + 60,
-    width: card.width,
-    height: card.height,
-    zIndex: card.zIndex,
-  });
-  const forkHead = await requireHead(api, forkCard.id);
-  const forkRevision = await api.landRevision(forkCard.id, parameterized, forkHead.revisionId);
-
-  const { loop } = await api.createLoop(forkCard.id);
+  const { card: forkCard, revision: forkRevision } = await surface.forkCard(card, parameterized);
+  const { loop } = await surface.createLoop(forkCard.id);
   const count = options.branchCount ?? 2;
   const branches: ForkResult['branches'] = [];
   for (let index = 0; index < count; index += 1) {
     const name = `variant-${index + 1}`;
-    const branch = await api.createBranch(forkCard.id, name, forkRevision.revisionId);
+    const branch = await surface.createBranch(forkCard.id, name, forkRevision.revisionId);
     branches.push({ branchId: branch.id, name, label: name });
   }
 
@@ -94,27 +87,22 @@ export async function forkAndRace(options: ForkOptions): Promise<ForkResult> {
   for (const [index, candidate] of VARIANT_PARAMS.entries()) {
     const branch = branches[index % branches.length];
     if (branch === undefined) break;
-    const recorded = await api.recordTrial(
-      loop.id,
-      branch.branchId,
-      forkRevision.revisionId,
-      candidate.label,
-      candidate.params,
-    );
+    const recorded = await surface.race({
+      loopId: loop.id,
+      branchId: branch.branchId,
+      revisionId: forkRevision.revisionId,
+      label: candidate.label,
+      params: candidate.params,
+    });
     trials.push({ trial: recorded.trial, variant: recorded.variant, run: recorded.run });
   }
 
   return { loopId: loop.id, branches, trials, forkCardId: forkCard.id, forkCard, forkRevision, baseRevision: base };
 }
 
-async function requireHead(api: RoomApi, objectId: string): Promise<NonNullable<Awaited<ReturnType<RoomApi['headRevision']>>>> {
-  const head = await api.headRevision(objectId);
-  if (head === null) throw new Error(`card ${objectId} has no revision`);
-  return head;
-}
-
 export interface SynthesizeInput {
   api: RoomApi;
+  surface: RaceSurface;
   forkCard: Card;
   winner: { trial: Trial; variant: Variant };
   targetCard: Card;
@@ -139,7 +127,7 @@ export async function synthesize(input: SynthesizeInput): Promise<{
   if (revision === undefined || revision.payload.type !== 'prototype') {
     throw new Error('the winning revision is not a prototype revision');
   }
-  const merge = await input.api.createMerge({
+  const merge = await input.surface.createMerge({
     sourceBranchId: input.winner.variant.branchId,
     sourceObjectId: input.forkCard.id,
     sourceRevisionId: revision.revisionId,
@@ -147,5 +135,6 @@ export async function synthesize(input: SynthesizeInput): Promise<{
     targetRevisionId: input.targetRevision.revisionId,
     parts: input.parts,
   });
-  return { mergeId: merge.id, candidate: revision.payload };
+  const synthesized = await input.surface.synthesize({ merge, candidate: revision.payload });
+  return { mergeId: synthesized.merge.id, candidate: revision.payload };
 }

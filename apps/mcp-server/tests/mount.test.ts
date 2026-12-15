@@ -85,7 +85,7 @@ describe("createStreamableHttpHandler — the D3 seam", () => {
     try {
       expect(client.getServerVersion()?.name).toBe("kiln-mcp-server");
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(9);
+      expect(tools).toHaveLength(14);
       expect(tools.map((tool) => tool.name)).toContain("read_room");
     } finally {
       await client.close();
@@ -190,7 +190,7 @@ describe("createStreamableHttpHandler — the D3 seam", () => {
     const client = await connect(`${mounted.url}/rooms/alpha/mcp/`, token());
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(9);
+      expect(tools).toHaveLength(14);
     } finally {
       await client.close();
     }

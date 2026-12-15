@@ -50,6 +50,27 @@ export function promotionGate(session: SessionInfo | null, act: PromotionAct): P
 }
 
 /**
+ * Whether this session may contribute at all (propose, invite, connect an agent).
+ *
+ * An observer is read-only, and the server refuses every write. The UI asks the
+ * same question from the same place — the token's scopes, which the server derived
+ * from the membership role — so an observer is never offered a control that would
+ * only come back as a 403.
+ */
+export function canContribute(session: SessionInfo | null): boolean {
+  if (session === null) return false;
+  if (!isHumanActor(session.actor)) return false;
+  return session.token.scopes.includes('object:write') && session.token.scopes.includes('revision:propose');
+}
+
+/** Whether this session may mint an invite: growing the room is the owner's act. */
+export function canInvite(session: SessionInfo | null): boolean {
+  // The server's gate is `requireOwner`; the closest honest client signal is that
+  // the session is the room owner acting as a human.
+  return session !== null && isHumanActor(session.actor) && session.token.scopes.includes('merge:approve');
+}
+
+/**
  * The 409 the room sends when a promotion names a base that has since moved. Both
  * the message and the two revisions come from the server, so the UI can show what
  * happened instead of asking the human to try again and hope.
@@ -95,10 +116,14 @@ export async function actWithRecompare<T>(input: ActWithRecompareInput<T>): Prom
   }
 }
 
+/** The two revisions a 409 names, for the modal's copy. */
+export interface StaleSides {
+  baseRevisionId: string;
+  currentRevisionId: string;
+}
+
 /** Which side of a stale conflict a revision id is, for the modal's copy. */
-export function staleSides(
-  conflict: StaleBaseConflict,
-): { baseRevisionId: string; currentRevisionId: string } {
+export function staleSides(conflict: StaleBaseConflict): StaleSides {
   return {
     baseRevisionId: conflict.baseRevisionId,
     currentRevisionId: conflict.currentRevisionId,

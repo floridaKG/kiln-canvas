@@ -1,0 +1,101 @@
+L13b — the collaborative half as tools
+======================================
+Slice: w3-mcp-L13b-tools. Lane: mcp (branch lane/mcp).
+Base: main b8d8f8d (merged before editing and again before committing).
+
+What the six tools are, and what each one refuses
+-------------------------------------------------
+Six names on the mounted MCP surface. Five are new; `request_review` already existed
+and is widened here, so the surface goes from 9 to 14 tools, not 15.
+
+| tool | capability | refuses |
+|---|---|---|
+| `comment_pin` | `revision.propose` | a room other than the token's; unknown keys; a revision that is not the card's (room server) |
+| `reply_comment` | `revision.propose` | a parent comment that is missing or in another room; the caller cannot move the anchor — it is copied from the parent server-side |
+| `request_review` | `review.request` | naming both a sponsor and an agent session, or neither; a sponsor who is not a member; an agent session from another room or revoked |
+| `record_review_verdict` | `review.request`, or `revision.approve` for an approval | `approved` **and** `looks_good` for an agent: both are the same positive verdict, both are human-only, both are refused at the capability guard before any scope is read |
+| `read_compare` | `room.read` | a comparison naming a proposal together with a revision pair, or a half-specified pair |
+| `propose_ripple` | `revision.propose` | a direction whose arguments do not match it (forward needs source object + revision; reverse needs only the comment) |
+
+`record_review_verdict` can never approve. `HUMAN_ONLY_ACTIONS` (protocol
+`permissions.ts:25`) refuses an agent holding every scope; the edge resolves the
+action from the arguments (`TOOL_ACTION_RESOLVERS` in the composed contract), so the
+refusal happens before `checkCapability` reads a scope and before the room is asked
+anything. The room stores two verdicts only (`changes_suggested`, `approved`), so
+`looks_good` — the product's label for the same opinion — is stored as `approved`;
+that is why an agent is refused it too, and why a human's `looks_good` is the human
+approval it always was.
+
+Room from the token, never from the arguments: every new tool takes `roomId` so the
+edge can compare it to the token and refuse a mismatch, and the room client then uses
+the session's room and ignores the argument.
+
+Boundary (as the brief allowed)
+-------------------------------
+`apps/server` changes are confined to `apps/server/src/mcp/room-client.ts`: the six
+dispatch cases, the agent-session resolution for `request_review`, the parent-anchor
+copy for `reply_comment`, the `looks_good` mapping, and `toCompareQuery` (the tool's
+flat arguments → the route's discriminated query). No other `apps/server` file was
+touched. `apps/web/` and `packages/protocol/` were not touched: the tool surface is
+composed locally in `apps/mcp-server/src/protocol/contract.ts`, spreading the
+protocol's contracts and overriding `request_review`.
+
+Proofs
+------
+Unit (`pnpm test`, all workspaces): 528 passed — protocol 127, web 138, mcp-server 113,
+server 150. New file `apps/mcp-server/tests/collaborative-tools.test.ts` (22 tests)
+covers every tool's declared contract, the strict-schema refusal of unknown keys, the
+room-from-token refusal with **no request leaving the edge**, the human-only refusal
+with no request leaving the edge, agent-session resolution, both compare forms, both
+ripple directions, and the standing rule that no tool name can promote, approve,
+decline, merge or restore.
+
+E2E (`tests/e2e/specs/w3-collaborative-tools.spec.ts`, real authority, real tokens,
+run alone): 3 passed.
+1. The two-team exchange, one real MCP session per agent: A's agent pins a comment on
+   the brief's head → B's agent replies and the reply carries the parent's anchor →
+   A's agent requests a review **from B's agent session**, which resolves to B's
+   sponsor → B's agent records `changes_suggested` with a finding → B's agent is
+   refused `approved` with `unauthorized`/"human-only" and the reviews table gains no
+   approved row (asserted directly against the authority's SQLite) → the owner lands
+   the second revision, the room's own index marks the dependent prototype `stale` →
+   A's agent drafts a forward ripple whose proposal is `open`, carries
+   `forward-ripple` origin with the edge id and the moved revision, and differs from
+   the dependent's head → `read_compare` on that proposal returns a non-empty typed
+   diff → `read_compare` as a revision pair also works.
+2. `request_review` refusals: a sponsor outside the room (`invalid`, "not a member"),
+   an agent session from another room (`not-found`, and the other room's id never
+   leaks), both reviewers named and neither named (`invalid`), and a compare that
+   mixes a proposal with a revision pair (`invalid`).
+3. Comment scope: a `comment_pin` naming another room is refused by the token binding
+   before anything is written, and a reply to a missing comment is `not-found`.
+
+Mutation proofs (each restored from session-scratch backups, tree verified clean after):
+- `TOOL_ACTION_RESOLVERS.record_review_verdict` forced to `review.request` **and**
+  `requireHuman(session, 'approving a review')` disabled in `authority.ts` → the
+  exchange fails at the approval step: an agent's approval is no longer refused by
+  the guard. Detected.
+- The edge's room-binding check in `apps/mcp-server/src/tools/registry.ts` disabled
+  (`if (false)`) → the cross-room comment test fails. Detected.
+
+Inventory updated in the same commit (tool counts and name lists): 9 → 14 in
+`apps/mcp-server/tests/{registry,http,mount}.test.ts`,
+`apps/server/test/mcp-mount.test.ts`, `tests/e2e/specs/w1-exit-gate.spec.ts` and
+`tests/e2e/specs/w3-standalone-mcp.spec.ts`; `request_review`'s own registry test now
+sends `roomId` and no `note` (the composed contract has no place to keep one).
+
+Gaps left for the integrator (not fixed here — a neighbour's file)
+------------------------------------------------------------------
+1. Standalone REST path: `apps/server/src/http/routes.ts:113` `parseToolName` validates
+   against `@kiln/protocol`'s `MCP_TOOL_NAMES`, which knows 8 names. The six tools
+   (and `read_room`/`read_attention` before them) 404 on `POST /rooms/:id/mcp/tools/:name`
+   while the mounted `/mcp` surface serves them. One-line fix: import `MCP_TOOL_NAMES`
+   from `@kiln/mcp-server` in that file.
+2. A non-promoting positive verdict does not exist in the domain: `ReviewVerdict` is
+   `pending | changes_suggested | approved`, so an agent's "looks good" can only be
+   stored as `approved`, which is human-only. Adding `looks_good` to `ReviewVerdict`
+   (and excluding it from `HUMAN_ONLY_ACTIONS`) would let an agent endorse without
+   approving; until then this tool refuses it rather than mislabel a row.
+3. `request_review`'s protocol contract carried an optional `note` that the authority's
+   `RequestReviewBody` has nowhere to keep; the composed contract drops it instead of
+   silently discarding the text.

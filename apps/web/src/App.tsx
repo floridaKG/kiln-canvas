@@ -1,5 +1,6 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { RoomId } from '@kiln/protocol';
+import type { CheckRun } from '@kiln/protocol';
 import { EMPTY_ROOM_STATE } from '@kiln/protocol';
 import { openRoom, postJoinUrl, redeemInvite, type OpenedRoom } from './room/bootstrap';
 import {
@@ -34,6 +35,8 @@ import { RevisionId } from '@kiln/protocol';
 import { bestTrial, type RaceTrial } from './canvas/race';
 import { RoomApi, RoomApiError } from './room/roomApi';
 import { forkAndRace, synthesize } from './room/fork';
+import { buildVariantTree } from './canvas/variantTree';
+import { checkLabelsOf, type LoopFrontier } from './canvas/frontier';
 import { ConnectAgentModal } from './ui/ConnectAgentModal';
 import { InviteModal, type InviteOutcome } from './ui/InviteModal';
 import { JoinGate } from './ui/JoinGate';
@@ -292,6 +295,69 @@ export default function App() {
       boot.room === null ? null : new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, boot.room.token),
     [boot.room],
   );
+
+  // The variant tree is projected from the snapshot the room already sends, so a
+  // reload shows the same tree the live events did. The frontier and the loop's
+  // pinned suite are read from the authority when the panel opens: the chart
+  // plots the server's points, and the suite names each check result.
+  const variantTree = useMemo(
+    () =>
+      selectedId === null
+        ? null
+        : buildVariantTree(
+            {
+              loops: data.loops,
+              variants: data.variants,
+              trials: data.trials,
+              revisions: data.revisions,
+            },
+            selectedId,
+          ),
+    [selectedId, data.loops, data.variants, data.trials, data.revisions],
+  );
+  const [frontierPanel, setFrontierPanel] = useState<{
+    loopId: string | null;
+    frontier: LoopFrontier | null;
+    labels: ReadonlyMap<string, string>;
+    /** Runs read from the room's history, because the snapshot does not carry them. */
+    runs: readonly CheckRun[];
+    error: string | null;
+  }>({ loopId: null, frontier: null, labels: new Map(), runs: [], error: null });
+
+  /** Reads the frontier, its suite and the room's runs; only ever the server's numbers. */
+  const loadFrontier = async (loopId: string) => {
+    if (api === null) return;
+    try {
+      const [frontier, tree, runs] = await Promise.all([
+        api.frontier(loopId),
+        api.loopTree(loopId),
+        api.checkRuns(),
+      ]);
+      setFrontierPanel({
+        loopId,
+        frontier,
+        labels: checkLabelsOf(tree.suite),
+        runs,
+        error: null,
+      });
+    } catch (error) {
+      setFrontierPanel((state) => ({
+        ...state,
+        loopId,
+        frontier: null,
+        error: error instanceof Error ? error.message : 'could not read the score frontier',
+      }));
+    }
+  };
+
+  /** The panel asks for the frontier of whatever loop this card has, once per loop. */
+  const loopIdForCard = variantTree?.loop.id ?? null;
+  useEffect(() => {
+    if (loopIdForCard === null || frontierPanel.loopId === loopIdForCard) return;
+    void loadFrontier(loopIdForCard);
+    // `loadFrontier` closes over `api`, which is stable for a given room session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loopIdForCard, frontierPanel.loopId]);
 
   const actions = useMemo<RoomActions>(
     () => ({
@@ -1091,9 +1157,20 @@ export default function App() {
                   <RacePanel
                     card={selectedCard}
                     trials={race.trials}
+                    tree={variantTree}
                     branchLabels={race.labels}
                     busy={race.busy}
                     error={race.error}
+                    frontier={frontierPanel.frontier}
+                    frontierError={frontierPanel.error}
+                    checkLabels={frontierPanel.labels}
+                    runs={frontierPanel.runs.length > 0 ? frontierPanel.runs : data.checkRuns}
+                    loadShot={
+                      api === null
+                        ? null
+                        : (objectId, revisionId, viewport) =>
+                            api.screenshot(objectId, revisionId, viewport)
+                    }
                     onFork={() => void runFork(selectedCard)}
                     onSynthesize={(winner) => void runSynthesize(selectedCard, winner)}
                     onAccept={() => {

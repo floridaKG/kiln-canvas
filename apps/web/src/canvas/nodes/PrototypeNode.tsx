@@ -353,6 +353,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
                 roomId: card.roomId,
                 html: card.source.html,
                 css: card.source.css,
+                js: card.source.js,
               })}
               // `allow-forms` is needed for mockups whose JS handles submit; without
               // it the browser refuses the submit event entirely. `allow-same-origin`

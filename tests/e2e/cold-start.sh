@@ -201,7 +201,7 @@ boot_canvas() {
   WEB_PORT="$(free_port)"
   start_bg canvas "$WORK/canvas.log" \
     env KILN_PROXY_TARGET="http://127.0.0.1:$AUTH_PORT" \
-    pnpm --dir "$CLONE/apps/web" dev -- --host 127.0.0.1 --port "$WEB_PORT" --strictPort
+    pnpm --dir "$CLONE/apps/web" dev --host 127.0.0.1 --port "$WEB_PORT" --strictPort
   wait_for_http "http://127.0.0.1:$WEB_PORT/" || return 1
   curl -sf -o /dev/null "http://127.0.0.1:$WEB_PORT/"
 }

@@ -26,7 +26,7 @@ import { bindSelection, bindingStatus, type SelectionBinding } from './canvas/bi
 import { createRaceSurface } from './canvas/raceAdapter';
 import { RevisionId } from '@kiln/protocol';
 import { bestTrial, type RaceTrial } from './canvas/race';
-import { RoomApi } from './room/roomApi';
+import { RoomApi, RoomApiError } from './room/roomApi';
 import { forkAndRace, synthesize } from './room/fork';
 import { ConnectAgentModal } from './ui/ConnectAgentModal';
 import { InviteModal, type InviteOutcome } from './ui/InviteModal';
@@ -273,6 +273,12 @@ export default function App() {
     store?.shareSelection(card?.x ?? 0, card?.y ?? 0);
   };
 
+  const api = useMemo(
+    () =>
+      boot.room === null ? null : new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, boot.room.token),
+    [boot.room],
+  );
+
   const actions = useMemo<RoomActions>(
     () => ({
       pinComment: (cardId, x, y, body) => store?.pinComment(cardId, x, y, body),
@@ -280,17 +286,26 @@ export default function App() {
       focusCard: (cardId) => selectCard(cardId),
       rippleForward: (cardId) => void runForwardRipple(cardId),
       rippleBackFromComment: (commentId) => void runReverseRipple(commentId),
+      // A prototype's control writes through the room, not the socket: the authority
+      // answers and publishes the snapshot that every browser converges on. The
+      // value applies when that snapshot lands, never before.
+      writeState: async (cardId, name, value) => {
+        if (api === null) throw new Error('this tab has no room session to write with');
+        try {
+          await api.writeState(cardId, { [name]: value });
+        } catch (error) {
+          throw new Error(
+            error instanceof RoomApiError ? error.message : 'the room did not accept this change',
+          );
+        }
+      },
+      canWriteState: () => api !== null && contributing,
     }),
     // `selectCard` closes over the card list, so a selection binds the card the
     // user actually clicked; the ripple closures read the current stale records.
-    [store, data.cards, data.revisions, data.stale, data.comments],
+    [store, data.cards, data.revisions, data.stale, data.comments, api, contributing],
   );
 
-  const api = useMemo(
-    () =>
-      boot.room === null ? null : new RoomApi(ROOM_SERVER_ORIGIN, boot.room.roomId, boot.room.token),
-    [boot.room],
-  );
   // One adapter owns how racing is spelled on the wire, so L08a changes one file.
   const surface = useMemo(
     () => (api === null || boot.room === null ? null : createRaceSurface(api, boot.room.roomId)),

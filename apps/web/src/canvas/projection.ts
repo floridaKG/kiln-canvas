@@ -4,8 +4,10 @@ import type {
   CheckResult,
   CheckRun,
   PinComment,
+  RoomState,
 } from '@kiln/protocol';
 import type { Node } from '@xyflow/react';
+import { EMPTY_ROOM_STATE } from '@kiln/protocol';
 
 export type CardNodeData = {
   card: Card;
@@ -31,6 +33,12 @@ export type CardNodeData = {
   sponsors: readonly Sponsor[];
   checkResults: CheckResult[];
   checkStatus: CheckRun['status'] | null;
+  /**
+   * The room's live state, carried per node so a prototype's frame can read its own
+   * slice without a second subscription. Every card gets the same object; the frame
+   * only ever sees the keys prefixed with its own id.
+   */
+  roomState: RoomState;
 };
 
 /** What the canvas knows about one card's causal state beyond the card row. */
@@ -88,6 +96,7 @@ export function toNodes(
   sponsors: readonly Sponsor[] = [],
   agentLabels: ReadonlyMap<string, string> = new Map(),
   causal: CausalState = NO_CAUSAL_STATE,
+  roomState: RoomState = EMPTY_ROOM_STATE,
 ): CardNode[] {
   const runs = latestRuns(checkRuns);
   return cards.map((card) => {
@@ -121,6 +130,7 @@ export function toNodes(
         checkStatus: run?.status ?? null,
         sponsors,
         agentLabels,
+        roomState,
       },
       style: { width: card.width, height: card.height, zIndex: card.zIndex },
       draggable: true,

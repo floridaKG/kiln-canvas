@@ -10,3 +10,13 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+/**
+ * The URL of the sandbox runtime chunk, emitted by the `kiln-sandbox-runtime` plugin
+ * in `vite.config.ts`. A prototype frame imports it so its hooks and its renderer
+ * share one React instance.
+ */
+declare module 'virtual:kiln-runtime-url' {
+  const url: string;
+  export default url;
+}

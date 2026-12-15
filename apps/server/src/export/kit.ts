@@ -1,13 +1,17 @@
 import {
+  KitManifest,
   ProjectKit,
   type BriefContent,
   type Decision,
+  type KitChangelogEntry,
+  type KitManifestEntry,
   type LiveCheck,
   type ObjectId,
   type ProjectKitPrototype,
   type ProjectKitTasks,
   type ProjectKitTest,
   type Revision,
+  type RevisionId,
   type RoomSnapshot,
 } from '@kiln/protocol';
 import { evaluateChecks } from '../checks/evaluator.ts';
@@ -452,4 +456,130 @@ export function buildProjectKit(snapshot: RoomSnapshot, options: ProjectKitOptio
     tasks,
     tests,
   });
+}
+
+// --- the manifest and the delta --------------------------------------------
+
+/**
+ * The accepted revision per card, sorted by object id. This is the token a client keeps
+ * and hands back as `since`, so two manifests of one room state compare equal without
+ * the client parsing the kit.
+ */
+export function buildKitManifest(snapshot: RoomSnapshot): KitManifest {
+  const entries: KitManifestEntry[] = [];
+  for (const [objectId, revision] of acceptedRevisions(snapshot)) {
+    entries.push({ objectId, revisionId: revision.revisionId });
+  }
+  entries.sort((a, b) => a.objectId.localeCompare(b.objectId));
+  return KitManifest.parse({ roomId: snapshot.roomId, entries });
+}
+
+/** A refusal the route turns into a named 4xx; never a silent full pull. */
+export type KitManifestRefusal =
+  | { readonly kind: 'invalid'; readonly reason: string }
+  | { readonly kind: 'unknown-revision'; readonly reason: string }
+  | { readonly kind: 'foreign-room'; readonly reason: string };
+
+export type KitDeltaResult =
+  | {
+      readonly ok: true;
+      readonly kit: ProjectKit;
+      readonly manifest: KitManifest;
+      readonly changelog: readonly KitChangelogEntry[];
+    }
+  | { readonly ok: false; readonly refusal: KitManifestRefusal };
+
+/**
+ * The pull after a pull. `since` is the raw manifest a client kept: it is parsed here so
+ * a manifest that no longer parses, names a revision this room never had, or comes from
+ * another room is refused by name instead of answered with everything. Only the cards
+ * whose accepted revision moved are built, and each one gets a changelog line naming the
+ * revision it moved from, the revision it moved to, who accepted it and how.
+ */
+export function buildKitDelta(
+  snapshot: RoomSnapshot,
+  since: unknown,
+  options: ProjectKitOptions = {},
+): KitDeltaResult {
+  const parsed = KitManifest.safeParse(since);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      refusal: {
+        kind: 'invalid',
+        reason: 'that `since` value is not a kit manifest; pass the manifest a previous pull returned',
+      },
+    };
+  }
+  if (parsed.data.roomId !== snapshot.roomId) {
+    return {
+      ok: false,
+      refusal: {
+        kind: 'foreign-room',
+        reason: `that manifest is for room ${parsed.data.roomId}, not for ${snapshot.roomId}`,
+      },
+    };
+  }
+  const known = new Map<string, Revision>();
+  for (const revision of snapshot.revisions) known.set(revision.revisionId, revision);
+  for (const entry of parsed.data.entries) {
+    const revision = known.get(entry.revisionId);
+    if (revision === undefined || revision.objectId !== entry.objectId) {
+      return {
+        ok: false,
+        refusal: {
+          kind: 'unknown-revision',
+          reason: `manifest revision ${entry.revisionId} is not a revision of card ${entry.objectId} in this room`,
+        },
+      };
+    }
+  }
+
+  const accepted = acceptedRevisions(snapshot);
+  const before = new Map<string, string>();
+  for (const entry of parsed.data.entries) before.set(entry.objectId, entry.revisionId);
+  const only = options.objectIds === undefined ? null : new Set<ObjectId>(options.objectIds);
+  const changed: ObjectId[] = [];
+  const changelog: KitChangelogEntry[] = [];
+  for (const [objectId, revision] of accepted) {
+    if (only !== null && !only.has(objectId)) continue;
+    const previous = before.get(objectId);
+    if (previous === revision.revisionId) continue;
+    changed.push(objectId);
+    const approval = latestApprovalFor(snapshot, objectId, revision.revisionId);
+    changelog.push({
+      objectId,
+      fromRevisionId: previous === undefined ? null : (previous as RevisionId),
+      toRevisionId: revision.revisionId,
+      // Who accepted it: the human who approved that revision, or — when the card's
+      // head was never approved — the revision's own author, with no decision and no
+      // origin, which the entry says rather than inventing one.
+      acceptedBy: approval === null ? revision.author.sponsorId : approval.decidedBy.sponsorId,
+      acceptedAt: approval === null ? revision.createdAt : approval.createdAt,
+      decisionId: approval === null ? null : approval.id,
+      origin: approval === null ? null : (approval.origin ?? null),
+    });
+  }
+  changelog.sort((a, b) => a.objectId.localeCompare(b.objectId));
+  return {
+    ok: true,
+    kit: buildProjectKit(snapshot, { objectIds: changed }),
+    manifest: buildKitManifest(snapshot),
+    changelog,
+  };
+}
+
+/** The approval decision that names this exact revision, newest first, if any. */
+function latestApprovalFor(
+  snapshot: RoomSnapshot,
+  objectId: ObjectId,
+  revisionId: RevisionId,
+): Decision | null {
+  let found: Decision | null = null;
+  for (const decision of snapshot.decisions) {
+    if (decision.kind !== 'approve') continue;
+    if (decision.objectId !== objectId || decision.revisionId !== revisionId) continue;
+    if (found === null || decision.createdAt >= found.createdAt) found = decision;
+  }
+  return found;
 }

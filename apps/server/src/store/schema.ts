@@ -397,4 +397,7 @@ export const COLUMN_MIGRATIONS: readonly {
   // A task proposal's row scope: which row, which fields. Null on a whole-card
   // proposal, which is what every row written before this column means.
   { table: 'proposals', column: 'row_scope_json', definition: 'TEXT' },
+  // How a decision came to exist. Null on rows written before the field existed, which
+  // the kit's changelog reports as "no origin" rather than guessing one.
+  { table: 'decisions', column: 'origin', definition: 'TEXT' },
 ];

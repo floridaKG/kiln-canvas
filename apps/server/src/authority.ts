@@ -83,9 +83,13 @@ import {
   unauthorized,
   alreadyImported,
   importLimit,
+  manifestForeignRoom,
+  manifestInvalid,
+  manifestUnknownRevision,
 } from './errors.ts';
 import { inviteSponsorIdentity, newInviteCode } from './invites.ts';
 import { compileTsx } from './runtime/compile.ts';
+import { buildKitDelta, buildKitManifest, buildProjectKit } from './export/kit.ts';
 import {
   newAgentSessionId,
   newBranchId,
@@ -147,6 +151,7 @@ import {
   CardPreviewResponse,
   CardDelegateResponse,
   type ClaimTaskBody,
+  PullAcceptedOutput,
   type CreateShareBody,
   type CreatedRoomResponse,
   ImportResponse,
@@ -1994,6 +1999,49 @@ export class Authority {
     return comment;
   }
 
+  // --- the kit, and the kit after a kit --------------------------------------
+
+  /**
+   * `kiln_pull_accepted`, and the export route behind it. Without `since` it is the whole
+   * kit plus the manifest of the revisions it represents. With `since` it is only the
+   * cards whose accepted revision moved, a changelog saying from what to what and who
+   * accepted it, and the new manifest — and a `since` that cannot be honoured is a named
+   * refusal rather than a full pull, because a full pull where a delta was asked for
+   * would overwrite the work the caller already has.
+   */
+  pullAccepted(
+    session: Session,
+    roomId: RoomId,
+    input: { readonly objectIds?: readonly ObjectId[]; readonly since?: unknown },
+  ): PullAcceptedOutput {
+    const snapshot = this.snapshot(session, roomId);
+    const scope = input.objectIds === undefined ? {} : { objectIds: input.objectIds };
+    if (input.since === undefined) {
+      return PullAcceptedOutput.parse({
+        kit: buildProjectKit(snapshot, scope),
+        manifest: buildKitManifest(snapshot),
+        changelog: [],
+      });
+    }
+    const delta = buildKitDelta(snapshot, input.since, scope);
+    if (!delta.ok) {
+      const reason = delta.refusal.reason;
+      switch (delta.refusal.kind) {
+        case 'invalid':
+          throw manifestInvalid(reason);
+        case 'unknown-revision':
+          throw manifestUnknownRevision(reason);
+        case 'foreign-room':
+          throw manifestForeignRoom(reason);
+      }
+    }
+    return PullAcceptedOutput.parse({
+      kit: delta.kit,
+      manifest: delta.manifest,
+      changelog: delta.changelog,
+    });
+  }
+
   // --- the approval queue ----------------------------------------------------
 
   /**
@@ -2163,6 +2211,7 @@ export class Authority {
           kind: 'approve',
           decidedBy: human,
           rationale: `accepted from the approval queue: ${landing.proposal.id}`,
+          origin: 'approval-queue',
           createdAt,
         });
         this.repository.insertRevision(revision, roomId);
@@ -2698,6 +2747,7 @@ export class Authority {
       kind: input.kind,
       decidedBy,
       rationale: input.rationale,
+      origin: input.kind === 'restore' ? 'restore' : 'revision-compare',
       createdAt,
     });
     const restored: Revision | null = this.repository.transaction(() => {

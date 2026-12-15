@@ -149,7 +149,8 @@ repository.transaction(() => {
   repository.insertRevision(revision, ROOM_ID);
 });
 
-writeFileSync(join(TMP, "ws-url.txt"), `ws://127.0.0.1:8890/rooms/${ROOM_ID}/ws?token=${secret}`, "utf8");
+const roomPort = process.env["KILN_ROOM_PORT"] ?? "8890";
+writeFileSync(join(TMP, "ws-url.txt"), `ws://127.0.0.1:${roomPort}/rooms/${ROOM_ID}/ws?token=${secret}`, "utf8");
 writeFileSync(
   join(TMP, "room.json"),
   JSON.stringify({ roomId: ROOM_ID, token: secret, briefId, revisionId, databasePath }, null, 2),

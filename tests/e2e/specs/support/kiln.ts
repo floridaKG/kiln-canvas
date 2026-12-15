@@ -8,7 +8,12 @@ import type { APIRequestContext } from "@playwright/test";
  * routes a human would use. No fixture store, no stubbed client.
  */
 
-export const ROOM_URL = (process.env["KILN_ROOM_URL"] ?? "http://127.0.0.1:8890").replace(/\/+$/, "");
+// Same resolution as playwright.config.ts: KILN_ROOM_URL wins, otherwise the
+// port the suite boots on (KILN_ROOM_PORT, default 8890). Hardcoding 8890 here
+// meant an override port silently pointed the specs at a foreign server.
+export const ROOM_URL = (
+  process.env["KILN_ROOM_URL"] ?? `http://127.0.0.1:${process.env["KILN_ROOM_PORT"] ?? "8890"}`
+).replace(/\/+$/, "");
 // Since L04b the authority mounts the MCP handler itself at /mcp, so the gate
 // proves that seam rather than a separately hosted adapter.
 export const MCP_URL = process.env["KILN_MCP_HTTP_URL"] ?? `${ROOM_URL}/mcp`;

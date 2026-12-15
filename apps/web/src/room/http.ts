@@ -25,7 +25,7 @@ export interface CallOptions {
 export async function call(
   fetchImpl: FetchLike,
   origin: string,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'DELETE',
   path: string,
   init: CallOptions = {},
 ): Promise<unknown> {

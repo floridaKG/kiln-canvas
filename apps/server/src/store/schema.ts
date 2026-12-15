@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS rooms (
   privacy_mode      TEXT NOT NULL,
   settings_json     TEXT NOT NULL,
   created_at        TEXT NOT NULL,
-  seq               INTEGER NOT NULL DEFAULT 0
+  seq               INTEGER NOT NULL DEFAULT 0,
+  state_seq         INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS room_members (
@@ -289,6 +290,17 @@ CREATE TABLE IF NOT EXISTS room_events (
 
 -- The endpoint a room generates against. One row per room, so a deployment can host
 -- rooms that talk to different vendors and a room can move vendors without a restart.
+-- The live state a prototype's controls write: one row per (room, card-namespaced key).
+CREATE TABLE IF NOT EXISTS room_state (
+  room_id      TEXT NOT NULL REFERENCES rooms(id),
+  key          TEXT NOT NULL,
+  value_json   TEXT NOT NULL,
+  updated_by_json TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  state_seq    INTEGER NOT NULL,
+  PRIMARY KEY (room_id, key)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS room_providers (
   room_id     TEXT PRIMARY KEY REFERENCES rooms(id),
   base_url    TEXT NOT NULL,
@@ -347,4 +359,5 @@ export const COLUMN_MIGRATIONS: readonly {
   // falls back to the room's own creation time.
   { table: 'room_events', column: 'created_at', definition: 'TEXT' },
   { table: 'proposal_rebases', column: 'seq', definition: 'INTEGER' },
+  { table: 'rooms', column: 'state_seq', definition: 'INTEGER NOT NULL DEFAULT 0' },
 ];

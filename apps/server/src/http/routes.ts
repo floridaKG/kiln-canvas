@@ -44,11 +44,14 @@ import {
   ReplayQuery,
   RestoreRevisionBody,
   ReverseRippleBody,
+  CompilePrototypeBody,
   SetProviderBody,
+  StatePatchBody,
   SynthesizeBody,
   TokenIntrospectionResponse,
   UpdateCardBody,
 } from '../schemas.ts';
+import { isRuntimeModule, runtimeManifest, runtimeSource } from '../runtime/vendor.ts';
 import type { Repository } from '../store/repository.ts';
 
 export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
@@ -56,6 +59,8 @@ export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 export type HandlerResult = {
   readonly status: number;
   readonly body: unknown;
+  /** Only the vendored runtime sets this: it answers with module text, not JSON. */
+  readonly contentType?: string;
 };
 
 export type AuthedRequest = {
@@ -287,6 +292,85 @@ export function createRoutes(deps: RouteDeps): readonly Route[] {
       auth: 'public',
       handler: ({ params, body }) =>
         created(authority.joinInvite(param(params, 'code'), JoinInviteBody.parse(body))),
+    },
+    {
+      // TSX to runnable ES module, with the vendored runtime as its only allowed import.
+      // A compile failure is a 400 carrying the diagnostics, not an exception.
+      method: 'POST',
+      segments: ['rooms', ':roomId', 'cards', ':objectId', 'compile'],
+      auth: 'required',
+      handler: async ({ params, body, session }) => {
+        const result = await authority.compilePrototype(
+          session,
+          RoomId.parse(param(params, 'roomId')),
+          ObjectId.parse(param(params, 'objectId')),
+          CompilePrototypeBody.parse(body ?? {}),
+        );
+        return result.status === 'failed' ? { status: 400, body: result } : ok(result);
+      },
+    },
+    {
+      // The vendored browser runtime: React, its renderers, Recharts and lucide, bundled
+      // by this server so a sandboxed prototype has no CDN dependency at all.
+      method: 'GET',
+      segments: ['runtime', ':module'],
+      auth: 'public',
+      handler: async ({ params }) => {
+        const name = param(params, 'module');
+        if (!isRuntimeModule(name)) throw notFound(`no vendored runtime module "${name}"`);
+        const source = await runtimeSource(name);
+        return {
+          status: 200,
+          body: source,
+          contentType: 'text/javascript; charset=utf-8',
+        };
+      },
+    },
+    {
+      // A runtime module whose own path has a slash in it: `react-dom/client`,
+      // `react/jsx-runtime`. The router matches on segments, so this is the same route
+      // one segment longer rather than a wildcard.
+      method: 'GET',
+      segments: ['runtime', ':module', ':submodule'],
+      auth: 'public',
+      handler: async ({ params }) => {
+        const name = `${param(params, 'module')}/${param(params, 'submodule')}`;
+        if (!isRuntimeModule(name)) throw notFound(`no vendored runtime module "${name}"`);
+        const source = await runtimeSource(name);
+        return {
+          status: 200,
+          body: source,
+          contentType: 'text/javascript; charset=utf-8',
+        };
+      },
+    },
+    {
+      method: 'GET',
+      segments: ['runtime'],
+      auth: 'public',
+      handler: () => ok(runtimeManifest()),
+    },
+    {
+      // The live state a prototype's controls write. Members write it, the observer role
+      // is refused by the role table, and the bounds are refused before anything lands.
+      method: 'PUT',
+      segments: ['rooms', ':roomId', 'state'],
+      auth: 'required',
+      handler: ({ params, body, session }) =>
+        ok(
+          authority.applyState(
+            session,
+            RoomId.parse(param(params, 'roomId')),
+            StatePatchBody.parse(body),
+          ),
+        ),
+    },
+    {
+      method: 'GET',
+      segments: ['rooms', ':roomId', 'state'],
+      auth: 'required',
+      handler: ({ params, session }) =>
+        ok(authority.state(session, RoomId.parse(param(params, 'roomId')))),
     },
     {
       // The room's own generation endpoint. Owner-only, and the key is write-only: it

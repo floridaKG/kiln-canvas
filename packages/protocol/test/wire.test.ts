@@ -53,6 +53,8 @@ const snapshot: Snapshot = {
   loops: [loop],
   variants: [variant, childVariant],
   trials: [keptTrial],
+  // No prototype control has written state in this fixture.
+  state: { stateSeq: 0, entries: {} },
 };
 
 describe('wire envelopes', () => {

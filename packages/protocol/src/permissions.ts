@@ -15,6 +15,7 @@ export const CapabilityAction = z.enum([
   'revision.decline',
   'revision.restore',
   'merge.approve',
+  'state.write',
 ]);
 export type CapabilityAction = z.infer<typeof CapabilityAction>;
 
@@ -44,6 +45,7 @@ const ACTION_SCOPE: Record<CapabilityAction, Scope> = {
   'revision.decline': 'revision:decline',
   'revision.restore': 'revision:restore',
   'merge.approve': 'merge:approve',
+  'state.write': 'state:write',
 };
 
 /** The scope one action needs; the single mapping both the guard and a client read. */
@@ -68,6 +70,7 @@ const CONTRIBUTOR_SCOPES: readonly Scope[] = [
   'revision:decline',
   'revision:restore',
   'merge:approve',
+  'state:write',
 ];
 
 export const ROLE_SCOPES: Readonly<Record<RoomRole, readonly Scope[]>> = {

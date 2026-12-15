@@ -14,5 +14,6 @@ export const Scope = z.enum([
   'revision:decline',
   'revision:restore',
   'merge:approve',
+  'state:write',
 ]);
 export type Scope = z.infer<typeof Scope>;

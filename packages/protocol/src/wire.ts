@@ -29,6 +29,7 @@ import { FiniteNumber, boundedString } from './primitives.js';
 import { Proposal, ProposalDraft } from './proposals.js';
 import { Revision } from './revisions.js';
 import { Room } from './rooms.js';
+import { EMPTY_ROOM_STATE, RoomState } from './state.js';
 
 /**
  * Room-wide event sequence. Every server event that changes room state carries
@@ -64,6 +65,10 @@ export const RoomSnapshot = z.strictObject({
   loops: z.array(AutoresearchLoop),
   variants: z.array(Variant),
   trials: z.array(Trial),
+  // The live state a prototype's controls write. It travels in the snapshot so a
+  // reconnecting browser rebuilds it without a second round trip; the default keeps a
+  // snapshot from an older server (and every existing fixture) parseable.
+  state: RoomState.default(EMPTY_ROOM_STATE),
 });
 export type RoomSnapshot = z.infer<typeof RoomSnapshot>;
 

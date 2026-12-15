@@ -295,6 +295,51 @@ export const RebaseResponse = z.strictObject({
 });
 export type RebaseResponse = z.infer<typeof RebaseResponse>;
 
+/** Compile one prototype revision: the head when no revision is named. */
+export const CompilePrototypeBody = z.strictObject({
+  revisionId: RevisionId.optional(),
+});
+export type CompilePrototypeBody = z.infer<typeof CompilePrototypeBody>;
+
+/** The imports a compiled prototype needs, mapped to the vendored runtime. */
+export const CompiledImport = z.strictObject({
+  specifier: z.string().min(1).max(120),
+  url: z.string().min(1).max(200),
+});
+export type CompiledImport = z.infer<typeof CompiledImport>;
+
+/** A runnable ES module plus the import map the sandbox installs before loading it. */
+export const CompiledPrototype = z.strictObject({
+  status: z.literal('compiled'),
+  objectId: ObjectId,
+  revisionId: RevisionId,
+  module: z.string().min(1),
+  imports: z.array(CompiledImport),
+  importMap: z.record(z.string().min(1).max(120), z.string().min(1).max(200)),
+});
+export type CompiledPrototype = z.infer<typeof CompiledPrototype>;
+
+/** One compiler diagnostic: 1-based line and column, and no path or stack anywhere. */
+export const CompileDiagnosticBody = z.strictObject({
+  text: z.string().min(1).max(500),
+  line: z.number().int().min(1).nullable(),
+  column: z.number().int().min(1).nullable(),
+  lineText: z.string().max(500).nullable(),
+});
+
+/** A refused compile: the diagnostics, and never the error object behind them. */
+export const CompileFailure = z.strictObject({
+  status: z.literal('failed'),
+  objectId: ObjectId,
+  revisionId: RevisionId,
+  message: z.string().min(1).max(500),
+  diagnostics: z.array(CompileDiagnosticBody).min(1),
+});
+export type CompileFailure = z.infer<typeof CompileFailure>;
+
+/** The live state a prototype's controls write: `{ cardId, patch }`, null removes. */
+export { StatePatch as StatePatchBody, RoomStateResponse } from '@kiln/protocol';
+
 export const CreateMergeBody = z.strictObject({
   sourceBranchId: BranchId.nullable().optional(),
   sourceObjectId: ObjectId,

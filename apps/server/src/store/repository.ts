@@ -3,8 +3,11 @@ import {
   LoopId,
   ObjectId,
   RevisionId,
+  ActorIdentity,
+  JsonValue,
   RebaseId,
   RoomMembership,
+  StateEntry,
   SharedRevisionPayload,
   type AgentSession,
   type AutoresearchLoop,
@@ -60,6 +63,7 @@ import {
   optionalText,
   proposalFrom,
   proposalRebaseFrom,
+  stateEntryFrom,
   reviewFrom,
   revisionFrom,
   roomFrom,
@@ -1165,6 +1169,82 @@ export class Repository {
     );
     if (event === null) return null;
     return optionalText(event, 'created_at');
+  }
+
+  // --- live state -----------------------------------------------------------
+
+  /** The room's state counter: the version a reconnecting client compares against. */
+  stateSeq(roomId: RoomId): number {
+    const row = this.selectOne('SELECT state_seq FROM rooms WHERE id = ?', roomId);
+    if (row === null) throw new Error(`room ${roomId} does not exist`);
+    return numeric(row, 'state_seq');
+  }
+
+  stateEntries(roomId: RoomId): StateEntry[] {
+    return this.select(
+      'SELECT key, value_json, updated_by_json, updated_at, state_seq FROM room_state WHERE room_id = ? ORDER BY key',
+      roomId,
+    ).map(stateEntryFrom);
+  }
+
+  /** Serialized bytes the room already holds, so a patch is measured against the ceiling. */
+  stateBytes(roomId: RoomId): number {
+    const row = this.selectOne(
+      'SELECT COALESCE(SUM(LENGTH(value_json)), 0) AS bytes FROM room_state WHERE room_id = ?',
+      roomId,
+    );
+    return row === null ? 0 : numeric(row, 'bytes');
+  }
+
+  /**
+   * Applies one patch under a new state sequence. The counter bump and the key writes
+   * are one transaction, so the sequence a client sees always describes a state that
+   * exists: no reader can observe seq N with half of patch N applied.
+   */
+  applyStatePatch(input: {
+    readonly roomId: RoomId;
+    readonly cardId: ObjectId;
+    readonly patch: Readonly<Record<string, JsonValue | null>>;
+    readonly actor: ActorIdentity;
+    readonly at: IsoDateTime;
+  }): { readonly stateSeq: number; readonly entries: readonly StateEntry[] } {
+    return this.transaction(() => {
+      this.run('UPDATE rooms SET state_seq = state_seq + 1 WHERE id = ?', input.roomId);
+      const stateSeq = this.stateSeq(input.roomId);
+      const touched: StateEntry[] = [];
+      for (const [name, value] of Object.entries(input.patch)) {
+        const key = `${input.cardId}/${name}`;
+        if (value === null) {
+          this.run('DELETE FROM room_state WHERE room_id = ? AND key = ?', input.roomId, key);
+          continue;
+        }
+        this.run(
+          `INSERT INTO room_state (room_id, key, value_json, updated_by_json, updated_at, state_seq)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(room_id, key) DO UPDATE SET
+             value_json = excluded.value_json,
+             updated_by_json = excluded.updated_by_json,
+             updated_at = excluded.updated_at,
+             state_seq = excluded.state_seq`,
+          input.roomId,
+          key,
+          JSON.stringify(value),
+          JSON.stringify(input.actor),
+          input.at,
+          stateSeq,
+        );
+        touched.push(
+          StateEntry.parse({
+            key,
+            value,
+            updatedBy: input.actor,
+            updatedAt: input.at,
+            stateSeq,
+          }),
+        );
+      }
+      return { stateSeq, entries: touched };
+    });
   }
 
   // --- room providers -------------------------------------------------------

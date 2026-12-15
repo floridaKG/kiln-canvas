@@ -11,6 +11,7 @@ import {
   handlePrototypeRequest,
   isPrototypeFrameMessage,
   parsePrototypeRequest,
+  postOutcomeToPrototypeFrame,
   postToPrototypeFrame,
   SANDBOX_STATES,
   stateChangedFor,
@@ -236,7 +237,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
         if (outcome.message.type === 'kiln.state.refused' && outcome.message.reason !== 'ready') {
           setStateError(outcome.message.reason);
         }
-        postToPrototypeFrame(frameRef.current?.contentWindow ?? null, outcome.message);
+        postOutcomeToPrototypeFrame(frameRef.current?.contentWindow ?? null, outcome);
       });
     };
     window.addEventListener('message', onMessage);

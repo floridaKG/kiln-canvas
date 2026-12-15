@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EMPTY_ROOM_STATE, ObjectId, RoomState } from '@kiln/protocol';
 import { applyServerEvent, EMPTY_ROOM_DATA, type RoomData } from '../room/reducer';
-import { changedKeysFor, stateChangedFor, type SandboxScope } from './sandboxBridge';
+import { changedKeysFor, initialStateMessagesFor, stateChangedFor, type SandboxScope } from './sandboxBridge';
 
 const CARD = String(ObjectId.parse('obj_proto09'));
 const OTHER = String(ObjectId.parse('obj_proto10'));
@@ -96,5 +96,45 @@ describe('a write from another browser converges this one without a reload', () 
     // And after the snapshot, only this card's unchanged key is considered.
     const before = stateWith(CARD, 'count', 1, 9);
     expect(changedKeysFor(scope, state, before)).toEqual([]);
+  });
+});
+
+describe('a frame mounted after a write converges on the existing state', () => {
+  it('pushes every key in this card\'s slice with the value the room already holds', () => {
+    const state = RoomState.parse({
+      stateSeq: 10,
+      entries: {
+        [`${CARD}/count`]: {
+          key: `${CARD}/count`,
+          value: 4,
+          updatedBy: { kind: 'human', sponsorId: 'spn_alex01' },
+          updatedAt: '2026-12-15T09:00:00.000Z',
+          stateSeq: 9,
+        },
+        [`${CARD}/label`]: {
+          key: `${CARD}/label`,
+          value: 'live',
+          updatedBy: { kind: 'human', sponsorId: 'spn_alex01' },
+          updatedAt: '2026-12-15T09:00:00.000Z',
+          stateSeq: 9,
+        },
+        [`${OTHER}/count`]: {
+          key: `${OTHER}/count`,
+          value: 99,
+          updatedBy: { kind: 'human', sponsorId: 'spn_maya02' },
+          updatedAt: '2026-12-15T09:00:01.000Z',
+          stateSeq: 10,
+        },
+      },
+    });
+    expect(initialStateMessagesFor(scope, state)).toEqual([
+      { type: 'kiln.state.changed', key: 'count', value: 4, removed: false },
+      { type: 'kiln.state.changed', key: 'label', value: 'live', removed: false },
+    ]);
+  });
+
+  it('pushes nothing for a card the room holds no keys for', () => {
+    expect(initialStateMessagesFor(scope, EMPTY_ROOM_STATE)).toEqual([]);
+    expect(initialStateMessagesFor(scope, stateWith(OTHER, 'count', 9, 1))).toEqual([]);
   });
 });

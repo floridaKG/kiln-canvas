@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -116,5 +118,21 @@ describe('the prototype stage keeps a clickable height', () => {
   it('keeps the fixed stage at far zoom', () => {
     const markup = renderNode(nodeFor(prototypeCard(320, 240)), 'far');
     expect(iframeHeight(markup)).toBe(240);
+  });
+});
+
+/** Source with comments removed, so an explanation of the defect cannot trip a guard. */
+function code(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+}
+
+describe('a frame mounted after a write receives the slice the room already holds', () => {
+  it('posts the bridge outcome through the helper that carries the ready followups', () => {
+    // A source guard, like the channel guard in sandboxBridge.test.ts: the node must
+    // post an outcome with its followups, not just the reply, or a frame that mounts
+    // after a write stays at the initial value until the next write.
+    const node = code(readFileSync(fileURLToPath(new URL('./PrototypeNode.tsx', import.meta.url)), 'utf8'));
+    expect(node).toMatch(/postOutcomeToPrototypeFrame\(/);
+    expect(node).not.toMatch(/postToPrototypeFrame\([^)]*outcome\.message/);
   });
 });

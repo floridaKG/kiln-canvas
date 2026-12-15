@@ -1,0 +1,52 @@
+L14 — measured latency and reliability of the shipped MCP surface
+
+node v26.13.1 · one machine, one build · room with 41 cards (1 brief + 40 tasks)
+n = 200 per measurement, warm-up 20 discarded · 3 independent runs
+every number is a duration measured in this process. Nothing is modelled, estimated or scored.
+
+measurement             p50 (median)        p50 range       p95 range
+------------------------------------------------------------------------
+sync round-trip              9.06ms     8.80–13.81    13.06–19.36 
+stdio read_room              5.76ms     5.36–5.90      6.98–7.52  
+stdio read_object            3.61ms     3.35–3.77      4.47–5.13  
+http read_room               8.18ms     8.07–8.38     10.31–10.97 
+http read_object             5.90ms     5.81–5.97      7.83–7.96  
+
+the authority's own cost for the same room, from the same process:
+  GET /rooms/:id (41 cards)        3.39ms
+  the tool handler, end to end     3.70ms
+  POST /api/tokens/introspect      1.03ms
+
+the adapter's own share of a call (26 KB read_room envelope, 41 cards):
+  JSON.parse 0.04ms + zod validate 0.15ms + stringify 0.01ms = 0.20ms
+  so of a ~5.8ms stdio call, the authority spends ~3.7ms, this adapter ~0.2ms, and the
+  MCP SDK's in-process framing the rest; Streamable HTTP adds ~2.7ms on top (per-request
+  HTTP/SSE framing plus one introspection round-trip).
+
+reliability: 1200 tool calls per run set (200 read_room + 200 read_object on each of the two
+transports, three runs) with 0 failures and 0 timeouts. Mid-flight SIGKILL, mid-body HTTP
+abort, reconnect and two-session isolation are proven separately in
+receipts/l10-two-session-risk.txt.
+
+one experiment, measured and REVERTED — a 2s cache of verified tokens:
+  It removes the introspection round-trip (~1.0ms) from every HTTP call. Measured 3 runs
+  of n=200 with the cache off and on:
+    http read_room    p50 8.91 / 9.34 / 8.91  (off)   vs   9.48 / 9.15 / 7.70  (on)
+    stdio read_object p50 3.83 / 3.87 / 3.77  (off)   vs   3.29 / 3.33 / 4.16  (on)
+  The saving is at or below run-to-run noise (±1.5ms) because introspection is 1.0ms of a
+  5–9ms call. It was reverted, not kept: widening the window in which a revoked token is
+  still honoured, for a gain that cannot be shown above noise, is a bad trade. The
+  revocation spec proves the current per-request check actually bites
+  (tests/e2e/specs/w3-token-revocation.spec.ts).
+
+what these numbers say to fix, and what is not this lane's to change:
+  * the socket round-trip is the biggest user-visible number (p50 ~9.1ms, p95 up to 13.5ms)
+    for a 12-byte intent, while the authority's REST read of the same room is 3.4ms. That gap
+    is the room's broadcast path (lane/room), not the MCP adapter.
+  * a Streamable HTTP tool call costs ~2.7ms more than the same call over stdio: ~1.0ms is
+    introspection, the rest is per-request HTTP/SSE framing inside the MCP SDK. A session that
+    reuses one HTTP connection is the remaining lever, and that is the SDK's to give.
+  * nothing measured here justifies trading a guarantee for milliseconds.
+
+reproduce: pnpm --filter @kiln/mcp-server bench -- --n=200 --label=<name>
+raw per-run JSON: apps/mcp-server/receipts/l14-bench-results.jsonl

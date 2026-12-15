@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Card, CardType, PrototypeSource, TaskRow, ViewportMode } from './cards.js';
+import { LiveCheckBar } from './checks.js';
 import { PinComment } from './comments.js';
 import { CausalEdge, StalenessRecord } from './edges.js';
 import { StaleBaseConflict } from './errors.js';
@@ -125,8 +126,21 @@ export const ProjectKitPrototype = z.strictObject({
   title: boundedString(200),
   source: PrototypeSource,
   viewport: ViewportMode,
+  // The accepted revision's own check bar, shipped with the source so the kit's
+  // generated test is readable next to the assertion it protects.
+  checkBar: LiveCheckBar,
 });
 export type ProjectKitPrototype = z.infer<typeof ProjectKitPrototype>;
+
+/**
+ * One file the kit ships beside `SPEC.md`. `path` is always relative to the kit
+ * root, so two pulls of one revision are byte-identical wherever they land.
+ */
+export const ProjectKitTest = z.strictObject({
+  path: boundedString(200),
+  content: z.string().min(1).max(200_000),
+});
+export type ProjectKitTest = z.infer<typeof ProjectKitTest>;
 
 export const ProjectKitTasks = z.strictObject({
   objectId: ObjectId,
@@ -136,11 +150,14 @@ export const ProjectKitTasks = z.strictObject({
 });
 export type ProjectKitTasks = z.infer<typeof ProjectKitTasks>;
 
-/** Export Project Kit: `SPEC.md` plus the accepted prototypes and tasks. */
+/** Export Project Kit: `SPEC.md` plus the accepted prototypes, tasks and their tests. */
 export const ProjectKit = z.strictObject({
   specMarkdown: z.string().min(1),
   prototypes: z.array(ProjectKitPrototype),
   tasks: z.array(ProjectKitTasks),
+  // Generated from the accepted revisions' passing check bar: one named test per
+  // behaviour, so the engineer's CI runs something on the first pull.
+  tests: z.array(ProjectKitTest).max(20),
 });
 export type ProjectKit = z.infer<typeof ProjectKit>;
 

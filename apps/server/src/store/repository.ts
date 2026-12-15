@@ -77,10 +77,12 @@ import {
   text,
   trialFrom,
   variantFrom,
+  delegateFrom,
   variantSourceFrom,
   type MergeAttemptRow,
   type Row,
   type StoredAgentSession,
+  type StoredDelegate,
   type StoredInvite,
   type StoredProposalRebase,
   type StoredScreenshot,
@@ -277,8 +279,8 @@ export class Repository {
     const agentSessionId = stored.actor.kind === 'agent' ? stored.actor.agentSessionId : null;
     this.run(
       `INSERT INTO tokens (token_hash, token_id, sponsor_id, room_id, scopes_json, actor_kind,
-                           agent_session_id, issued_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                           agent_session_id, issued_at, expires_at, share_object_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       secretHash,
       stored.token.tokenId,
       stored.token.sponsorId,
@@ -288,17 +290,35 @@ export class Repository {
       agentSessionId,
       stored.token.issuedAt,
       stored.token.expiresAt,
+      stored.token.share?.objectId ?? null,
     );
   }
 
   tokenByHash(secretHash: string): StoredToken | null {
     const row = this.selectOne(
       `SELECT token_id, sponsor_id, room_id, scopes_json, actor_kind, agent_session_id,
-              issued_at, expires_at
+              issued_at, expires_at, share_object_id
        FROM tokens WHERE token_hash = ?`,
       secretHash,
     );
     return row === null ? null : storedTokenFrom(row);
+  }
+
+  /** A share link is revoked by its token id, which the mint answered once. */
+  tokenById(tokenId: string): StoredToken | null {
+    const row = this.selectOne(
+      `SELECT token_id, sponsor_id, room_id, scopes_json, actor_kind, agent_session_id,
+              issued_at, expires_at, share_object_id
+       FROM tokens WHERE token_id = ?`,
+      tokenId,
+    );
+    return row === null ? null : storedTokenFrom(row);
+  }
+
+  /** Revocation deletes the row, so the next call with that bearer is a plain 401. */
+  deleteTokenById(tokenId: string): number {
+    const removed = this.statement('DELETE FROM tokens WHERE token_id = ?').run(tokenId);
+    return Number(removed.changes);
   }
 
   seq(roomId: RoomId): number {
@@ -345,7 +365,7 @@ export class Repository {
   tokensForAgentSession(agentSessionId: AgentSessionId): StoredToken[] {
     return this.select(
       `SELECT token_id, sponsor_id, room_id, scopes_json, actor_kind, agent_session_id,
-              issued_at, expires_at
+              issued_at, expires_at, share_object_id
        FROM tokens WHERE agent_session_id = ?`,
       agentSessionId,
     ).map(storedTokenFrom);
@@ -486,8 +506,8 @@ export class Repository {
   insertRevision(revision: Revision, roomId: RoomId): void {
     this.run(
       `INSERT INTO revisions (revision_id, room_id, object_id, parent_revision_id, seq,
-                              author_json, payload_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                              author_json, payload_json, source_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       revision.revisionId,
       roomId,
       revision.objectId,
@@ -495,6 +515,7 @@ export class Repository {
       revision.seq,
       JSON.stringify(revision.author),
       JSON.stringify(revision.payload),
+      revision.source === undefined ? null : JSON.stringify(revision.source),
       revision.createdAt,
     );
   }
@@ -570,8 +591,8 @@ export class Repository {
   insertProposal(proposal: Proposal): void {
     this.run(
       `INSERT INTO proposals (id, room_id, object_id, base_revision_id, payload_json, author_json,
-                              origin_json, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                              origin_json, status, row_scope_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       proposal.id,
       proposal.roomId,
       proposal.objectId,
@@ -580,6 +601,7 @@ export class Repository {
       JSON.stringify(proposal.author),
       JSON.stringify(proposal.origin),
       proposal.status,
+      proposal.rowScope === undefined ? null : JSON.stringify(proposal.rowScope),
       proposal.createdAt,
       proposal.updatedAt,
     );
@@ -764,6 +786,46 @@ export class Repository {
   }
 
   // --- decisions ------------------------------------------------------------
+
+  /** One row per hand-over; the newest row is the current delegate. */
+  insertDelegate(input: {
+    readonly id: string;
+    readonly roomId: RoomId;
+    readonly objectId: ObjectId;
+    readonly sponsorId: SponsorId | null;
+    readonly setBy: ActorIdentity;
+    readonly createdAt: IsoDateTime;
+  }): void {
+    this.run(
+      `INSERT INTO card_delegates (id, room_id, object_id, sponsor_id, set_by_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      input.id,
+      input.roomId,
+      input.objectId,
+      input.sponsorId,
+      JSON.stringify(input.setBy),
+      input.createdAt,
+    );
+  }
+
+  /** The delegate in force for a card: the newest row, null when it was cleared. */
+  delegateFor(objectId: ObjectId): StoredDelegate | null {
+    const row = this.selectOne(
+      `SELECT object_id, sponsor_id, set_by_json, created_at FROM card_delegates
+       WHERE object_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`,
+      objectId,
+    );
+    return row === null ? null : delegateFrom(row);
+  }
+
+  /** The whole hand-over log for a room, oldest first: what an audit reads. */
+  delegates(roomId: RoomId): StoredDelegate[] {
+    return this.select(
+      `SELECT object_id, sponsor_id, set_by_json, created_at FROM card_delegates
+       WHERE room_id = ? ORDER BY created_at, id`,
+      roomId,
+    ).map(delegateFrom);
+  }
 
   insertDecision(decision: Decision, roomId: RoomId): void {
     this.run(

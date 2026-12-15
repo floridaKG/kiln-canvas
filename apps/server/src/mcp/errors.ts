@@ -36,7 +36,11 @@ function codeFor(error: ApiError): McpErrorCode {
     case 'stale-sequence':
       return 'stale';
     case 'state-limit':
+    case 'import-limit':
+    case 'import-blocked':
       return 'invalid';
+    case 'already-imported':
+      return 'stale';
     case 'invalid':
       return 'invalid';
     case 'internal':

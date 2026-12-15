@@ -160,12 +160,22 @@ describe('role scopes', () => {
   });
 
   it('allows an observer to read and refuses it every write action', () => {
-    for (const action of CapabilityAction.options) {
+    // `comment.pin` is the share link's own capability: no role carries it, because a
+    // member pins through `revision:propose`. It is asserted separately below.
+    const roleActions = CapabilityAction.options.filter((action) => action !== 'comment.pin');
+    for (const action of roleActions) {
       const readOnly = action === 'room.read' || action === 'object.read';
       expect(roleAllowsAction('observer', action), action).toBe(readOnly);
       expect(roleAllowsAction('member', action), action).toBe(true);
       expect(roleAllowsAction('owner', action), action).toBe(true);
     }
+  });
+
+  it('keeps comment.pin off every role, so only a share token can hold it', () => {
+    for (const role of ['owner', 'member', 'observer'] as const) {
+      expect(roleAllowsAction(role, 'comment.pin'), role).toBe(false);
+    }
+    expect(requiredScopeForAction('comment.pin')).toBe('comment:pin');
   });
 
   it('names the scope an action needs', () => {

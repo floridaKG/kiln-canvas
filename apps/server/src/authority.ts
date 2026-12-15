@@ -1,6 +1,11 @@
 import {
   AgentSession,
   AgentSessionId,
+  BriefContent,
+  PrototypeContent,
+  RevisionSource,
+  TaskStatus,
+  applyRowChange,
   AttentionEntry,
   CheckResult,
   CheckRun,
@@ -43,7 +48,12 @@ import {
   type MergeRequestId,
   type ObjectId,
   type ProposalId,
+  type BriefCard,
+  type ItemId,
   type ProposalOrigin,
+  type RowScope,
+  TasksContent,
+  type PrototypeCard,
   type ReviewId,
   type RevisionId,
   type RoomId,
@@ -61,6 +71,7 @@ import {
   type Session,
 } from './auth.ts';
 import { staticCheckEvaluator } from './checks/evaluator.ts';
+import { createHash } from 'node:crypto';
 import { afterSeconds, now } from './clock.ts';
 import {
   conflict,
@@ -70,6 +81,8 @@ import {
   staleBaseConflict,
   stateLimit,
   unauthorized,
+  alreadyImported,
+  importLimit,
 } from './errors.ts';
 import { inviteSponsorIdentity, newInviteCode } from './invites.ts';
 import { compileTsx } from './runtime/compile.ts';
@@ -78,6 +91,7 @@ import {
   newBranchId,
   newCommentId,
   newDecisionId,
+  newDelegateId,
   newEdgeId,
   newMergeRequestId,
   newObjectId,
@@ -127,7 +141,16 @@ import {
   type CreateRoomBody,
   type ForwardRippleBody,
   type JoinInviteBody,
+  ApprovalQueue,
+  type AcceptApprovalsBody,
+  AcceptApprovalsResponse,
+  CardPreviewResponse,
+  CardDelegateResponse,
+  type ClaimTaskBody,
+  type CreateShareBody,
   type CreatedRoomResponse,
+  ImportResponse,
+  type ImportSourceBody,
   type IssuedTokenResponse,
   type IssueTokenBody,
   type LandRevisionBody,
@@ -138,14 +161,25 @@ import {
   type RestoreRevisionBody,
   type ReverseRippleBody,
   type RoomHistoryResponse,
+  type SetCardDelegateBody,
+  type SetRowSelfServeBody,
+  ShareGrantResponse,
+  ShareRevocationResponse,
+  type TaskRowOutcome,
+  type UpdateTaskStatusBody,
   type SetProviderBody,
   type UpdateCardBody,
 } from './schemas.ts';
 import type { CardPlacement, Repository } from './store/repository.ts';
+import { MAX_TEXT_CHARS, fetchImportSource } from './import/source.ts';
+import { briefContentFrom, importedCheckBar, seedSourceFrom } from './import/draft.ts';
+import { VariantGenerationError, type ProposedVariant } from './generation/seam.ts';
+import type { VariantGeneratorFor } from './generation/room-provider.ts';
 import {
   assembleCard,
   type StoredProposalRebase,
   type StoredScreenshot,
+  type CardPlacementInput,
   type StoredToken,
 } from './store/rows.ts';
 
@@ -153,6 +187,15 @@ const TOKEN_TTL_SECONDS = 12 * 60 * 60;
 
 /** An invite link is valid for a week unless the owner says otherwise. */
 const INVITE_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/** A preview link is valid for a week by default: an email must not be a grant. */
+const SHARE_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/** What a share token may ever carry. No role carries these two together. */
+const SHARE_SCOPES = ['object:read', 'comment:pin'] as const;
+
+/** The name a preview guest posts under when the sharer does not give one. */
+const DEFAULT_SHARE_DISPLAY_NAME = 'Preview guest';
 
 /**
  * `keep`/`discard` close an autoresearch trial, which the loop surface records;
@@ -181,11 +224,19 @@ export class Authority {
   private readonly repository: Repository;
   private readonly hub: RoomHub;
   private readonly drafter: RippleDrafter;
+  /** The same per-room seam the race uses, so an import drafts like a race does. */
+  private readonly generatorFor: VariantGeneratorFor;
 
-  constructor(repository: Repository, hub: RoomHub, drafter: RippleDrafter) {
+  constructor(
+    repository: Repository,
+    hub: RoomHub,
+    drafter: RippleDrafter,
+    generatorFor: VariantGeneratorFor,
+  ) {
     this.repository = repository;
     this.hub = hub;
     this.drafter = drafter;
+    this.generatorFor = generatorFor;
   }
 
   // --- bootstrap ------------------------------------------------------------
@@ -912,7 +963,17 @@ export class Authority {
   state(session: Session, roomId: RoomId): RoomStateResponse {
     const room = this.requireRoom(roomId);
     this.permit(session, 'room.read', roomId, room.ownerSponsorId);
+    // Live state is the contributors' shared scratch space, so it is read by the same
+    // roles that may write it: a read-only observer is refused here as it is on a
+    // write, and a share token never reaches this line (its own rule refuses room.read).
+    this.requireStateContributor(session, roomId);
     return RoomStateResponse.parse({ roomId: room.id, state: this.buildState(roomId) });
+  }
+
+  /** The role half of the state gate, shared by reading it and writing it. */
+  private requireStateContributor(session: Session, roomId: RoomId): void {
+    const membership = this.requireMembership(roomId, session.actor.sponsorId);
+    requireRoleAllows(session, 'state.write', membership.role);
   }
 
   private buildState(roomId: RoomId): RoomState {
@@ -1305,6 +1366,269 @@ export class Authority {
     return revision;
   }
 
+  // --- import ---------------------------------------------------------------
+
+  /**
+   * Drop something a team already has (a PRD, a page, a note) into a room and get the
+   * two cards the product is about: a brief holding the source, and a prototype
+   * drafted from it with a `drives` edge between them.
+   *
+   * The order is deliberate. Everything that can fail happens before the first write:
+   * the URL is fetched and screened, the source is de-duplicated, and the draft is
+   * generated. Then one transaction writes the pair, so a room never shows a brief
+   * whose prototype was half written, and a generator failure still lands the brief
+   * with a named reason instead of nothing.
+   */
+  async importSource(
+    session: Session,
+    roomId: RoomId,
+    input: ImportSourceBody,
+  ): Promise<ImportResponse> {
+    // `revision.propose` is what a contributor carries and an observer does not, so
+    // the role gate refuses an observer here without a second rule.
+    this.permit(session, 'revision.propose', roomId, session.actor.sponsorId);
+
+    const { text, source } = await this.resolveImport(input);
+    const existing = this.repository
+      .revisions(roomId)
+      .find((revision) => revision.source?.ref === source.ref);
+    if (existing !== undefined) {
+      throw alreadyImported(
+        `${source.ref} was already imported into this room as card ${existing.objectId} (revision ${existing.revisionId})`,
+      );
+    }
+
+    const createdAt = now();
+    const brief = briefContentFrom(text, source);
+    const x = input.x ?? 80;
+    const y = input.y ?? 80;
+    const briefCard = assembleCard(
+      brief,
+      {
+        id: newObjectId(),
+        roomId,
+        ownerSponsorId: session.actor.sponsorId,
+        x,
+        y,
+        width: 420,
+        height: 320,
+        zIndex: 0,
+        createdAt,
+        updatedAt: createdAt,
+      },
+      null,
+    ) as BriefCard;
+    const briefRevision = Revision.parse({
+      revisionId: newRevisionId(),
+      objectId: briefCard.id,
+      parentRevisionId: null,
+      seq: 1,
+      author: session.actor,
+      payload: brief,
+      source,
+      createdAt,
+    });
+
+    const draft = await this.draftPrototype(session, roomId, brief, briefCard.id, source, {
+      x: x + 500,
+      y,
+      createdAt,
+    });
+
+    this.repository.transaction(() => {
+      this.repository.insertCard(briefCard);
+      this.repository.insertRevision(briefRevision, roomId);
+      if (draft.ok) {
+        this.repository.insertCard(draft.card);
+        this.repository.insertRevision(draft.revision, roomId);
+        this.repository.insertEdge(draft.edge);
+      }
+    });
+
+    this.hub.publish(roomId, (seq) => ({
+      type: 'server.cardDelta',
+      seq,
+      delta: { op: 'upsert', card: briefCard },
+    }));
+    this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision: briefRevision }));
+    if (draft.ok) {
+      const card = draft.card;
+      const revision = draft.revision;
+      this.hub.publish(roomId, (seq) => ({
+        type: 'server.cardDelta',
+        seq,
+        delta: { op: 'upsert', card },
+      }));
+      this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision }));
+    }
+
+    return ImportResponse.parse({
+      status: 'imported',
+      source,
+      brief: briefCard,
+      prototype: draft.ok ? draft.card : null,
+      edge: draft.ok ? draft.edge : null,
+      generation: draft.ok
+        ? { status: 'generated', label: draft.label, rationale: draft.rationale }
+        : { status: 'unavailable', reason: draft.reason },
+      note: this.importNote(input, source, text),
+    });
+  }
+
+  /** The text and its provenance, or a named refusal. Never a partial result. */
+  private async resolveImport(
+    input: ImportSourceBody,
+  ): Promise<{ readonly text: string; readonly source: RevisionSource }> {
+    if (input.kind === 'url') {
+      const fetched = await fetchImportSource(input.url);
+      return {
+        text: fetched.text,
+        source: RevisionSource.parse({
+          kind: 'import-url',
+          ref: fetched.url,
+          fetchedAt: fetched.fetchedAt,
+        }),
+      };
+    }
+    const text = input.text.trim();
+    if (text.length === 0) throw importLimit('that import is empty: paste some text');
+    if (text.length > MAX_TEXT_CHARS) {
+      throw importLimit(
+        `that import is ${text.length} characters, over the ${MAX_TEXT_CHARS} character import limit`,
+      );
+    }
+    return {
+      text,
+      source: RevisionSource.parse({
+        // A screenshot note is text: the server reads no images, and the response says so.
+        kind: input.kind === 'note' ? 'import-note' : 'import-markdown',
+        ref: `sha256:${createHash('sha256').update(text).digest('hex')}`,
+        fetchedAt: null,
+      }),
+    };
+  }
+
+  /**
+   * The provider's draft, through the room's own generator. A failure is not an
+   * exception here: it is a named reason the response carries, because the brief is
+   * still worth keeping and the user can retry the prototype on its own.
+   */
+  private async draftPrototype(
+    session: Session,
+    roomId: RoomId,
+    brief: BriefContent,
+    briefObjectId: ObjectId,
+    source: RevisionSource,
+    placement: { readonly x: number; readonly y: number; readonly createdAt: IsoDateTime },
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly card: PrototypeCard;
+        readonly revision: Revision;
+        readonly edge: CausalEdge;
+        readonly label: string;
+        readonly rationale: string;
+      }
+    | { readonly ok: false; readonly reason: string }
+  > {
+    const seed = seedSourceFrom(brief, source);
+    const content = PrototypeContent.parse({
+      type: 'prototype',
+      title: brief.title,
+      source: seed,
+      viewport: 'desktop',
+      checkBar: importedCheckBar(),
+    });
+    const cardId = newObjectId();
+    const placementFor = (updatedAt: IsoDateTime): CardPlacementInput => ({
+      id: cardId,
+      roomId,
+      ownerSponsorId: session.actor.sponsorId,
+      x: placement.x,
+      y: placement.y,
+      width: 560,
+      height: 420,
+      zIndex: 0,
+      createdAt: placement.createdAt,
+      updatedAt,
+    });
+    const card = assembleCard(content, placementFor(placement.createdAt), null) as PrototypeCard;
+    const suite = CheckSuite.parse({
+      id: newSuiteId(),
+      roomId,
+      objectId: cardId,
+      name: 'import',
+      checks: content.checkBar,
+      createdAt: placement.createdAt,
+    });
+    let proposed: ProposedVariant | null = null;
+    try {
+      const variants = await this.generatorFor(roomId).generate({
+        card,
+        baseRevision: { revisionId: newRevisionId(), source: seed },
+        suite,
+        count: 1,
+        direction: {
+          label: 'draft from the imported brief',
+          rationale: `${brief.title}\n\n${brief.bodyMarkdown.slice(0, 1_200)}`,
+        },
+      });
+      proposed = variants[0] ?? null;
+    } catch (error) {
+      // The reason is the seam's own message, which never carries a key, a header or
+      // the prompt; anything else is named by its error type.
+      const reason =
+        error instanceof VariantGenerationError
+          ? error.message
+          : `the generator failed (${error instanceof Error ? error.name : 'unknown error'})`;
+      return { ok: false, reason };
+    }
+    if (proposed === null) {
+      return { ok: false, reason: 'the generator proposed no candidate for this brief' };
+    }
+    const updatedAt = now();
+    const drafted = PrototypeContent.parse({ ...content, source: proposed.source });
+    return {
+      ok: true,
+      card: assembleCard(drafted, placementFor(updatedAt), null) as PrototypeCard,
+      revision: Revision.parse({
+        revisionId: newRevisionId(),
+        objectId: cardId,
+        parentRevisionId: null,
+        seq: 1,
+        author: session.actor,
+        payload: drafted,
+        // The prototype names the brief it was drafted from, so a reader can follow
+        // an import back to its source without guessing.
+        source: { kind: 'generated', ref: briefObjectId, fetchedAt: null },
+        createdAt: updatedAt,
+      }),
+      edge: CausalEdge.parse({
+        id: newEdgeId(),
+        roomId,
+        relation: 'drives',
+        from: { kind: 'object', objectId: briefObjectId },
+        to: { kind: 'object', objectId: cardId },
+        rationale: 'the prototype was drafted from this brief when it was imported',
+        createdAt: updatedAt,
+      }),
+      label: proposed.direction.label,
+      rationale: proposed.direction.rationale,
+    };
+  }
+
+  /** What the client should tell the user about the kind it imported. */
+  private importNote(input: ImportSourceBody, source: RevisionSource, text: string): string {
+    if (input.kind === 'note') {
+      return 'a screenshot note is imported as text: no image is read, so the visual itself is not imported';
+    }
+    if (input.kind === 'url') {
+      const host = new URL(source.ref).host;
+      return `fetched ${text.length} characters of text from ${host}`;
+    }
+    return `imported ${text.length} characters of pasted text as the brief`;
+  }
+
   // --- causal edges ---------------------------------------------------------
 
   createEdge(session: Session, roomId: RoomId, input: CreateEdgeBody): CausalEdge {
@@ -1591,6 +1915,9 @@ export class Authority {
     // reason names the act, and the MCP tool passes it through unchanged.
     for (const proposal of this.repository.proposals(roomId)) {
       if (proposal.status !== 'open' || proposal.author.sponsorId !== sponsorId) continue;
+      // A row-scoped proposal is not pinned to the whole card, so a sibling row
+      // moving does not make it stale: that is the whole point of the row scope.
+      if (proposal.rowScope !== undefined) continue;
       const head = heads.get(proposal.objectId);
       if (head === undefined || head === proposal.baseRevisionId) continue;
       entries.push({
@@ -1632,7 +1959,17 @@ export class Authority {
   // --- pin comments ---------------------------------------------------------
 
   pinComment(session: Session, roomId: RoomId, input: PinCommentBody): PinComment {
-    this.permit(session, 'revision.propose', roomId, session.actor.sponsorId);
+    if (session.token.share !== undefined) {
+      // A share link pins on the one card it names, and the protocol's share rule is
+      // what refuses any other: asking with the anchor's card makes a different card
+      // a `missing-scope` refusal rather than a route-level guess.
+      const anchored = input.anchor.objectId;
+      const ownerSponsorId =
+        anchored === null ? session.token.sponsorId : this.requireCard(roomId, anchored).ownerSponsorId;
+      this.permitShare(session, 'comment.pin', roomId, anchored, ownerSponsorId);
+    } else {
+      this.permit(session, 'revision.propose', roomId, session.actor.sponsorId);
+    }
     this.validateAnchor(roomId, input.anchor);
     if (input.parentCommentId !== null) {
       const parent = this.repository.comment(input.parentCommentId);
@@ -1655,6 +1992,613 @@ export class Authority {
     this.repository.insertComment(comment);
     this.hub.publish(roomId, (seq) => ({ type: 'server.commentPinned', seq, comment }));
     return comment;
+  }
+
+  // --- the approval queue ----------------------------------------------------
+
+  /**
+   * The owner's backlog, ordered by what can actually be cleared: proposals whose
+   * checks all pass first, then those with no checks to run, then failing ones, and
+   * stale ones last because they are not ready at all. The order is computed on every
+   * read, not stored, so it cannot go out of date.
+   */
+  approvals(session: Session, roomId: RoomId): ApprovalQueue {
+    this.permit(session, 'room.read', roomId, this.requireRoom(roomId).ownerSponsorId);
+    const decider = session.actor.sponsorId;
+    const heads = new Map<ObjectId, RevisionId>();
+    for (const card of this.repository.cards(roomId)) {
+      const head = this.repository.headRevision(card.id);
+      if (head !== null) heads.set(card.id, head.revisionId);
+    }
+    const entries: ApprovalEntryInput[] = [];
+    for (const proposal of this.repository.proposals(roomId)) {
+      if (proposal.status !== 'open') continue;
+      const card = this.repository.card(proposal.objectId);
+      if (card === null) continue;
+      // Only the sponsor who must decide sees it: the card's owner, or the human the
+      // owner delegated it to. Nobody else's backlog is anybody else's business.
+      if (this.deciderOf(card) !== decider) continue;
+      const head = heads.get(card.id);
+      const baseIsHead = head !== undefined && head === proposal.baseRevisionId;
+      // A row-scoped proposal lands by applying its row to the head, so a moved head
+      // does not make it stale: that is L12c-1's whole point.
+      const stale = !baseIsHead && proposal.rowScope === undefined;
+      const checks = this.approvalChecks(proposal);
+      const ready = !stale && checks.status === 'passing';
+      const rank = stale ? 3 : checks.status === 'passing' ? 0 : checks.status === 'none' ? 1 : 2;
+      entries.push({
+        proposal,
+        card,
+        checks,
+        baseIsHead,
+        stale,
+        ready,
+        reason: stale
+          ? 'the card moved past the revision this proposal was drafted on, so it needs a re-base before it can be decided'
+          : checks.status === 'failing'
+            ? `its checks are failing (${checks.failing.join('; ')}), so it is not ready to accept`
+            : checks.status === 'none'
+              ? 'it has no checks to run, so accepting it is a judgement call rather than a measured pass'
+              : 'every check passes',
+        rank,
+      });
+    }
+    entries.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      const byCreated = a.proposal.createdAt.localeCompare(b.proposal.createdAt);
+      return byCreated !== 0 ? byCreated : a.proposal.id.localeCompare(b.proposal.id);
+    });
+    return ApprovalQueue.parse({
+      roomId,
+      entries: entries.map(({ rank: _rank, ...entry }) => entry),
+    });
+  }
+
+  /**
+   * Clears the backlog in one transaction: exactly the proposals that are ready are
+   * accepted, and every other named id comes back with the reason it was not. Nothing
+   * partial is written. A human is the only caller, and that check runs before any id
+   * is looked up, so an agent learns nothing by trying.
+   */
+  acceptApprovals(
+    session: Session,
+    roomId: RoomId,
+    input: AcceptApprovalsBody,
+  ): AcceptApprovalsResponse {
+    this.permit(session, 'room.read', roomId, this.requireRoom(roomId).ownerSponsorId);
+    const human = requireHuman(session, 'accepting a batch of proposals');
+    const createdAt = now();
+    const accepted: { proposalId: ProposalId; revision: Revision; decision: Decision }[] = [];
+    const refused: { proposalId: ProposalId; code: string; reason: string }[] = [];
+    const landings: {
+      readonly proposal: Proposal;
+      readonly card: Card;
+      readonly head: Revision;
+      readonly payload: SharedRevisionPayload;
+    }[] = [];
+
+    for (const proposalId of input.proposalIds) {
+      const proposal = this.repository.proposal(proposalId);
+      if (proposal === null || proposal.roomId !== roomId) {
+        refused.push({ proposalId, code: 'not-found', reason: `no proposal ${proposalId} in this room` });
+        continue;
+      }
+      const card = this.repository.card(proposal.objectId);
+      if (card === null) {
+        refused.push({ proposalId, code: 'not-found', reason: `card ${proposal.objectId} no longer exists` });
+        continue;
+      }
+      const decider = this.deciderOf(card);
+      if (decider !== human.sponsorId) {
+        refused.push({
+          proposalId,
+          code: 'not-yours-to-decide',
+          reason: `card ${card.id} is decided by ${decider}, not by ${human.sponsorId}`,
+        });
+        continue;
+      }
+      if (proposal.status !== 'open') {
+        refused.push({
+          proposalId,
+          code: 'not-open',
+          reason: `proposal ${proposalId} is ${proposal.status}`,
+        });
+        continue;
+      }
+      const head = this.repository.headRevision(card.id);
+      if (head === null) {
+        refused.push({ proposalId, code: 'invalid', reason: `card ${card.id} has no revisions` });
+        continue;
+      }
+      if (proposal.baseRevisionId !== head.revisionId && proposal.rowScope === undefined) {
+        refused.push({
+          proposalId,
+          code: 'stale-base',
+          reason: `it was drafted on ${proposal.baseRevisionId} and the head is now ${head.revisionId}`,
+        });
+        continue;
+      }
+      const checks = this.approvalChecks(proposal);
+      if (checks.status !== 'passing') {
+        refused.push({
+          proposalId,
+          code: checks.status === 'failing' ? 'checks-failing' : 'checks-missing',
+          reason:
+            checks.status === 'failing'
+              ? `checks failing: ${checks.failing.join('; ')}`
+              : 'it has no checks to run, so a batch accept cannot vouch for it',
+        });
+        continue;
+      }
+      const payload = this.acceptedPayload(head, proposal);
+      if (payload === null) {
+        refused.push({
+          proposalId,
+          code: 'invalid',
+          reason: `its row ${proposal.rowScope?.rowId ?? 'change'} is no longer on the card`,
+        });
+        continue;
+      }
+      landings.push({ proposal, card, head, payload });
+    }
+
+    // One transaction: every accepted proposal's revision, decision and status move
+    // together, so a failure anywhere leaves the backlog exactly as it was.
+    this.repository.transaction(() => {
+      for (const landing of landings) {
+        const revision = Revision.parse({
+          revisionId: newRevisionId(),
+          objectId: landing.card.id,
+          parentRevisionId: landing.head.revisionId,
+          seq: landing.head.seq + 1,
+          author: human,
+          payload: landing.payload,
+          createdAt,
+        });
+        const decision = Decision.parse({
+          id: newDecisionId(),
+          objectId: landing.card.id,
+          revisionId: revision.revisionId,
+          baseRevisionId: landing.head.revisionId,
+          kind: 'approve',
+          decidedBy: human,
+          rationale: `accepted from the approval queue: ${landing.proposal.id}`,
+          createdAt,
+        });
+        this.repository.insertRevision(revision, roomId);
+        this.repository.updateCardContent(landing.card.id, landing.payload, createdAt);
+        this.repository.insertDecision(decision, roomId);
+        this.repository.updateProposalStatus(landing.proposal.id, 'accepted', createdAt);
+        accepted.push({ proposalId: landing.proposal.id, revision, decision });
+      }
+    });
+
+    for (const entry of accepted) {
+      const revision = entry.revision;
+      this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision }));
+      this.hub.publish(roomId, (seq) => ({
+        type: 'server.cardDelta',
+        seq,
+        delta: { op: 'upsert', card: this.requireCard(roomId, revision.objectId) },
+      }));
+    }
+    if (accepted.length > 0) this.publishSnapshot(roomId);
+    return AcceptApprovalsResponse.parse({ roomId, accepted, refused });
+  }
+
+  /** The payload an accepted proposal lands: its own, or its row applied to the head. */
+  private acceptedPayload(head: Revision, proposal: Proposal): SharedRevisionPayload | null {
+    if (proposal.rowScope !== undefined) {
+      if (head.payload.type !== 'tasks') return null;
+      try {
+        return SharedRevisionPayload.parse(applyRowChange(head.payload, proposal.rowScope));
+      } catch {
+        return null;
+      }
+    }
+    return proposal.payload;
+  }
+
+  /**
+   * What the checks say about a proposal's own draft, not about the head: a prototype
+   * draft is measured with the same deterministic evaluator the check bar uses, and a
+   * card type with no check bar has nothing to measure.
+   */
+  private approvalChecks(proposal: Proposal): ApprovalChecks {
+    const payload = proposal.payload;
+    if (payload.type !== 'prototype') return { status: 'none' };
+    const outcomes = staticCheckEvaluator.evaluate(payload.source, payload.checkBar);
+    const labels = new Map(payload.checkBar.map((check) => [check.checkId, check.label]));
+    const total = outcomes.length;
+    const passed = outcomes.filter((outcome) => outcome.status === 'passed').length;
+    // The label is what a human reads in the queue; the id is only a fallback.
+    const failing = outcomes
+      .filter((outcome) => outcome.status !== 'passed')
+      .map((outcome) => `${labels.get(outcome.checkId) ?? outcome.checkId}: ${outcome.status}`);
+    if (total === 0) return { status: 'none' };
+    return failing.length === 0
+      ? { status: 'passing', passed, total }
+      : { status: 'failing', passed, total, failing };
+  }
+
+  // --- delegates -------------------------------------------------------------
+
+  /**
+   * The card owner names the human who may decide this card's proposals. The log is
+   * append-only, so a hand-over and its reversal are both visible with who made them.
+   * A delegate is a human member: an agent is not a sponsor and cannot be named, and
+   * an agent token cannot name anyone.
+   */
+  setCardDelegate(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    input: SetCardDelegateBody,
+  ): CardDelegateResponse {
+    const card = this.requireCard(roomId, objectId);
+    this.permit(session, 'object.write', roomId, card.ownerSponsorId);
+    const human = requireHuman(session, 'naming a delegate');
+    if (input.sponsorId !== null) {
+      const named = this.repository.sponsor(input.sponsorId);
+      if (named === null) {
+        throw invalid(
+          `${input.sponsorId} is not a sponsor in this room: only a human member can be a delegate`,
+        );
+      }
+      this.requireMembership(roomId, named.id);
+    }
+    const createdAt = now();
+    this.repository.insertDelegate({
+      id: newDelegateId(),
+      roomId,
+      objectId,
+      sponsorId: input.sponsorId,
+      setBy: human,
+      createdAt,
+    });
+    this.publishSnapshot(roomId);
+    return CardDelegateResponse.parse({
+      objectId,
+      delegate: input.sponsorId === null ? null : this.repository.sponsor(input.sponsorId),
+      setBy: human.sponsorId,
+      updatedAt: createdAt,
+    });
+  }
+
+  /** Who decides this card: its owner, unless the owner delegated it to a human. */
+  private deciderOf(card: Card): SponsorId {
+    const delegation = this.repository.delegateFor(card.id);
+    if (delegation === null || delegation.sponsorId === null) return card.ownerSponsorId;
+    return delegation.sponsorId;
+  }
+
+  // --- task rows ------------------------------------------------------------
+
+  /**
+   * A tasks card is one revisioned unit but its rows are worked independently, so a
+   * claim or a status move is a **row-scoped** proposal: it changes one row, it never
+   * goes stale when a sibling row moves, and it lands by applying that one change to
+   * the head as it is at decision time. Two agents claiming two different rows
+   * therefore both land, each touching only its own row.
+   */
+  claimTask(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    rowId: ItemId,
+    input: ClaimTaskBody,
+  ): TaskRowOutcome {
+    const card = this.requireCard(roomId, objectId);
+    const content = this.tasksContent(card);
+    this.permit(session, 'revision.propose', roomId, card.ownerSponsorId);
+    const claimedFor = input.sponsorId ?? session.actor.sponsorId;
+    if (claimedFor !== session.actor.sponsorId) {
+      throw forbidden(
+        `a claim is always for the caller's own sponsor: ${session.actor.sponsorId} cannot claim a row for ${claimedFor}`,
+      );
+    }
+    const row = this.requireRow(content, rowId);
+    const holder = row.owner;
+    if (holder !== null && holder.sponsorId !== session.actor.sponsorId) {
+      throw conflict(
+        `task row ${rowId} is already claimed by ${holder.sponsorId}; the owner can reassign it, or the holder can release it`,
+      );
+    }
+    return this.applyOrProposeRow(session, roomId, card, content, {
+      rowId,
+      changes: { owner: session.actor },
+    });
+  }
+
+  /** A row's status, on the same path: self-serve applies, everything else asks. */
+  updateTaskStatus(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    rowId: ItemId,
+    input: UpdateTaskStatusBody,
+  ): TaskRowOutcome {
+    const card = this.requireCard(roomId, objectId);
+    const content = this.tasksContent(card);
+    this.permit(session, 'revision.propose', roomId, card.ownerSponsorId);
+    this.requireRow(content, rowId);
+    return this.applyOrProposeRow(session, roomId, card, content, {
+      rowId,
+      changes: { status: TaskStatus.parse(input.status) },
+    });
+  }
+
+  /**
+   * The card owner loosens one row: claim and status on it need no approval from
+   * here on. It is the owner's own edit, so it lands at once and the revision records
+   * who made the row self-serve.
+   */
+  setRowSelfServe(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    rowId: ItemId,
+    input: SetRowSelfServeBody,
+  ): TaskRowOutcome {
+    const card = this.requireCard(roomId, objectId);
+    const content = this.tasksContent(card);
+    this.permit(session, 'object.write', roomId, card.ownerSponsorId);
+    this.requireRow(content, rowId);
+    const applied = this.applyRowAndLand(session, roomId, card, {
+      rowId,
+      changes: { selfServe: input.selfServe },
+    });
+    return { status: 'applied', card: applied.card, revision: applied.revision };
+  }
+
+  /**
+   * The owner's decision on a row-scoped proposal. `revision.approve` is human-only and
+   * owner-only, so an agent holding every scope is refused here; the change is applied
+   * to the head as it is now, which is why a base that moved does not refuse it.
+   */
+  landRowProposal(session: Session, roomId: RoomId, proposalId: ProposalId): TaskRowOutcome {
+    const proposal = this.repository.proposal(proposalId);
+    if (proposal === null || proposal.roomId !== roomId) {
+      throw notFound(`no proposal ${proposalId} in room ${roomId}`);
+    }
+    const card = this.requireCard(roomId, proposal.objectId);
+    const scope = proposal.rowScope;
+    if (scope === undefined) {
+      throw invalid(`proposal ${proposalId} is not row-scoped; decide it as a revision`);
+    }
+    if (proposal.status !== 'open') {
+      throw conflict(`proposal ${proposalId} is ${proposal.status}, so there is nothing to land`);
+    }
+    this.permit(session, 'revision.approve', roomId, card.ownerSponsorId);
+    const applied = this.applyRowAndLand(session, roomId, card, scope, proposal.id);
+    return { status: 'applied', card: applied.card, revision: applied.revision };
+  }
+
+  /** A tasks card's content, or a named refusal: rows live on tasks cards only. */
+  private tasksContent(card: Card): TasksContent {
+    if (card.type !== 'tasks') {
+      throw invalid(`card ${card.id} is a ${card.type}, and only a tasks card has rows`);
+    }
+    // The card carries placement as well as content; the content schema is the part
+    // a row change is applied to.
+    return TasksContent.parse({ type: 'tasks', title: card.title, rows: card.rows });
+  }
+
+  private requireRow(content: TasksContent, rowId: ItemId) {
+    const row = content.rows.find((candidate) => candidate.id === rowId);
+    if (row === undefined) throw notFound(`card ${content.title} has no row ${rowId}`);
+    return row;
+  }
+
+  /** Self-serve applies at once; a normal row asks the owner. Never both. */
+  private applyOrProposeRow(
+    session: Session,
+    roomId: RoomId,
+    card: Card,
+    content: TasksContent,
+    scope: RowScope,
+  ): TaskRowOutcome {
+    const row = this.requireRow(content, scope.rowId);
+    if (row.selfServe === true) {
+      const applied = this.applyRowAndLand(session, roomId, card, scope);
+      return { status: 'applied', card: applied.card, revision: applied.revision };
+    }
+    const head = this.repository.headRevision(card.id);
+    if (head === null) throw invalid(`card ${card.id} has no revisions`);
+    const proposal = this.persistProposal(session, roomId, {
+      objectId: card.id,
+      baseRevisionId: head.revisionId,
+      payload: SharedRevisionPayload.parse(applyRowChange(content, scope)),
+      origin: { kind: 'direct' },
+      rowScope: scope,
+    });
+    return { status: 'proposed', proposal };
+  }
+
+  /**
+   * One row applied to the head as it is now, appended as a normal revision so History
+   * and replay see exactly what happened, in order. The read of the head and the append
+   * happen with no await between them, so two claims in one process cannot take the
+   * same sequence number.
+   */
+  private applyRowAndLand(
+    session: Session,
+    roomId: RoomId,
+    card: Card,
+    scope: RowScope,
+    acceptProposalId?: ProposalId,
+  ): { readonly card: Card; readonly revision: Revision } {
+    const head = this.repository.headRevision(card.id);
+    if (head === null) throw invalid(`card ${card.id} has no revisions`);
+    if (head.payload.type !== 'tasks') {
+      throw invalid(`card ${card.id} is a ${head.payload.type}, and only a tasks card has rows`);
+    }
+    const payload = SharedRevisionPayload.parse(applyRowChange(head.payload, scope));
+    const createdAt = now();
+    const revision = Revision.parse({
+      revisionId: newRevisionId(),
+      objectId: card.id,
+      parentRevisionId: head.revisionId,
+      seq: head.seq + 1,
+      author: session.actor,
+      payload,
+      createdAt,
+    });
+    this.repository.transaction(() => {
+      this.repository.insertRevision(revision, roomId);
+      this.repository.updateCardContent(card.id, payload, createdAt);
+      if (acceptProposalId !== undefined) {
+        this.repository.updateProposalStatus(acceptProposalId, 'accepted', createdAt);
+      }
+    });
+    const updated = this.requireCard(roomId, card.id);
+    this.hub.publish(roomId, (seq) => ({ type: 'server.revisionLanded', seq, revision }));
+    this.hub.publish(roomId, (seq) => ({
+      type: 'server.cardDelta',
+      seq,
+      delta: { op: 'upsert', card: updated },
+    }));
+    this.publishSnapshot(roomId);
+    return { card: updated, revision };
+  }
+
+  // --- share links ----------------------------------------------------------
+
+  /**
+   * A preview link, not a session. The owner (or the head revision's author) mints a
+   * token bound to one card: it reads that card's head revision and comments and pins
+   * a comment under a guest name, and the protocol's own capability rule refuses every
+   * other act, card and room. The guest is a sponsor so a comment has a real author,
+   * but it is not a member: it never sees the room.
+   */
+  shareCard(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    input: CreateShareBody,
+  ): ShareGrantResponse {
+    const card = this.requireCard(roomId, objectId);
+    const human = this.requireShareAuthority(session, roomId, card);
+
+    const displayName = input.displayName ?? DEFAULT_SHARE_DISPLAY_NAME;
+    const issuedAt = now();
+    const guest = Sponsor.parse({
+      id: newSponsorId(),
+      displayName,
+      ...inviteSponsorIdentity(displayName, this.repository.sponsorsForRoom(roomId)),
+    });
+    const minted = this.mintToken({
+      roomId,
+      sponsorId: guest.id,
+      scopes: SHARE_SCOPES,
+      actor: { kind: 'human', sponsorId: guest.id },
+      issuedAt,
+      ttlSeconds: input.ttlSeconds ?? SHARE_TTL_SECONDS,
+      share: { objectId },
+    });
+    this.repository.transaction(() => {
+      this.repository.insertSponsor(guest);
+      this.repository.insertToken(minted.secretHash, minted.stored);
+    });
+    return ShareGrantResponse.parse({
+      token: minted.secret,
+      scopedToken: minted.stored.token,
+      share: {
+        objectId,
+        sponsorId: guest.id,
+        displayName,
+        expiresAt: minted.stored.token.expiresAt,
+        sharedBy: human.sponsorId,
+      },
+    });
+  }
+
+  /** The same human ends the link; the next call with that bearer is a plain 401. */
+  revokeShare(
+    session: Session,
+    roomId: RoomId,
+    objectId: ObjectId,
+    tokenId: string,
+  ): ShareRevocationResponse {
+    const card = this.requireCard(roomId, objectId);
+    this.requireShareAuthority(session, roomId, card);
+    const stored = this.repository.tokenById(tokenId);
+    if (
+      stored === null ||
+      stored.token.roomId !== roomId ||
+      stored.token.share?.objectId !== objectId
+    ) {
+      throw notFound(`no share link ${tokenId} on card ${objectId}`);
+    }
+    this.repository.deleteTokenById(tokenId);
+    return ShareRevocationResponse.parse({
+      tokenId: stored.token.tokenId,
+      objectId,
+      revokedAt: now(),
+    });
+  }
+
+  /**
+   * What the standalone preview reads: the card, its head revision and its comments.
+   * A member reads it behind their own membership; a share token reads it behind the
+   * one card it names, and nothing else in the room is in the answer.
+   */
+  sharePreview(session: Session, roomId: RoomId, objectId: ObjectId): CardPreviewResponse {
+    const card = this.requireCard(roomId, objectId);
+    if (session.token.share !== undefined) {
+      this.permitShare(session, 'object.read', roomId, objectId, card.ownerSponsorId);
+    } else {
+      this.permit(session, 'object.read', roomId, card.ownerSponsorId);
+    }
+    const revision = this.repository.headRevision(objectId);
+    if (revision === null) throw notFound(`card ${objectId} has no revision`);
+    const comments = this.repository
+      .comments(roomId)
+      .filter((comment) => comment.anchor.objectId === objectId);
+    // The names this page renders, and only those: the head revision's author and
+    // every comment's author, deduplicated. A guest is here without being presence.
+    const authorIds = [...new Set([revision.author.sponsorId, ...comments.map((c) => c.author.sponsorId)])];
+    const authors = authorIds
+      .map((sponsorId) => this.repository.sponsor(sponsorId))
+      .filter((sponsor): sponsor is Sponsor => sponsor !== null);
+    return CardPreviewResponse.parse({ card, revision, comments, authors });
+  }
+
+  /**
+   * The token half of the gate for a share link, without the membership half: a guest
+   * sponsor is not a member by design, and the token's own binding is the authority.
+   */
+  private permitShare(
+    session: Session,
+    action: CapabilityAction,
+    roomId: RoomId,
+    objectId: ObjectId | null,
+    ownerSponsorId: SponsorId,
+  ): void {
+    this.requireRoom(roomId);
+    authorize(session, action, {
+      roomId,
+      ownerSponsorId,
+      ...(objectId === null ? {} : { objectId }),
+    });
+  }
+
+  /** Owner, or the sponsor whose revision is the card's head. A human act, always. */
+  private requireShareAuthority(
+    session: Session,
+    roomId: RoomId,
+    card: Card,
+  ): HumanActor {
+    this.permit(session, 'object.read', roomId, card.ownerSponsorId);
+    const human = requireHuman(session, 'sharing a card');
+    const head = this.repository.headRevision(card.id);
+    const authored = head !== null && head.author.sponsorId === human.sponsorId;
+    if (human.sponsorId !== card.ownerSponsorId && !authored) {
+      throw forbidden(
+        `only the card's owner ${card.ownerSponsorId} or the author of its head revision can share ${card.id}`,
+      );
+    }
+    return human;
   }
 
   // --- reviews --------------------------------------------------------------
@@ -1987,6 +2931,7 @@ export class Authority {
       readonly baseRevisionId: RevisionId;
       readonly payload: SharedRevisionPayload;
       readonly origin: ProposalOrigin;
+      readonly rowScope?: RowScope;
     },
   ): Proposal {
     const createdAt = now();
@@ -1999,6 +2944,7 @@ export class Authority {
       author: session.actor,
       origin: draft.origin,
       status: 'open',
+      ...(draft.rowScope === undefined ? {} : { rowScope: draft.rowScope }),
       createdAt,
       updatedAt: createdAt,
     });
@@ -2201,6 +3147,8 @@ export class Authority {
     readonly actor: StoredToken['actor'];
     readonly issuedAt: IsoDateTime;
     readonly ttlSeconds: number;
+    /** Present only for a share link: the one card the token is bound to. */
+    readonly share?: { readonly objectId: ObjectId };
   }): MintedToken {
     const secret = newTokenSecret();
     const token = ScopedToken.parse({
@@ -2210,6 +3158,7 @@ export class Authority {
       scopes: [...input.scopes],
       issuedAt: input.issuedAt,
       expiresAt: afterSeconds(input.issuedAt, input.ttlSeconds),
+      ...(input.share === undefined ? {} : { share: input.share }),
     });
     return {
       secret,
@@ -2248,3 +3197,26 @@ function samePayload(
 ): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
+
+/** What a proposal's own draft measures, as the queue reports it. */
+type ApprovalChecks =
+  | { readonly status: 'passing'; readonly passed: number; readonly total: number }
+  | { readonly status: 'none' }
+  | {
+      readonly status: 'failing';
+      readonly passed: number;
+      readonly total: number;
+      readonly failing: readonly string[];
+    };
+
+/** A queue entry before it is ordered: the rank is not part of the answer. */
+type ApprovalEntryInput = {
+  readonly proposal: Proposal;
+  readonly card: Card;
+  readonly checks: ApprovalChecks;
+  readonly baseIsHead: boolean;
+  readonly stale: boolean;
+  readonly ready: boolean;
+  readonly reason: string;
+  readonly rank: number;
+};

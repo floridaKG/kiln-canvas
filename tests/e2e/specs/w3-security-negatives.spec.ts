@@ -186,18 +186,62 @@ test.describe("W3 — security and isolation", () => {
     const historyText = await history.text();
 
     // The export kit is the artifact that leaves the product: it must carry the
-    // accepted cards only, never a participant's comment text.
+    // accepted cards only, never a participant's comment text. A prototype card
+    // makes the kit generate `tests/kiln.spec.ts`, so the sweep covers the files
+    // the kit now hands to the engineer as well as the payload around them.
+    const prototype = await request.post(`${ROOM_URL}/rooms/${seeded.roomId}/cards`, {
+      headers: { authorization: `Bearer ${seeded.token}` },
+      data: {
+        content: {
+          type: "prototype",
+          title: "Swept panel",
+          source: {
+            html: '<main id="app"><h1 id="hero">Swept</h1></main>',
+            css: "#hero { color: #111111; background-color: #ffffff; }",
+            js: "",
+          },
+          viewport: "desktop",
+          checkBar: [
+            { kind: "console-error", checkId: "chk_sweep0001", label: "No console errors", maxErrors: 0 },
+            {
+              kind: "dom-assertion",
+              checkId: "chk_sweep0002",
+              label: "The panel renders a heading",
+              selector: "#hero",
+              assertion: "exists",
+            },
+          ],
+        },
+        x: 420,
+        y: 40,
+        width: 360,
+        height: 300,
+        zIndex: 1,
+      },
+    });
+    expect(prototype.status(), await prototype.text()).toBe(201);
+    const prototypeId = ((await prototype.json()) as { id: string }).id;
+
     const kit = await mcpCallTool(
       request,
       "kiln_pull_accepted",
-      { roomId: seeded.roomId, objectIds: [seeded.briefId] },
+      { roomId: seeded.roomId, objectIds: [seeded.briefId, prototypeId] },
       agent.token,
     );
     expect(kit.envelope.ok, kit.text).toBe(true);
     const kitText = JSON.stringify(kit.envelope.output);
+    const generated = (kit.envelope.output as { kit?: { tests?: Array<{ path: string; content: string }> } }).kit
+      ?.tests;
+    // The sweep is only meaningful if the generated file is actually in there.
+    expect(generated?.map((file) => file.path)).toEqual(["tests/kiln.spec.ts"]);
 
     expect(kitText).not.toContain(marker);
     expect(kitText).not.toContain("pricing floor");
+    for (const file of generated ?? []) {
+      for (const privateMarker of PRIVATE_MARKERS) {
+        expect(file.content.includes(privateMarker), `${file.path} leaked ${privateMarker}`).toBe(false);
+      }
+    }
     // Comment text lives in exactly one place — the room's comment list, which is
     // what the untrusted fence exists to contain. It is not in the revision
     // history, and never inside a card payload.

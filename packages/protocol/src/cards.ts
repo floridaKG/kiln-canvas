@@ -25,6 +25,12 @@ export const TaskRow = z.strictObject({
   owner: ActorIdentity.nullable(),
   status: TaskStatus,
   acceptanceCriteria: z.array(ChecklistItem),
+  /**
+   * The card owner's per-row decision that claiming it and moving its status need no
+   * approval. Optional rather than defaulted so a row written before this flag existed
+   * still parses and still means "needs approval".
+   */
+  selfServe: z.boolean().optional(),
 });
 export type TaskRow = z.infer<typeof TaskRow>;
 

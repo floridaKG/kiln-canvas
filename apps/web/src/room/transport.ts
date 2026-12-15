@@ -36,7 +36,8 @@ export interface SocketLike {
 
 export type SocketFactory = () => SocketLike;
 
-function adaptSocket(ws: WebSocket): SocketLike {
+/** Adapts a real `WebSocket` to the socket seam the transport tests substitute. */
+export function adaptWebSocket(ws: WebSocket): SocketLike {
   const handlers: SocketHandlers = { open: null, message: null, close: null };
   ws.onopen = () => handlers.open?.();
   ws.onmessage = (event: MessageEvent) => {
@@ -174,7 +175,7 @@ export class WsRoomTransport implements RoomTransport {
 }
 
 export function webSocketTransport(url: string): WsRoomTransport {
-  return new WsRoomTransport(() => adaptSocket(new WebSocket(url)));
+  return new WsRoomTransport(() => adaptWebSocket(new WebSocket(url)));
 }
 
 /**

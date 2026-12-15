@@ -176,3 +176,26 @@ seeded room (the app mints a fresh demo room per browser; the spec now drives th
 - **Open security gap pinned by a test**: `recordReviewVerdict` has no `requireHuman`, so an agent
   token can record an `approved` verdict. `w2-review-requests.spec.ts` marks it `test.fail()` so it
   cannot disappear; the fix is routed to the room lane and the annotation must be removed with it.
+
+## L08b receipt — contract fork closed, agent approval now human-only (`main` `898ad4f`)
+
+- Protocol: `Variant.parentVariantId` + `direction` (self-parent refused), `Trial.scoreDelta`,
+  `AutoresearchLoop.bestScore`/`bestVariantId`, `MergeStatus: synthesized`, `server.variantCreated` +
+  `server.loopUpdated`, and `RoomSnapshot` carrying loops/variants/trials. Server-local copies deleted.
+- Security: `recordReviewVerdict` requires a human for an `approved` verdict. The e2e `test.fail()` pin
+  is removed and test 22 is now a real 403 assertion — `tests/e2e` **27 passed, exit 0**.
+- Gate: 325 unit tests (103 protocol + 55 web + 71 mcp-server + 96 server), typecheck exit 0.
+- Cost of the change: it was breaking, not additive — required fields red-lined the canvas's
+  `race.test.ts` fixtures, which the Overseer adapted on merge.
+
+## L10 risk-gate receipt — re-run by the Overseer (`main` `da3c711`)
+
+`pnpm --filter @kiln/mcp-server prove:risk` → **RISK_EXIT=0**, 25 PASS: two genuinely external sessions
+(stdio child process + Streamable HTTP) on one Brief, both exposing the same 8 tools; each writes a card
+the other sees only by asking the room; both open a proposal and neither moves the head; session A is
+**SIGKILLed mid-call** and the call dies with it; the room sequence advances only by real writes
+(9 → 11); no partial card from the killed call; the HTTP adapter survives an aborted in-flight request;
+two fresh sessions reconnect onto the pre-kill head.
+
+**Not yet proven for L10 (why it stays IN_PROGRESS):** a Review Request between the two agents' sponsors,
+and a `kiln_pull_accepted` export validated as a Project Kit.

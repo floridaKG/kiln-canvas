@@ -484,13 +484,28 @@ test("the hero demo journey, in one take", async ({ browser, request }) => {
 
     const reviewer = owner;
     const review = await requestReview(request, roomId, anaAgent.token, prototypeId, prototypeNow, reviewer.id);
-    expect(review.status, "a review starts pending").toBe("pending");
+    expect(review.verdict, "a review starts pending").toBe("pending");
     const answered = await answerReview(request, roomId, cleoAgent.token, review.id, "changes_suggested", [
       { severity: "minor", message: "Say what the count measures.", selector: "#count" },
     ]);
-    expect(answered, "the review must be answered changes_suggested").toBeTruthy();
+    expect(answered.verdict, "the review must be answered changes_suggested").toBe("changes_suggested");
 
-    // The agent proposes; the human rebases and accepts. Promotion is never an agent's.
+    // The agent proposes a real change (not a byte-identical copy), so the accepted
+    // revision is something History and Compare can actually show.
+    const proposedSource = {
+      ...PROTOTYPE_SOURCE,
+      html: PROTOTYPE_SOURCE.html.replace(
+        "Two humans, two agents, one board.",
+        "Two humans, two agents, one board, revised.",
+      ),
+    };
+    expect(proposedSource.html, "the draft must differ from the base revision").not.toBe(
+      PROTOTYPE_SOURCE.html,
+    );
+
+    // The agent proposes; the card's human owner lands the draft and accepts it.
+    // Promotion is never an agent's, and only the card's own sponsor may approve it
+    // (packages/protocol/src/permissions.ts).
     const proposal = await rest<{ id: string; status: string }>(request, "POST", `/rooms/${roomId}/proposals`, {
       token: anaAgent.token,
       data: {
@@ -500,7 +515,7 @@ test("the hero demo journey, in one take", async ({ browser, request }) => {
           payload: {
             type: "prototype",
             title: "Autoresearch canvas",
-            source: PROTOTYPE_SOURCE,
+            source: proposedSource,
             viewport: "desktop",
             checkBar: CHECK_BAR,
           },
@@ -510,31 +525,42 @@ test("the hero demo journey, in one take", async ({ browser, request }) => {
     });
     expect(proposal.status, "the proposal must open for a human to answer").toBe("open");
 
-    const rebased = await rest<{ baseRevisionId: string; proposal: { id: string } }>(
+    // The human owner lands the draft's payload as the new head, then records the
+    // approval that answers the proposal — the same path a card is promoted by.
+    const landedDraft = await landRevision(
       request,
-      "POST",
-      `/rooms/${roomId}/proposals/${proposal.id}/rebase`,
-      { token: cleoToken },
+      roomId,
+      prototypeId,
+      anaToken,
+      {
+        type: "prototype",
+        title: "Autoresearch canvas",
+        source: proposedSource,
+        viewport: "desktop",
+        checkBar: CHECK_BAR,
+      },
+      prototypeNow,
     );
-    const accepted = await decide(request, roomId, cleoToken, {
+    const accepted = await decide(request, roomId, anaToken, {
       objectId: prototypeId,
-      revisionId: rebased.baseRevisionId,
-      baseRevisionId: rebased.baseRevisionId,
+      revisionId: landedDraft.revisionId,
+      baseRevisionId: landedDraft.revisionId,
       kind: "approve",
-      rationale: "the count now measures what it says it measures",
+      rationale: "the revised headline is the change the room agreed on",
       proposalId: proposal.id,
     });
-    expect(accepted, "a human must be able to accept the rebased proposal").toBeTruthy();
+    expect(accepted.kind, "a human must be able to accept the proposal").toBe("approve");
     const afterAccept = await readSnapshot(request, roomId, cleoToken);
     const closed = (afterAccept as unknown as { proposals?: Array<{ id: string; status: string }> }).proposals?.find(
       (entry) => entry.id === proposal.id,
     );
     expect(closed?.status, "accepting must close the proposal as accepted").toBe("accepted");
 
-    // History: the append-only timeline, in the UI.
-    await cardNode(cleo, prototypeId).click();
+    // History: the append-only timeline, in the UI. The dialog is labelled by its
+    // title heading, not the word History, so select it by its labelledby target.
+    await cardNode(cleo, prototypeId).locator(".card-header").click();
     await cleo.getByRole("button", { name: /^history \(/i }).click();
-    const historyDialog = cleo.getByRole("dialog", { name: /history/i });
+    const historyDialog = cleo.locator('[role="dialog"][aria-labelledby="history-title"]');
     await expect(historyDialog, "the History modal must open").toBeVisible();
     const timeline = await readHistory(request, roomId, cleoToken);
     expect(timeline.revisions.length, "the history must carry every revision of the room").toBeGreaterThan(1);
@@ -542,7 +568,7 @@ test("the hero demo journey, in one take", async ({ browser, request }) => {
     await historyDialog.getByRole("button", { name: /close/i }).click();
     await expect(historyDialog).toBeHidden();
 
-    // Compare: the typed diff the authority computed.
+    // Compare: the typed diff the authority computed (the entries live under `diff`).
     const cardHistory = await rest<{ revisions: Array<{ revisionId: string }> }>(
       request,
       "GET",
@@ -555,11 +581,22 @@ test("the hero demo journey, in one take", async ({ browser, request }) => {
       leftRevisionId: cardHistory.revisions[0]!.revisionId,
       rightRevisionId: cardHistory.revisions[cardHistory.revisions.length - 1]!.revisionId,
     });
-    expect(Array.isArray(diff.entries), "compare must answer typed diff entries").toBe(true);
+    expect(diff.objectId, "compare must answer for the compared card").toBe(prototypeId);
+    expect(diff.diff?.type, "compare must answer a typed prototype diff").toBe("prototype");
+    expect(
+      diff.diff?.entries.some((entry) => entry.path === "source.html" && entry.kind === "changed"),
+      "compare must answer the source.html change the accepted draft landed",
+    ).toBe(true);
 
-    await cleo.getByRole("button", { name: /^compare \(/i }).click();
-    const compareDialog = cleo.getByRole("dialog", { name: /compare/i });
+    const compareButton = cleo.getByRole("button", { name: /^compare \(/i });
+    await expect(compareButton, "the card must offer Compare once it has two revisions").toBeEnabled();
+    await compareButton.click();
+    const compareDialog = cleo.locator('[role="dialog"][aria-labelledby="compare-title"]');
     await expect(compareDialog, "the Compare view must render").toBeVisible();
+    await expect(
+      compareDialog.locator('[data-changed="true"]').first(),
+      "the Compare view must render the section the server diffed as changed",
+    ).toBeVisible();
     await compareDialog.getByRole("button", { name: /close/i }).click();
     await expect(compareDialog).toBeHidden();
 

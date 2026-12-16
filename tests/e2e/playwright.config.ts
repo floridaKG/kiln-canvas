@@ -101,6 +101,10 @@ export default defineConfig({
             PORT: String(ROOM_PORT),
             HOST: "127.0.0.1",
             KILN_DB: dbPath,
+            // The hero journey races variants and asserts the kept variant's real
+            // screenshot; only the visual evaluator records one. It is the only spec
+            // that runs a race, so the extra browser cost stays contained.
+            KILN_CHECK_EVALUATOR: "visual",
           },
         },
         {

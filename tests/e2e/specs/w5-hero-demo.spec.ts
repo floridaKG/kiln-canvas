@@ -121,22 +121,10 @@ async function storedSession(page: Page): Promise<StoredSession> {
   return session;
 }
 
-// The demo's own default card cannot be driven: `place_card_beside` gives a prototype a
-// 320x240 card and the canvas renders the sandbox stage at `card.height - 190`, a 50px
-// sliver with the prototype's controls below it (apps/web/src/canvas/nodes/PrototypeNode.tsx),
-// and a frame mounted after a write never receives the card's existing state, so the
-// observer's live view stays at count: 0 (apps/web/src/canvas/nodes/PrototypeNode.tsx).
-// Un-skip when those product defects land.
-test.fixme(
-  "the hero demo journey, in one take",
-  {
-    annotation: {
-      type: "product-defect",
-      description:
-        "320x240 agent-placed prototype card leaves a 50px stage so its control is unreachable (apps/web/src/canvas/nodes/PrototypeNode.tsx); a frame mounted after a write never receives the existing state (same file)",
-    },
-  },
-  async ({ browser, request }) => {
+test("the hero demo journey, in one take", async ({ browser, request }) => {
+  // One take, several people, a four-trial race and a real compile: longer than the
+  // suite's default single-test timeout.
+  test.setTimeout(240_000);
   const trap = consoleTrap();
   const contexts: BrowserContext[] = [];
   const open = async () => {
@@ -406,11 +394,17 @@ test.fixme(
     // The card is in interactive mode from the control click above, so a click on its
     // centre lands inside the sandbox frame; the header is what selects the card.
     await cardNode(cleo, prototypeId).locator(".card-header").click();
+    // The race panel is collapsed by default; its body (and the fork control) only
+    // renders once the Variants toggle is opened. The toggle's accessible name begins
+    // with "Variants" (its sparkline label follows with no separating space), so it is
+    // distinct from the "Fork & race variants" button.
+    const variantsToggle = cleo.getByRole("button", { name: /^variants/i });
+    await expect(variantsToggle, "the selected prototype must offer its race panel").toBeVisible();
+    await variantsToggle.click();
     const forkButton = cleo.getByRole("button", { name: /fork & race variants/i });
     await expect(forkButton, "the race panel must offer a fork for a selected prototype").toBeEnabled();
     await forkButton.click();
 
-    const variantsToggle = cleo.getByRole("button", { name: /variants/i });
     await expect(
       variantsToggle,
       "the race panel must show the trials it measured",
@@ -419,35 +413,51 @@ test.fixme(
       cleo.getByRole("img", { name: /trial score:/i }),
       "the frontier chart must render the score series",
     ).toBeVisible();
-    await variantsToggle.click();
+    // The panel stays open after the fork, so its footer is already readable.
     await expect(
       cleo.getByText(/scores from real check runs/i),
       "the panel must say the scores come from real check runs",
     ).toBeVisible();
 
     // Cross-check the panel against the server: the loop the click created, and the
-    // frontier it computed, must agree with what the panel shows.
+    // frontier it computed, must agree with what the panel shows. The product forks a
+    // sibling prototype and opens the loop on the fork (apps/web/src/room/fork.ts), so
+    // the loop lives on a card other than the one the human clicked.
     const raced = await readSnapshot(request, roomId, cleoToken);
-    const loops = (raced.loops ?? []).filter((candidate) => candidate.objectId === prototypeId);
-    expect(loops.length, "the fork click must have opened a loop for this card").toBeGreaterThan(0);
-    const loopId = loops[0]!.id;
+    const forkLoop = (raced.loops ?? []).find((candidate) => candidate.objectId !== prototypeId);
+    expect(forkLoop, "the fork click must have opened a loop on the forked sibling card").toBeDefined();
+    const loopId = forkLoop!.id;
+    const forkCardId = forkLoop!.objectId;
+    expect(
+      raced.cards.find((card) => card.id === forkCardId)?.type,
+      "the loop's card must be the forked prototype sibling",
+    ).toBe("prototype");
 
     const frontier = await readFrontier(request, roomId, cleoToken, loopId);
     expect(frontier.points.length, "the frontier must carry a point per measured trial").toBeGreaterThan(0);
     expect(frontier.bestScore, "the frontier must name a best score").not.toBeNull();
     expect(frontier.bestVariantId, "the frontier must name the kept variant").not.toBeNull();
+    // The best score lives in the toggle's accessible name (the sparkline's
+    // "Trial score: ..." aria-label), not in its text content.
     await expect(
       variantsToggle,
       "the panel must show the server's own best score, not a number it invented",
-    ).toContainText(`${Math.round(frontier.bestScore! * 100)}%`);
+    ).toHaveAccessibleName(new RegExp(`Trial score:.*${Math.round(frontier.bestScore! * 100)}%`));
 
-    // The kept variant's screenshot is a real capture served by the authority.
+    // The kept variant's screenshot is a real capture served by the authority. It was
+    // measured on the fork card, so it belongs to the revision the winning variant's
+    // run recorded, not to the original prototype's head.
+    const racedVariants = (raced as unknown as {
+      variants?: Array<{ id: string; revisionId: string }>;
+    }).variants;
+    const bestVariant = racedVariants?.find((variant) => variant.id === frontier.bestVariantId);
+    expect(bestVariant, "the snapshot must carry the winning variant's row").toBeDefined();
     const shot = await screenshotBytes(
       request,
       roomId,
       cleoToken,
-      prototypeId,
-      await headRevision(request, roomId, prototypeId, cleoToken),
+      forkCardId,
+      bestVariant!.revisionId,
     );
     expect(shot.bytes, "the kept variant must have a real screenshot, not an empty body").toBeGreaterThan(1000);
     expect(shot.contentType ?? "", "the screenshot must be an image").toContain("image/");

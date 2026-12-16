@@ -154,7 +154,9 @@ export function ApprovalQueueModal({
       ? approvalSummary(queue)
       : loading
         ? 'Reading the approval queue…'
-        : 'Nothing is waiting for your decision';
+        : error !== null
+          ? 'The approval queue could not be read'
+          : 'Nothing is waiting for your decision';
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
@@ -164,6 +166,7 @@ export function ApprovalQueueModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="approvals-title"
+        aria-busy={busy || loading}
         tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
@@ -193,6 +196,7 @@ export function ApprovalQueueModal({
           {error === null ? null : (
             <p
               className="mb-3 rounded-lg bg-danger-soft px-3 py-2 text-[11px] leading-relaxed text-danger"
+              role="alert"
               data-approval-error="true"
             >
               {error}
@@ -225,7 +229,20 @@ export function ApprovalQueueModal({
 
           {loading ? (
             <LoadingState label="Reading the approval queue from the room" rows={3} />
-          ) : queue === null || queue.entries.length === 0 ? (
+          ) : queue === null ? (
+            error !== null ? (
+              <EmptyState
+                tone="attention"
+                title="The approval queue could not be read."
+                body="Use Reload to ask the room again; nothing is claimed about the backlog until it answers."
+              />
+            ) : (
+              <EmptyState
+                title="Nothing is waiting for your decision."
+                body="When someone proposes a change it arrives here, with the room's checks and the room's own reason."
+              />
+            )
+          ) : queue.entries.length === 0 ? (
             <EmptyState
               title="Nothing is waiting for your decision."
               body="When someone proposes a change it arrives here, with the room's checks and the room's own reason."
@@ -235,9 +252,13 @@ export function ApprovalQueueModal({
               {GROUP_ORDER.map((bucket) => {
                 const entries = groups === null ? [] : groups[bucket];
                 if (entries.length === 0) return null;
+                const headingId = `approvals-group-${bucket}`;
                 return (
-                  <section key={bucket} data-approval-group={bucket}>
-                    <h3 className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-faint">
+                  <section key={bucket} data-approval-group={bucket} aria-labelledby={headingId}>
+                    <h3
+                      id={headingId}
+                      className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-faint"
+                    >
                       {GROUP_LABEL[bucket]}
                     </h3>
                     <ul className="mt-1 space-y-1.5">
@@ -280,7 +301,8 @@ export function ApprovalQueueModal({
               <button
                 type="button"
                 onClick={onReload}
-                className="rounded-lg border border-rule bg-white px-3.5 py-1.5 text-[11.5px] font-semibold text-ink-soft hover:border-ink-faint"
+                disabled={busy || loading}
+                className="rounded-lg border border-rule bg-white px-3.5 py-1.5 text-[11.5px] font-semibold text-ink-soft hover:border-ink-faint disabled:opacity-40"
               >
                 Reload
               </button>

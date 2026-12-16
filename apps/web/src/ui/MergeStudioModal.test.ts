@@ -351,3 +351,38 @@ describe('the merge studio dialog', () => {
     expect(emptyMarkup).toContain('data-empty-state="true"');
   });
 });
+
+describe('the merge studio’s polished states', () => {
+  it('shows an honest empty state when there are no prototype branches', () => {
+    const markup = render({ branches: [] });
+    expect(markup).toContain('data-empty-state="true"');
+    expect(markup).toContain('No prototype branches to compose.');
+    expect(markup).not.toContain('data-merge-branch="source"');
+    expect(isDisabled(buttonTag(markup, 'data-merge-compose="true"'))).toBe(true);
+  });
+
+  it('does not claim there are no branches when the branch read failed', () => {
+    const markup = render({ branches: [], error: 'could not read the room branches' });
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain('The branches could not be read.');
+    expect(markup).not.toContain('No prototype branches to compose.');
+  });
+
+  it('keeps the select focus ring and labels each section group', () => {
+    const markup = render({ initialSelection: COMPLETE });
+    const select = /<select[^>]*data-merge-branch="source"[^>]*>/.exec(markup)?.[0] ?? '';
+    expect(select).not.toContain('outline-none');
+    expect(markup).toContain('aria-label="Branch A (frame) sections"');
+    expect(markup).toContain('aria-label="Branch B sections"');
+  });
+
+  it('announces the composed candidate status', () => {
+    const markup = render({
+      initialSelection: COMPLETE,
+      candidate: candidate(true),
+      run: composeRunView(checkRun(true)),
+    });
+    expect(markup).toContain('role="status"');
+    expect(markup).toContain('aria-live="polite"');
+  });
+});

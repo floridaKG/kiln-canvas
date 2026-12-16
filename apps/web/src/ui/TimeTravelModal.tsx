@@ -79,6 +79,7 @@ export function TimeTravelModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="time-travel-title"
+        aria-describedby="time-travel-readonly-note"
         tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
@@ -88,7 +89,11 @@ export function TimeTravelModal({
             <h2 id="time-travel-title" className="mt-1 font-display text-[20px] font-semibold leading-tight">
               Time travel
             </h2>
-            <p className="mt-1 font-mono text-[11px] text-ink-faint" data-time-travel-label="true">
+            <p
+              className="mt-1 font-mono text-[11px] text-ink-faint"
+              aria-live="polite"
+              data-time-travel-label="true"
+            >
               {scrubLabel(current, headSeq)}
             </p>
           </div>
@@ -104,6 +109,7 @@ export function TimeTravelModal({
 
         <div className="max-h-[68vh] overflow-y-auto px-6 py-4">
           <p
+            id="time-travel-readonly-note"
             className="rounded-lg bg-paper-deep px-3 py-2 text-[11px] leading-relaxed text-ink-soft"
             data-time-travel-readonly="true"
           >
@@ -125,10 +131,11 @@ export function TimeTravelModal({
               min={range.min}
               max={range.max}
               step={1}
-              value={seq}
+              value={current}
               onChange={(event) => onScrub(clampReplaySeq(Number(event.target.value), headSeq))}
               data-time-travel-scrubber="true"
               aria-label="Replay the room at an earlier revision"
+              aria-valuetext={scrubLabel(current, headSeq)}
               className="min-w-0 flex-1 accent-ink"
             />
             <button
@@ -145,6 +152,7 @@ export function TimeTravelModal({
           {error === null ? null : (
             <p
               className="mt-3 rounded-lg bg-danger-soft px-3 py-2 text-[11px] leading-relaxed text-danger"
+              role="alert"
               data-time-travel-error="true"
             >
               {error}
@@ -157,6 +165,8 @@ export function TimeTravelModal({
             ) : snapshot !== null ? (
               <div
                 className="h-[320px] w-full overflow-hidden rounded-lg border border-rule"
+                role="region"
+                aria-label={`Replay board at ${scrubLabel(current, headSeq)}`}
                 data-time-travel-board="true"
                 data-time-travel-seq={snapshot.seq}
               >

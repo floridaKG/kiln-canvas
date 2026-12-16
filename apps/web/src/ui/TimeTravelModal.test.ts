@@ -138,3 +138,25 @@ describe('the time travel dialog', () => {
     expect(markup).not.toContain('data-time-travel-board="true"');
   });
 });
+
+describe('the time travel dialog’s polished states', () => {
+  it('clamps the scrubber value and exposes the position as aria-valuetext', () => {
+    const markup = render({ headSeq: 12, seq: 99, snapshot: fixtureSnapshot() });
+    const scrubber = tag(markup, 'data-time-travel-scrubber="true"');
+    expect(scrubber).toContain('value="12"');
+    expect(scrubber).toContain('aria-valuetext="rev 12 of 12 · read-only"');
+  });
+
+  it('describes the dialog with the read-only note and labels the board region', () => {
+    const markup = render();
+    expect(markup).toContain('aria-describedby="time-travel-readonly-note"');
+    expect(markup).toContain('id="time-travel-readonly-note"');
+    expect(markup).toContain('role="region"');
+    expect(markup).toContain('aria-label="Replay board at rev 3 of 12 · read-only"');
+  });
+
+  it('announces replay errors as alerts', () => {
+    const markup = render({ error: 'replay at seq 9 was refused', snapshot: null });
+    expect(markup).toContain('role="alert"');
+  });
+});

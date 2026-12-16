@@ -98,7 +98,7 @@ function BranchPicker({
         value={value ?? ''}
         onChange={(event) => onChange(event.target.value)}
         data-merge-branch={side}
-        className="mt-1 w-full rounded-md border border-rule bg-white px-2.5 py-1.5 text-[11.5px] text-ink outline-none focus:border-ink"
+        className="mt-1 w-full rounded-md border border-rule bg-white px-2.5 py-1.5 text-[11.5px] text-ink focus:border-ink"
       >
         <option value="">Pick a branch</option>
         {options.map((option) => (
@@ -136,6 +136,7 @@ function SectionPicker({
     return (
       <p
         className="rounded-lg bg-danger-soft px-3 py-2 text-[11px] leading-relaxed text-danger"
+        role="alert"
         data-merge-sections-error="true"
       >
         {option.sectionsError}
@@ -154,7 +155,10 @@ function SectionPicker({
     );
   }
   return (
-    <ul className="space-y-1.5">
+    <ul
+      className="space-y-1.5"
+      aria-label={`${side === 'source' ? 'Branch A (frame)' : 'Branch B'} sections`}
+    >
       {option.sections.sections.map((section) => {
         const selected = selectedKeys.includes(section.key);
         return (
@@ -232,7 +236,12 @@ export function MergeStudioModal({
 
   const sourceInfo = sideInfoOf(sourceOption);
   const targetInfo = sideInfoOf(targetOption);
-  const blocker = composeBlocker({ source: sourceInfo, target: targetInfo, selection });
+  const blocker =
+    branches.length === 0
+      ? error !== null
+        ? 'branches unavailable'
+        : 'no prototype branches to compose'
+      : composeBlocker({ source: sourceInfo, target: targetInfo, selection });
   const outcome = candidate === null ? null : composeOutcome(candidate);
 
   const branchName = (branchId: string): string =>
@@ -268,6 +277,7 @@ export function MergeStudioModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="merge-studio-title"
+        aria-describedby="merge-studio-desc"
         tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
@@ -282,7 +292,7 @@ export function MergeStudioModal({
             >
               Compose a candidate from two branches
             </h2>
-            <p className="mt-1 text-[11px] text-ink-faint">
+            <p id="merge-studio-desc" className="mt-1 text-[11px] text-ink-faint">
               The candidate is measured and stored. Nothing here accepts it: a human accepts it
               through the existing decision path.
             </p>
@@ -301,6 +311,7 @@ export function MergeStudioModal({
           {error === null ? null : (
             <p
               className="mb-3 rounded-lg bg-danger-soft px-3 py-2 text-[11px] leading-relaxed text-danger"
+              role="alert"
               data-merge-error="true"
             >
               {error}
@@ -309,6 +320,19 @@ export function MergeStudioModal({
 
           {loading ? (
             <LoadingState label="Reading the room's branches" rows={3} />
+          ) : branches.length === 0 ? (
+            error !== null ? (
+              <EmptyState
+                tone="attention"
+                title="The branches could not be read."
+                body="Use Reload to ask the room again before composing anything."
+              />
+            ) : (
+              <EmptyState
+                title="No prototype branches to compose."
+                body="Branches appear once a prototype has a kept revision."
+              />
+            )
           ) : (
             <>
               <div className="grid grid-cols-2 gap-3">
@@ -369,6 +393,8 @@ export function MergeStudioModal({
                     </span>
                     <p
                       className="min-w-0 flex-1 text-[11.5px] font-semibold text-ink"
+                      role="status"
+                      aria-live="polite"
                       data-merge-outcome="true"
                     >
                       {outcome.message}
@@ -448,7 +474,7 @@ export function MergeStudioModal({
               <button
                 type="button"
                 onClick={onReload}
-                disabled={busy}
+                disabled={busy || loading}
                 className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft hover:border-ink-faint disabled:opacity-40"
               >
                 Reload

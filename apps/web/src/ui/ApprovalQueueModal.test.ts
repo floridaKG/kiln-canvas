@@ -537,3 +537,35 @@ describe('an agent-authored proposal names its agent, not only the sponsor', () 
     expect(markup).toContain('data-approval-author="agent:ags_alex01"');
   });
 });
+
+describe('the queue’s polished states', () => {
+  it('does not claim the queue is empty when the read failed', () => {
+    const markup = render({ error: 'the room refused the queue read: 403', queue: null });
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain('The approval queue could not be read.');
+    expect(markup).not.toContain('Nothing is waiting for your decision');
+  });
+
+  it('labels each group section by its heading', () => {
+    const queue = queueOf([
+      entryRaw({ proposal: proposalRaw({ id: 'prp_0801' }), card: cardRaw('Ready hero') }),
+    ]);
+    const markup = render({ queue });
+    expect(markup).toContain('aria-labelledby="approvals-group-ready"');
+    expect(markup).toContain('id="approvals-group-ready"');
+  });
+
+  it('disables Reload while the queue read is in flight', () => {
+    const markup = render({ loading: true });
+    const reload = /<button[^>]*>Reload<\/button>/.exec(markup)?.[0] ?? '';
+    expect(reload).toContain('disabled=""');
+  });
+
+  it('marks the dialog busy while a batch accept is in flight', () => {
+    const queue = queueOf([
+      entryRaw({ proposal: proposalRaw({ id: 'prp_0802' }), card: cardRaw('Ready hero') }),
+    ]);
+    const markup = render({ queue, busy: true });
+    expect(markup).toMatch(/<div[^>]*role="dialog"[^>]*aria-busy="true"/);
+  });
+});

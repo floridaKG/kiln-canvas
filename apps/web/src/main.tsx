@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
 import App from './App';
-import { SharePreviewApp, sharePreviewFor } from './ui/SharePreviewApp';
+import { SharePreviewApp } from './ui/SharePreviewApp';
+import { sharePreviewFor } from './room/previewClient';
 
 const container = document.getElementById('root');
 if (container === null) {

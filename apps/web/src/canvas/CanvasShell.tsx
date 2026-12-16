@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -91,13 +91,19 @@ function CanvasInner({
     ],
   );
 
+  // Selection is owned by the page (`selectedId`), so the node flag is derived from
+  // it. React Flow v12 is controlled for selection: it reports a click as a `select`
+  // change and expects the new `nodes` to carry the flag, or its internal selection
+  // stays empty and the inspector clears itself.
   const nodes = useMemo(
     () =>
       serverNodes.map((node) => {
         const drag = dragPositions[node.id];
-        return drag === undefined ? node : { ...node, position: drag };
+        const selected = node.id === selectedId;
+        const withDrag = drag === undefined ? node : { ...node, position: drag };
+        return (withDrag.selected === true) === selected ? withDrag : { ...withDrag, selected };
       }),
-    [serverNodes, dragPositions],
+    [serverNodes, dragPositions, selectedId],
   );
 
   // The room's typed edges, drawn as themselves. An edge to a card this tab has not
@@ -112,24 +118,44 @@ function CanvasInner({
     [snapshot.data.edges, snapshot.data.cards],
   );
 
+  // React Flow re-runs its selection listener whenever `onSelectionChange` changes
+  // identity, and hands it the current internal selection. Reading the page state
+  // through refs keeps the handler stable, so selecting a card cannot echo back as
+  // an empty selection and clear itself.
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+
   const onNodesChange: OnNodesChange<CardNode> = useCallback((changes) => {
     const moves: Record<string, XYPosition> = {};
+    let selectedIds: string[] | null = null;
     for (const change of changes) {
       if (change.type === 'position' && change.position !== undefined) {
         moves[change.id] = change.position;
+      } else if (change.type === 'select') {
+        selectedIds ??= [];
+        if (change.selected) selectedIds.push(change.id);
       }
     }
     if (Object.keys(moves).length > 0) {
       setDragPositions((current) => ({ ...current, ...moves }));
     }
+    if (selectedIds === null) return;
+    // A click or keyboard pick deselects every other card, so the changes carry
+    // exactly one selected id; an empty set is the board being cleared. A marquee
+    // over several cards leaves the single-card inspector alone.
+    if (selectedIds.length === 1) {
+      const only = selectedIds[0];
+      if (only !== undefined && only !== selectedIdRef.current) onSelectRef.current(only);
+    } else if (selectedIds.length === 0 && selectedIdRef.current !== null) {
+      onSelectRef.current(null);
+    }
   }, []);
 
-  const onNodeClick: NodeMouseHandler<CardNode> = useCallback(
-    (_event, node) => {
-      onSelect(node.id);
-    },
-    [onSelect],
-  );
+  const onNodeClick: NodeMouseHandler<CardNode> = useCallback((_event, node) => {
+    onSelectRef.current(node.id);
+  }, []);
 
   /**
    * Keyboard selection arrives through React Flow's own store, not through
@@ -143,11 +169,11 @@ function CanvasInner({
     ({ nodes: selected }: { nodes: CardNode[] }) => {
       const only = selected.length === 1 ? selected[0] : undefined;
       const next = only?.id ?? null;
-      if (next === selectedId) return;
+      if (next === selectedIdRef.current) return;
       if (next === null && selected.length > 1) return;
-      onSelect(next);
+      onSelectRef.current(next);
     },
-    [onSelect, selectedId],
+    [],
   );
 
   const onNodeDragStop = useCallback(
@@ -163,7 +189,7 @@ function CanvasInner({
     [actions],
   );
 
-  const onPaneClick = useCallback(() => onSelect(null), [onSelect]);
+  const onPaneClick = useCallback(() => onSelectRef.current(null), []);
 
   return (
     <SemanticZoomContext.Provider value={{ tier: tierFromZoom, zoom: flowZoom }}>

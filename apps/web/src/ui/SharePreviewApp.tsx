@@ -3,9 +3,7 @@ import type { PinComment, PrototypeCard, Sponsor } from '@kiln/protocol';
 import {
   fetchCardPreview,
   fetchShareIdentity,
-  parsePreviewPath,
   pinPreviewComment,
-  readShareToken,
   type CardPreview,
   type PreviewFailure,
   type PreviewLink,
@@ -651,18 +649,4 @@ export function SharePreviewApp({
       </aside>
     </div>
   );
-}
-
-/**
- * The route half: whether a location is a share preview, and if so the page for it.
- * Kept here so `main.tsx` stays a one-line dispatcher and every rule about what a
- * preview link is lives in one module.
- */
-export function sharePreviewFor(href: string): { link: PreviewLink; token: string } | null {
-  const url = new URL(href, 'http://preview.kiln.local');
-  const link = parsePreviewPath(url.pathname);
-  if (link === null) return null;
-  const token = readShareToken(url.hash) ?? readShareToken(url.search);
-  if (token === null) return null;
-  return { link, token };
 }

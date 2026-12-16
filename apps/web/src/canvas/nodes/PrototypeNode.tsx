@@ -159,7 +159,7 @@ function PinOverlay({
           tabIndex={0}
           className="absolute inset-0 cursor-crosshair"
           title="Click anywhere to pin a comment"
-          aria-label="Place a pin comment on the prototype"
+          aria-label="Pin comment surface"
         />
       ) : null}
     </>

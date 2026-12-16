@@ -363,6 +363,53 @@ describe('cherry-pick synthesize', () => {
     expect(JSON.stringify(response.body)).toContain('#does-not-exist');
   });
 
+  it('resolves the race loop from the fork card when the merge target has none', async () => {
+    const target = await createCard(server, fixture, targetPrototype);
+    const fork = await createCard(server, fixture, cleanSource, { x: 520, y: 80, zIndex: 2 });
+    const targetRevision = await firstRevisionOf(target.id);
+    const forkRevision = await firstRevisionOf(fork.id);
+    // The race loop lives on the fork card: the canvas forks a sibling prototype,
+    // races it, then merges the fork's kept revision back into the target card.
+    const created = expectStatus(
+      await api<CreatedLoopResponse>(server, 'POST', `/rooms/${fixture.roomId}/loops`, {
+        token: fixture.ownerToken,
+        body: {
+          objectId: fork.id,
+          metricName: 'check-pass-rate',
+          direction: 'maximize',
+          iterationBudget: 4,
+        },
+      }),
+      201,
+    );
+    const request = expectStatus(
+      await api<CherryPickRequest>(server, 'POST', `/rooms/${fixture.roomId}/merges`, {
+        token: fixture.ownerToken,
+        body: {
+          sourceObjectId: fork.id,
+          sourceRevisionId: forkRevision.revisionId,
+          targetObjectId: target.id,
+          targetRevisionId: targetRevision.revisionId,
+          parts: [proofPart],
+        },
+      }),
+      201,
+    );
+
+    const result = await synthesize(request);
+    expect(result.run.status).toBe('passed');
+    // The suite came from the fork card's race loop, not from the loopless target.
+    expect(result.run.suiteId).toBe(created.loop.suiteId);
+    expect(result.candidateRevisionId).toBe(result.revision.revisionId);
+    expect(result.merge.candidateRevisionId).toBe(result.revision.revisionId);
+    expect(result.merge.status).toBe('synthesized');
+    expect(result.merge.conflict).toBe('none');
+    if (result.revision.payload.type !== 'prototype') {
+      throw new Error('the candidate should carry prototype source');
+    }
+    expect(result.revision.payload.source.html).toContain('id="proof"');
+  });
+
   it('refuses to fuse a merge whose target is not a prototype', async () => {
     const merge = await mergeFixture();
     const tasks = await createCard(server, fixture, tasksContent, { x: 300, y: 400, zIndex: 4 });

@@ -50,6 +50,7 @@ function CanvasInner({
   selectedId,
   onSelect,
   compileFor,
+  readOnly = false,
 }: {
   snapshot: RoomStoreSnapshot;
   actions: RoomActions;
@@ -58,6 +59,8 @@ function CanvasInner({
   selectedId: string | null;
   onSelect: (cardId: string | null) => void;
   compileFor: ((card: Card) => (() => Promise<CompileCacheEntry>) | null) | null;
+  /** A replay board: cards stay selectable but never move. */
+  readOnly?: boolean;
 }) {
   const { zoom: flowZoom } = useViewport();
   const tierFromZoom = semanticZoomTier(flowZoom);
@@ -127,31 +130,34 @@ function CanvasInner({
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
 
-  const onNodesChange: OnNodesChange<CardNode> = useCallback((changes) => {
-    const moves: Record<string, XYPosition> = {};
-    let selectedIds: string[] | null = null;
-    for (const change of changes) {
-      if (change.type === 'position' && change.position !== undefined) {
-        moves[change.id] = change.position;
-      } else if (change.type === 'select') {
-        selectedIds ??= [];
-        if (change.selected) selectedIds.push(change.id);
+  const onNodesChange: OnNodesChange<CardNode> = useCallback(
+    (changes) => {
+      const moves: Record<string, XYPosition> = {};
+      let selectedIds: string[] | null = null;
+      for (const change of changes) {
+        if (change.type === 'position' && change.position !== undefined) {
+          if (!readOnly) moves[change.id] = change.position;
+        } else if (change.type === 'select') {
+          selectedIds ??= [];
+          if (change.selected) selectedIds.push(change.id);
+        }
       }
-    }
-    if (Object.keys(moves).length > 0) {
-      setDragPositions((current) => ({ ...current, ...moves }));
-    }
-    if (selectedIds === null) return;
-    // A click or keyboard pick deselects every other card, so the changes carry
-    // exactly one selected id; an empty set is the board being cleared. A marquee
-    // over several cards leaves the single-card inspector alone.
-    if (selectedIds.length === 1) {
-      const only = selectedIds[0];
-      if (only !== undefined && only !== selectedIdRef.current) onSelectRef.current(only);
-    } else if (selectedIds.length === 0 && selectedIdRef.current !== null) {
-      onSelectRef.current(null);
-    }
-  }, []);
+      if (Object.keys(moves).length > 0) {
+        setDragPositions((current) => ({ ...current, ...moves }));
+      }
+      if (selectedIds === null) return;
+      // A click or keyboard pick deselects every other card, so the changes carry
+      // exactly one selected id; an empty set is the board being cleared. A marquee
+      // over several cards leaves the single-card inspector alone.
+      if (selectedIds.length === 1) {
+        const only = selectedIds[0];
+        if (only !== undefined && only !== selectedIdRef.current) onSelectRef.current(only);
+      } else if (selectedIds.length === 0 && selectedIdRef.current !== null) {
+        onSelectRef.current(null);
+      }
+    },
+    [readOnly],
+  );
 
   const onNodeClick: NodeMouseHandler<CardNode> = useCallback((_event, node) => {
     onSelectRef.current(node.id);
@@ -178,6 +184,7 @@ function CanvasInner({
 
   const onNodeDragStop = useCallback(
     (_event: unknown, node: CardNode) => {
+      if (readOnly) return;
       actions.moveCard(node.id, node.position.x, node.position.y);
       setDragPositions((current) => {
         if (!(node.id in current)) return current;
@@ -186,7 +193,7 @@ function CanvasInner({
         return next;
       });
     },
-    [actions],
+    [actions, readOnly],
   );
 
   const onPaneClick = useCallback(() => onSelectRef.current(null), []);
@@ -208,7 +215,7 @@ function CanvasInner({
           fitViewOptions={{ padding: 0.18, maxZoom: 1.1 }}
           minZoom={0.2}
           maxZoom={2}
-          nodesDraggable
+          nodesDraggable={!readOnly}
           nodesConnectable={false}
           elementsSelectable
           panOnScroll={false}
@@ -250,6 +257,8 @@ export function CanvasShell(props: {
   selectedId: string | null;
   onSelect: (cardId: string | null) => void;
   compileFor: ((card: Card) => (() => Promise<CompileCacheEntry>) | null) | null;
+  /** A replay board: cards stay selectable but never move. */
+  readOnly?: boolean;
 }) {
   return (
     <ReactFlowProvider>

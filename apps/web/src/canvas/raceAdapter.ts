@@ -9,7 +9,6 @@ import type {
   Revision,
   RevisionId,
   RoomId,
-  SharedRevisionPayload,
   Trial,
   Variant,
 } from '@kiln/protocol';
@@ -17,13 +16,10 @@ import { RoomApi } from '../room/roomApi';
 
 /**
  * The only module that knows how race and synthesize are spelled on the wire.
- *
- * As of `main` b6b473e the room lane serves `POST /loops`, `POST /loops/:id/trials`,
- * `POST /merges` and `POST /merges/:id/accept`; it does **not** yet serve
- * `POST /loops/:id/race` or `POST /merges/:id/synthesize` (L08a, room lane). Until
- * that SHA lands, racing is composed here from the routes that do exist and
- * synthesizing is a local candidate build the human still has to accept. When the
- * real routes ship, this file changes and nothing else does.
+ * Racing runs one trial per variant through `POST /loops/:id/trials`; synthesizing
+ * asks the authority's own generator and check suite to compose and measure the
+ * candidate through `POST /merges/:id/synthesize`. Nothing here builds a candidate
+ * locally or invents a score.
  */
 export interface RaceRequest {
   loopId: string;
@@ -41,15 +37,20 @@ export interface RaceResult {
 }
 
 export interface SynthesizeRequest {
-  /** The merge row created by `createMerge`; there is no merge read route to re-fetch it. */
+  /** The merge row created by `createMerge`; the server composes its candidate. */
   merge: CherryPickRequest;
-  candidate: SharedRevisionPayload;
+  /** Optional loop whose suite measures the candidate; defaults to the target's latest. */
+  loopId?: string;
 }
 
 export interface SynthesizeResult {
   merge: CherryPickRequest;
-  /** The candidate the human is being asked to accept. */
-  candidate: SharedRevisionPayload;
+  branch: Branch;
+  /** The stored candidate revision, or null when the checks ran red. */
+  candidateRevisionId: RevisionId | null;
+  /** The attempt revision the server stored, even when its checks ran red. */
+  revision: Revision;
+  run: CheckRun;
 }
 
 export interface RaceSurface {
@@ -67,12 +68,13 @@ export interface RaceSurface {
     parts: MergePart[];
   }): Promise<CherryPickRequest>;
   synthesize(request: SynthesizeRequest): Promise<SynthesizeResult>;
-  accept(mergeId: string, candidate: SharedRevisionPayload): Promise<CherryPickRequest>;
+  /** Promotes the merge's server-composed candidate; the client sends no content. */
+  accept(mergeId: string): Promise<CherryPickRequest>;
 }
 
 /**
  * Today's backend: one trial per variant through `POST /loops/:id/trials`, and a
- * cherry-pick whose candidate is built from the winning revision's rendered source.
+ * cherry-pick whose candidate is composed and measured by the authority.
  */
 export class TrialRaceSurface implements RaceSurface {
   readonly backend = 'trials' as const;
@@ -124,15 +126,15 @@ export class TrialRaceSurface implements RaceSurface {
     return this.api.createMerge(input);
   }
 
-  async synthesize(request: SynthesizeRequest): Promise<SynthesizeResult> {
-    // The server holds no synthesizer yet, so the candidate is the caller's build
-    // and is only recorded when a human accepts it. Nothing is composed here that
-    // the accept step would then claim came from the server.
-    return { merge: request.merge, candidate: request.candidate };
+  synthesize(request: SynthesizeRequest): Promise<SynthesizeResult> {
+    return this.api.synthesizeMerge(
+      String(request.merge.id),
+      request.loopId === undefined ? {} : { loopId: request.loopId },
+    );
   }
 
-  accept(mergeId: string, candidate: SharedRevisionPayload): Promise<CherryPickRequest> {
-    return this.api.acceptMerge(mergeId, candidate);
+  accept(mergeId: string): Promise<CherryPickRequest> {
+    return this.api.acceptMerge(mergeId);
   }
 }
 

@@ -20,7 +20,7 @@ import {
   type ConnectedAgentRow,
 } from './room/agents';
 import { CanvasShell } from './canvas/CanvasShell';
-import { presenceLabel, type CausalState } from './canvas/projection';
+import { presenceLabel, revisionHasCompilableSource, type CausalState } from './canvas/projection';
 import type { RoomActions } from './canvas/context';
 import { LocalHubTransport } from './room/localHubTransport';
 import { RoomStore } from './room/roomStore';
@@ -32,7 +32,7 @@ import { BindingBar } from './canvas/BindingBar';
 import { bindSelection, bindingStatus, type SelectionBinding } from './canvas/binding';
 import { createRaceSurface } from './canvas/raceAdapter';
 import { RevisionId } from '@kiln/protocol';
-import { bestTrial, type RaceTrial } from './canvas/race';
+import type { RaceTrial } from './canvas/race';
 import { RoomApi, RoomApiError } from './room/roomApi';
 import { forkAndRace, synthesize } from './room/fork';
 import { buildVariantTree } from './canvas/variantTree';
@@ -45,6 +45,22 @@ import { HistoryModal } from './ui/HistoryModal';
 import { CompareModal } from './ui/CompareModal';
 import { AttentionInbox } from './ui/AttentionInbox';
 import { RippleDraftModal, type RippleDraft } from './ui/RippleDraftModal';
+import {
+  MergeStudioModal,
+  type MergeBranchOption,
+  type MergeStudioSelection,
+} from './ui/MergeStudioModal';
+import { TimeTravelModal } from './ui/TimeTravelModal';
+import { ApprovalQueueModal } from './ui/ApprovalQueueModal';
+import {
+  composeParts,
+  composeRunView,
+  mergeRequestFor,
+  type ComposeRunView,
+  type ComposeSideInfo,
+} from './canvas/mergeStudio';
+import { clampReplaySeq } from './canvas/replay';
+import type { AcceptApprovalsResponse, ApprovalQueue } from './canvas/approvals';
 import { LoadingState } from './ui/states';
 import {
   forwardRippleRequest,
@@ -64,7 +80,16 @@ import {
   type ComparePair,
 } from './canvas/compare';
 import type { CardHistory, CompareQuery } from './room/roomApi';
-import type { CompareResult, Proposal as ProposalValue, StaleBaseConflict } from '@kiln/protocol';
+import type {
+  Branch,
+  CompareResult,
+  ComposeSectionsResponse,
+  Proposal as ProposalValue,
+  PrototypeSectionIndex,
+  Revision,
+  RoomSnapshot,
+  StaleBaseConflict,
+} from '@kiln/protocol';
 import type { StaleSides } from './canvas/promotion';
 import { useMountEffect } from './lib/useMountEffect';
 import { CompileCache } from './canvas/compileCache';
@@ -262,6 +287,35 @@ export default function App() {
     busy: boolean;
     error: string | null;
   } | null>(null);
+  // The Merge Studio: branches are read from the authority when it opens, and each
+  // picked branch's kept revision is asked for its sections once.
+  const [mergeStudio, setMergeStudio] = useState<{
+    open: boolean;
+    branches: Branch[] | null;
+    sections: Readonly<Record<string, { index: PrototypeSectionIndex | null; loading: boolean; error: string | null }>>;
+    loading: boolean;
+    error: string | null;
+    busy: boolean;
+    candidate: ComposeSectionsResponse | null;
+    run: ComposeRunView | null;
+  }>({ open: false, branches: null, sections: {}, loading: false, error: null, busy: false, candidate: null, run: null });
+  // The Time-Travel scrubber reads a replay snapshot per sequence; it never writes.
+  const [timeTravel, setTimeTravel] = useState<{
+    open: boolean;
+    seq: number;
+    snapshot: RoomSnapshot | null;
+    loading: boolean;
+    error: string | null;
+  }>({ open: false, seq: 0, snapshot: null, loading: false, error: null });
+  // The approval queue: the room orders the rows and answers every refusal itself.
+  const [approvalPanel, setApprovalPanel] = useState<{
+    open: boolean;
+    queue: ApprovalQueue | null;
+    loading: boolean;
+    error: string | null;
+    busy: boolean;
+    outcome: AcceptApprovalsResponse | null;
+  }>({ open: false, queue: null, loading: false, error: null, busy: false, outcome: null });
 
   const data = snapshot.data;
   const selectedCard = data.cards.find((card) => card.id === selectedId) ?? null;
@@ -323,7 +377,7 @@ export default function App() {
         (best, revision) => (best === null || revision.seq > best.seq ? revision : best),
         null,
       );
-      if (head === null) return null;
+      if (head === null || !revisionHasCompilableSource(head)) return null;
       const revision = head;
       return () => compileCache.get(revision);
     };
@@ -653,18 +707,28 @@ export default function App() {
     setRace((state) => ({ ...state, busy: true, error: null }));
     try {
       if (surface === null) return;
-      const { mergeId } = await synthesize({
+      const result = await synthesize({
         api,
         surface,
         forkCard,
         winner,
         targetCard: card,
         targetRevision,
-        parts: [{ selector: 'body', granularity: 'section', label: 'whole prototype' }],
       });
-      setPendingMerge({ id: mergeId, winnerLabel: winner.variant.label });
+      if (result.candidateRevisionId === null || result.candidate === null) {
+        const failed = result.run.results.filter((entry) => entry.status === 'failed').length;
+        setPendingMerge(null);
+        setRace((state) => ({
+          ...state,
+          busy: false,
+          error: `synthesis ran its checks red (${failed} failed of ${result.run.results.length}); nothing is ready to accept`,
+        }));
+        return;
+      }
+      setPendingMerge({ id: result.mergeId, winnerLabel: winner.variant.label });
       setRace((state) => ({ ...state, busy: false }));
     } catch (error) {
+      setPendingMerge(null);
       setRace((state) => ({
         ...state,
         busy: false,
@@ -673,18 +737,16 @@ export default function App() {
     }
   };
 
-  const runAccept = async (winner: RaceTrial) => {
+  /**
+   * Promotes the candidate the server composed for this merge. The request carries
+   * no content: the winning revision is already stored server-side and the merge
+   * names it, so the client only names the merge it is accepting.
+   */
+  const runAccept = async () => {
     if (api === null || pendingMerge === null) return;
-    const produced = winner.trial.outcome;
-    if (produced.outcome !== 'keep') return;
-    const revision = data.revisions.find((entry) => entry.revisionId === produced.producedRevisionId);
-    if (revision === undefined) {
-      setRace((state) => ({ ...state, error: 'the winning revision is not in the snapshot yet' }));
-      return;
-    }
     setRace((state) => ({ ...state, busy: true, error: null }));
     try {
-      await api.acceptMerge(pendingMerge.id, revision.payload);
+      await api.acceptMerge(pendingMerge.id);
       setPendingMerge(null);
       setRace((state) => ({ ...state, busy: false }));
     } catch (error) {
@@ -1009,6 +1071,210 @@ export default function App() {
     }
   };
 
+  const loadMergeBranches = async () => {
+    if (api === null) return;
+    setMergeStudio((state) => ({ ...state, loading: true, error: null }));
+    try {
+      const branches = await api.branches();
+      setMergeStudio((state) => ({ ...state, branches, loading: false }));
+    } catch (error) {
+      setMergeStudio((state) => ({
+        ...state,
+        loading: false,
+        error: error instanceof Error ? error.message : 'could not read the room branches',
+      }));
+    }
+  };
+
+  const openMergeStudio = () => {
+    setMergeStudio({
+      open: true,
+      branches: null,
+      sections: {},
+      loading: true,
+      error: null,
+      busy: false,
+      candidate: null,
+      run: null,
+    });
+    void loadMergeBranches();
+  };
+
+  /** Reads one picked branch's kept revision sections, once per branch id. */
+  const loadMergeSections = async (branchId: string) => {
+    if (api === null) return;
+    const branch = mergeStudio.branches?.find((candidate) => candidate.id === branchId);
+    if (branch === undefined) return;
+    setMergeStudio((state) => ({
+      ...state,
+      sections: { ...state.sections, [branchId]: { index: null, loading: true, error: null } },
+    }));
+    try {
+      const index = await api.sections(branch.objectId, branch.headRevisionId);
+      setMergeStudio((state) => ({
+        ...state,
+        sections: { ...state.sections, [branchId]: { index, loading: false, error: null } },
+      }));
+    } catch (error) {
+      setMergeStudio((state) => ({
+        ...state,
+        sections: {
+          ...state.sections,
+          [branchId]: {
+            index: null,
+            loading: false,
+            error: error instanceof Error ? error.message : 'could not read this revision\'s sections',
+          },
+        },
+      }));
+    }
+  };
+
+  /** Creates the merge row the room requires, then composes and measures the candidate. */
+  const runCompose = async (input: {
+    source: ComposeSideInfo;
+    target: ComposeSideInfo;
+    selection: MergeStudioSelection;
+  }) => {
+    if (api === null) return;
+    setMergeStudio((state) => ({ ...state, busy: true, error: null }));
+    try {
+      const merge = await api.createMerge(mergeRequestFor({ source: input.source, target: input.target }));
+      const response = await api.composeSections(merge.id, {
+        parts: composeParts({ source: input.source, target: input.target, selection: input.selection }),
+      });
+      setMergeStudio((state) => ({
+        ...state,
+        busy: false,
+        candidate: response,
+        run: composeRunView(response.run),
+      }));
+    } catch (error) {
+      setMergeStudio((state) => ({
+        ...state,
+        busy: false,
+        error: error instanceof Error ? error.message : 'the compose was refused',
+      }));
+    }
+  };
+
+  const mergeBranchOptions: MergeBranchOption[] = (mergeStudio.branches ?? [])
+    .map((branch) => {
+      const card = data.cards.find((candidate) => candidate.id === branch.objectId);
+      const revision =
+        data.revisions.find((candidate) => candidate.revisionId === branch.headRevisionId) ?? null;
+      const sectionState = mergeStudio.sections[branch.id];
+      return {
+        branch,
+        cardTitle: card?.title ?? branch.objectId,
+        revision,
+        sections: sectionState?.index ?? null,
+        sectionsLoading: sectionState?.loading ?? false,
+        sectionsError: sectionState?.error ?? null,
+        prototype: card === undefined || card.type === 'prototype',
+      };
+    })
+    .filter((option) => option.prototype)
+    .map(({ prototype: _prototype, ...option }) => option);
+
+  /** Reads the room as of one sequence; only ever a GET, so scrubbing writes nothing. */
+  const loadReplay = async (seq: number) => {
+    if (api === null) return;
+    setTimeTravel((state) => ({ ...state, seq, loading: true, error: null }));
+    try {
+      const snapshot = await api.replay(seq);
+      setTimeTravel((state) =>
+        state.seq === seq ? { ...state, snapshot, loading: false } : state,
+      );
+    } catch (error) {
+      setTimeTravel((state) =>
+        state.seq === seq
+          ? {
+              ...state,
+              snapshot: null,
+              loading: false,
+              error: error instanceof Error ? error.message : 'could not read the room at that revision',
+            }
+          : state,
+      );
+    }
+  };
+
+  /** One stable compiler for replayed revisions: compiling is a read, never a write. */
+  const replayCompiler = useMemo(
+    () => (compileCache === null ? undefined : (revision: Revision) => compileCache.get(revision)),
+    [compileCache],
+  );
+
+  const openTimeTravel = () => {
+    const start = clampReplaySeq(data.seq, data.seq);
+    setTimeTravel({ open: true, seq: start, snapshot: null, loading: true, error: null });
+    void loadReplay(start);
+  };
+
+  const scrubReplay = (seq: number) => {
+    void loadReplay(clampReplaySeq(seq, data.seq));
+  };
+
+  const loadApprovals = async () => {
+    if (api === null) return;
+    setApprovalPanel((state) => ({ ...state, loading: true, error: null }));
+    try {
+      const queue = await api.approvals();
+      setApprovalPanel((state) => ({ ...state, queue, loading: false }));
+    } catch (error) {
+      setApprovalPanel((state) => ({
+        ...state,
+        loading: false,
+        error: error instanceof Error ? error.message : 'could not read the approval queue',
+      }));
+    }
+  };
+
+  const openApprovals = () => {
+    setApprovalPanel({
+      open: true,
+      queue: null,
+      loading: true,
+      error: null,
+      busy: false,
+      outcome: null,
+    });
+    void loadApprovals();
+  };
+
+  /**
+   * Accepts the passing subset the modal named. The room answers what landed and why
+   * the rest stayed; the queue is re-read so the accepted rows leave the backlog.
+   */
+  const runAcceptApprovals = async (proposalIds: readonly string[]) => {
+    if (api === null) return;
+    setApprovalPanel((state) => ({ ...state, busy: true, error: null }));
+    try {
+      const outcome = await api.acceptApprovals(proposalIds);
+      setApprovalPanel((state) => ({ ...state, outcome }));
+      try {
+        const queue = await api.approvals();
+        setApprovalPanel((state) => ({ ...state, busy: false, queue }));
+      } catch (reloadError) {
+        setApprovalPanel((state) => ({
+          ...state,
+          busy: false,
+          error:
+            reloadError instanceof Error
+              ? reloadError.message
+              : 'the accept landed but the queue could not be re-read',
+        }));
+      }
+    } catch (error) {
+      setApprovalPanel((state) => ({
+        ...state,
+        busy: false,
+        error: error instanceof Error ? error.message : 'the accept was refused',
+      }));
+    }
+  };
+
   // An invite link opens here and nowhere else: this browser holds no identity yet,
   // so there is no board to show and nothing to mint until it names itself.
   if (boot.phase === 'join' && boot.invite !== null) {
@@ -1084,6 +1350,36 @@ export default function App() {
               setInvitePanel({ open: true, busy: false, error: null, issued: null })
             }
           />
+          <button
+            type="button"
+            onClick={openApprovals}
+            disabled={api === null}
+            data-open-approvals="true"
+            title="Proposals waiting for your decision, ordered by check status"
+            className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint disabled:opacity-40"
+          >
+            Approvals
+          </button>
+          <button
+            type="button"
+            onClick={openMergeStudio}
+            disabled={api === null}
+            data-open-merge-studio="true"
+            title="Compose a candidate from chosen sections of two branches"
+            className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint disabled:opacity-40"
+          >
+            Merge studio
+          </button>
+          <button
+            type="button"
+            onClick={openTimeTravel}
+            disabled={api === null}
+            data-open-time-travel="true"
+            title="Replay the room at an earlier revision, read-only"
+            className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint disabled:opacity-40"
+          >
+            Time travel
+          </button>
           <button
             type="button"
             onClick={openAgentDialog}
@@ -1207,10 +1503,7 @@ export default function App() {
                     }
                     onFork={() => void runFork(selectedCard)}
                     onSynthesize={(winner) => void runSynthesize(selectedCard, winner)}
-                    onAccept={() => {
-                      const winner = bestTrial(race.trials);
-                      if (winner !== null) void runAccept(winner);
-                    }}
+                    onAccept={() => void runAccept()}
                     pendingMerge={pendingMerge}
                     targetRevision={headOf(selectedCard.id)}
                   />
@@ -1361,6 +1654,61 @@ export default function App() {
           onReload={() => {
             if (comparePanel.query !== null) void loadCompare(comparePanel.query);
           }}
+        />
+      ) : null}
+
+      {mergeStudio.open ? (
+        <MergeStudioModal
+          branches={mergeBranchOptions}
+          loading={mergeStudio.loading}
+          error={mergeStudio.error}
+          busy={mergeStudio.busy}
+          candidate={mergeStudio.candidate}
+          run={mergeStudio.run}
+          onLoadSections={(branchId) => void loadMergeSections(branchId)}
+          onCompose={(input) => void runCompose(input)}
+          onClose={() => setMergeStudio((state) => ({ ...state, open: false }))}
+          onReload={() => void loadMergeBranches()}
+        />
+      ) : null}
+
+      {timeTravel.open ? (
+        <TimeTravelModal
+          headSeq={data.seq}
+          seq={timeTravel.seq}
+          snapshot={timeTravel.snapshot}
+          loading={timeTravel.loading}
+          error={timeTravel.error}
+          compileRevision={replayCompiler}
+          onScrub={scrubReplay}
+          onClose={() =>
+            setTimeTravel({ open: false, seq: 0, snapshot: null, loading: false, error: null })
+          }
+        />
+      ) : null}
+
+      {approvalPanel.open ? (
+        <ApprovalQueueModal
+          queue={approvalPanel.queue}
+          loading={approvalPanel.loading}
+          error={approvalPanel.error}
+          gate={promotionGate(data.session, 'approve')}
+          busy={approvalPanel.busy}
+          outcome={approvalPanel.outcome}
+          sponsors={data.sponsors}
+          agentLabels={data.agentLabels}
+          onReload={() => void loadApprovals()}
+          onAccept={(ids) => void runAcceptApprovals(ids)}
+          onClose={() =>
+            setApprovalPanel({
+              open: false,
+              queue: null,
+              loading: false,
+              error: null,
+              busy: false,
+              outcome: null,
+            })
+          }
         />
       ) : null}
 

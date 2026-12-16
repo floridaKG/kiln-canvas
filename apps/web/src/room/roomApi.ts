@@ -9,10 +9,16 @@ import {
   CompareResult,
   Decision as DecisionSchema,
   ErrorEnvelope,
+  LoopId,
   ObjectId,
   Proposal as ProposalSchema,
+  ProposalId,
+  PrototypeSectionIndex,
+  ComposeSectionsBody,
+  ComposeSectionsResponse,
   Revision,
   RevisionId,
+  RoomSnapshot,
   RoomState as RoomStateSchema,
   type JsonValue,
   RippleResponse,
@@ -34,6 +40,12 @@ import {
   type StaleBaseConflict,
 } from '@kiln/protocol';
 import type { LoopFrontier } from '../canvas/frontier';
+import {
+  parseAcceptApprovals,
+  parseApprovalQueue,
+  type AcceptApprovalsResponse,
+  type ApprovalQueue,
+} from '../canvas/approvals';
 import kilnRuntimeUrl from 'virtual:kiln-runtime-url';
 
 /** The result of compiling one prototype revision, for a frame to mount or report. */
@@ -186,9 +198,16 @@ export class RoomApi {
     return CardSchema.parse(await this.call('POST', `/rooms/${this.roomId}/cards`, input));
   }
 
-  async snapshot(): Promise<{ revisions: Revision[]; cards: Card[] }> {
-    const body = await this.call<{ revisions: unknown[]; cards: unknown[] }>('GET', `/rooms/${this.roomId}`);
-    return { revisions: Revision.array().parse(body.revisions), cards: CardSchema.array().parse(body.cards) };
+  async snapshot(): Promise<{ revisions: Revision[]; cards: Card[]; loops: AutoresearchLoop[] }> {
+    const body = await this.call<{ revisions: unknown[]; cards: unknown[]; loops?: unknown[] }>(
+      'GET',
+      `/rooms/${this.roomId}`,
+    );
+    return {
+      revisions: Revision.array().parse(body.revisions),
+      cards: CardSchema.array().parse(body.cards),
+      loops: LoopSchema.array().parse(body.loops ?? []),
+    };
   }
 
   /**
@@ -352,9 +371,33 @@ export class RoomApi {
     return CherryPickRequest.parse(await this.call('POST', `/rooms/${this.roomId}/merges`, input));
   }
 
-  async acceptMerge(mergeId: string, candidate: SharedRevisionPayload): Promise<CherryPickRequest> {
+  /**
+   * Asks the authority to compose and measure the merge's candidate. The body names
+   * only an optional loop; the source content comes from the merge row and the
+   * server's own generator, never from the client.
+   */
+  async synthesizeMerge(
+    mergeId: string,
+    input: { loopId?: string } = {},
+  ): Promise<SynthesizeMergeResponse> {
+    const body = input.loopId === undefined ? {} : { loopId: LoopId.parse(input.loopId) };
+    return parseSynthesizeResponse(
+      await this.call<unknown>(
+        'POST',
+        `/rooms/${this.roomId}/merges/${mergeId}/synthesize`,
+        body,
+      ),
+    );
+  }
+
+  /**
+   * Promotes the merge's server-composed candidate. The body is empty on purpose:
+   * the authority refuses any content, so a client can never claim the candidate
+   * it promotes, and a human is the only caller the server accepts.
+   */
+  async acceptMerge(mergeId: string): Promise<CherryPickRequest> {
     return CherryPickRequest.parse(
-      await this.call('POST', `/rooms/${this.roomId}/merges/${mergeId}/accept`, { candidate }),
+      await this.call('POST', `/rooms/${this.roomId}/merges/${mergeId}/accept`, {}),
     );
   }
 
@@ -410,6 +453,66 @@ export class RoomApi {
       input,
     );
     return parseRestoreOutcome(body);
+  }
+
+  /**
+   * The sections a prototype revision is made of, read out of its TSX by the
+   * authority's own parser. A compose can only name the keys this returns.
+   */
+  async sections(objectId: string, revisionId: RevisionId): Promise<PrototypeSectionIndex> {
+    return PrototypeSectionIndex.parse(
+      await this.call<unknown>(
+        'GET',
+        `/rooms/${this.roomId}/cards/${objectId}/revisions/${revisionId}/sections`,
+      ),
+    );
+  }
+
+  /**
+   * Composes a candidate from chosen sections of two branches and measures it. The
+   * room stores the candidate and never accepts it, so a human still decides.
+   */
+  async composeSections(mergeId: string, body: ComposeSectionsBody): Promise<ComposeSectionsResponse> {
+    return ComposeSectionsResponse.parse(
+      await this.call<unknown>(
+        'POST',
+        `/rooms/${this.roomId}/merges/${mergeId}/compose`,
+        ComposeSectionsBody.parse(body),
+      ),
+    );
+  }
+
+  /**
+   * The room as of a sequence, for the Time-Travel scrubber. A read: the scrubber
+   * never writes room state, and the room's own snapshot is the only history shown.
+   */
+  async replay(seq: number): Promise<RoomSnapshot> {
+    return RoomSnapshot.parse(
+      await this.call<unknown>('GET', `/rooms/${this.roomId}/replay?seq=${Math.trunc(seq)}`),
+    );
+  }
+
+  /** Every branch in the room, so a compose can name two competing kept revisions. */
+  async branches(): Promise<Branch[]> {
+    const body = asRecord(await this.call<unknown>('GET', `/rooms/${this.roomId}/history`), 'room history');
+    return Branch.array().parse(body['branches']);
+  }
+
+  /** The owner's approval backlog, ordered by what the room can actually accept. */
+  async approvals(): Promise<ApprovalQueue> {
+    return parseApprovalQueue(await this.call<unknown>('GET', `/rooms/${this.roomId}/approvals`));
+  }
+
+  /**
+   * Accepts exactly the ready proposals in one transaction. The server refuses an
+   * agent before it reads any id, and answers the refused ids with the room's own
+   * reason so the queue can show why the rest stayed put.
+   */
+  async acceptApprovals(proposalIds: readonly string[]): Promise<AcceptApprovalsResponse> {
+    const body = { proposalIds: ProposalId.array().min(1).max(50).parse(proposalIds) };
+    return parseAcceptApprovals(
+      await this.call<unknown>('POST', `/rooms/${this.roomId}/approvals/accept`, body),
+    );
   }
 
   /**
@@ -480,6 +583,15 @@ export class RoomApi {
   }
 }
 
+/** The authority's answer to a synthesize call: the candidate it stored and measured. */
+export interface SynthesizeMergeResponse {
+  readonly merge: CherryPickRequest;
+  readonly branch: Branch;
+  readonly candidateRevisionId: RevisionId | null;
+  readonly revision: Revision;
+  readonly run: CheckRun;
+}
+
 /** One card's chain as the authority holds it, in `seq` order. */
 export interface CardHistory {
   objectId: string;
@@ -506,6 +618,19 @@ function asRecord(body: unknown, what: string): Record<string, unknown> {
  * re-declared: every field is validated by the same `Revision`/`Card`/`Decision`
  * parser the rest of the client uses, so a server change breaks here loudly.
  */
+function parseSynthesizeResponse(body: unknown): SynthesizeMergeResponse {
+  const record = asRecord(body, 'synthesize response');
+  const candidate = record['candidateRevisionId'];
+  return {
+    merge: CherryPickRequest.parse(record['merge']),
+    branch: Branch.parse(record['branch']),
+    candidateRevisionId:
+      candidate === null || candidate === undefined ? null : RevisionId.parse(candidate),
+    revision: Revision.parse(record['revision']),
+    run: CheckRun.parse(record['run']),
+  };
+}
+
 function parseCardHistory(body: unknown): CardHistory {
   const record = asRecord(body, 'card history');
   return {

@@ -1,4 +1,14 @@
-import type { Card, PrototypeContent, Revision, Trial, Variant } from '@kiln/protocol';
+import type {
+  Card,
+  CheckRun,
+  CherryPickRequest,
+  MergePart,
+  PrototypeContent,
+  Revision,
+  RevisionId,
+  Trial,
+  Variant,
+} from '@kiln/protocol';
 import { RoomApi, prototypeAt } from './roomApi';
 import type { RaceSurface } from '../canvas/raceAdapter';
 import { type RaceTrial } from '../canvas/race';
@@ -107,34 +117,86 @@ export interface SynthesizeInput {
   winner: { trial: Trial; variant: Variant };
   targetCard: Card;
   targetRevision: Revision;
-  parts: { selector: string; granularity: 'element' | 'section'; label?: string }[];
 }
 
 /**
- * Builds the cherry-pick candidate from the winning trial's rendered source and
- * asks the authority for the merge row. The human accept step stays in the UI.
+ * A whole-prototype cherry-pick part: the selector of the root element in the
+ * winning source, so the authority's fusion replaces the target's root with it.
  */
-export async function synthesize(input: SynthesizeInput): Promise<{
-  mergeId: string;
-  candidate: PrototypeContent;
-}> {
+export function wholePrototypePart(html: string): MergePart | null {
+  const stripped = html.replace(/<!--[\s\S]*?-->/g, '').trim();
+  const match = /<([a-zA-Z][\w:-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)\/?>/.exec(stripped);
+  if (match === null) return null;
+  const tag = match[1]?.toLowerCase();
+  if (tag === undefined || tag.length === 0) return null;
+  const id = /\bid\s*=\s*["']([^"']+)["']/i.exec(match[2] ?? '')?.[1];
+  return {
+    selector: id !== undefined && id.length > 0 ? `#${id}` : tag,
+    granularity: 'section',
+    label: 'whole prototype',
+  };
+}
+
+export interface SynthesizeOutcome {
+  readonly mergeId: string;
+  readonly merge: CherryPickRequest;
+  readonly candidateRevisionId: RevisionId | null;
+  readonly revision: Revision;
+  readonly run: CheckRun;
+  /** The server's candidate payload, or null when its checks ran red. */
+  readonly candidate: PrototypeContent | null;
+}
+
+/**
+ * Asks the authority to compose and measure the cherry-pick candidate from the
+ * winning trial's stored revision. The client never builds the candidate and the
+ * human accept step stays in the UI.
+ */
+export async function synthesize(input: SynthesizeInput): Promise<SynthesizeOutcome> {
   const produced = input.winner.trial.outcome;
   if (produced.outcome !== 'keep') {
     throw new Error('the winning trial produced no revision, so there is nothing to cherry-pick');
   }
-  const revisions = await input.api.snapshot();
-  const revision = revisions.revisions.find((entry) => entry.revisionId === produced.producedRevisionId);
+  const snapshot = await input.api.snapshot();
+  const revision = snapshot.revisions.find((entry) => entry.revisionId === produced.producedRevisionId);
   if (revision === undefined || revision.payload.type !== 'prototype') {
     throw new Error('the winning revision is not a prototype revision');
   }
+  const part = wholePrototypePart(revision.payload.source.html);
+  if (part === null) {
+    throw new Error('the winning revision has no markup to cherry-pick');
+  }
+  // Synthesis measures against the target card's loop suite. A race runs its loop
+  // on the forked sibling, so the target gets its own loop when it has none yet.
+  const existingLoop = snapshot.loops
+    .filter((loop) => loop.objectId === input.targetCard.id)
+    .at(-1);
+  const loopId =
+    existingLoop === undefined
+      ? String((await input.api.createLoop(input.targetCard.id)).loop.id)
+      : String(existingLoop.id);
   const merge = await input.surface.createMerge({
     sourceBranchId: input.winner.variant.branchId,
     sourceObjectId: input.forkCard.id,
     sourceRevisionId: revision.revisionId,
     targetObjectId: input.targetCard.id,
     targetRevisionId: input.targetRevision.revisionId,
-    parts: input.parts,
+    parts: [part],
   });
-  const synthesized = await input.surface.synthesize({ merge, candidate: revision.payload });
-  return { mergeId: synthesized.merge.id, candidate: revision.payload };
+  const synthesized = await input.surface.synthesize({ merge, loopId });
+  let candidate: PrototypeContent | null = null;
+  if (synthesized.candidateRevisionId !== null) {
+    if (synthesized.revision.payload.type !== 'prototype') {
+      throw new Error('the synthesized candidate is not a prototype revision');
+    }
+    candidate = synthesized.revision.payload;
+  }
+  return {
+    mergeId: String(synthesized.merge.id),
+    merge: synthesized.merge,
+    candidateRevisionId: synthesized.candidateRevisionId,
+    revision: synthesized.revision,
+    run: synthesized.run,
+    candidate,
+  };
 }

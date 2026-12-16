@@ -10,7 +10,7 @@ import {
   readShareToken,
   shareUrl,
 } from './previewClient';
-import { sharePreviewFor } from '../ui/SharePreviewApp';
+import { sharePreviewFor } from './previewClient';
 
 /**
  * L14c: the standalone preview at `/p/:roomId/:cardId#t=<share token>`.

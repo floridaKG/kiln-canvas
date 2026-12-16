@@ -78,6 +78,20 @@ export function readShareToken(url: string): string | null {
 }
 
 /**
+ * Whether a location is a share preview, and if so the link and token it names.
+ * Kept beside the path and token parsers so every rule about what a preview link
+ * is lives in one module, and `main.tsx` stays a one-line dispatcher.
+ */
+export function sharePreviewFor(href: string): { link: PreviewLink; token: string } | null {
+  const url = new URL(href, 'http://preview.kiln.local');
+  const link = parsePreviewPath(url.pathname);
+  if (link === null) return null;
+  const token = readShareToken(url.hash) ?? readShareToken(url.search);
+  if (token === null) return null;
+  return { link, token };
+}
+
+/**
  * The link an owner hands out: the preview path with the token in the fragment.
  * There is no form of this function that puts the token anywhere a server would
  * see it, because the token is the whole grant.

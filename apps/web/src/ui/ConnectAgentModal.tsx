@@ -31,6 +31,11 @@ export interface ConnectAgentModalProps {
   /** What the authority says is connected; null while it is being read. */
   agents: ConnectedAgentRow[] | null;
   agentsError: string | null;
+  /**
+   * False when the signed-in sponsor is already known not to be the room owner:
+   * the list route is owner-only, so it is not called and no 403 is logged.
+   */
+  canListAgents?: boolean;
   revoking: string | null;
   onConnect(input: { label: string; presetId: AgentPresetId }): void;
   onRevoke(agentSessionId: string): void;
@@ -57,6 +62,7 @@ export function ConnectAgentModal({
   error,
   agents,
   agentsError,
+  canListAgents = true,
   revoking,
   onConnect,
   onRevoke,
@@ -264,22 +270,37 @@ export function ConnectAgentModal({
               <h3 className="font-mono text-[9.5px] uppercase tracking-[0.16em] text-ink-faint">
                 Connected agents
               </h3>
-              <button
-                type="button"
-                onClick={onReloadAgents}
-                className="font-mono text-[10px] text-ink-faint underline decoration-rule hover:text-ink"
-              >
-                refresh
-              </button>
+              {canListAgents ? (
+                <button
+                  type="button"
+                  onClick={onReloadAgents}
+                  className="font-mono text-[10px] text-ink-faint underline decoration-rule hover:text-ink"
+                >
+                  refresh
+                </button>
+              ) : null}
             </div>
-            {agents === null ? (
-              <LoadingState className="mt-1.5" label="Reading the room's agents" rows={2} />
-            ) : agentsError !== null && agents.length === 0 ? (
+            {agentsError !== null && (agents === null || agents.length === 0) ? (
               // The route is the owner's. A refusal is reported as one, never as an
               // empty panel that would read as "nobody is connected".
-              <p className="mt-1.5 rounded-md bg-danger-soft px-2.5 py-1.5 text-[11px] leading-relaxed text-danger">
+              <p
+                className="mt-1.5 rounded-md bg-danger-soft px-2.5 py-1.5 text-[11px] leading-relaxed text-danger"
+                role="alert"
+                data-agents-error="true"
+              >
                 {agentsError}
               </p>
+            ) : !canListAgents ? (
+              // A member or observer already knows the route is not theirs, so no
+              // request is made and no 403 lands in the console.
+              <p
+                className="mt-1.5 rounded-md bg-paper-deep px-2.5 py-1.5 text-[11px] leading-relaxed text-ink-soft"
+                data-agents-owner-only="true"
+              >
+                Only the room owner can view and revoke connected agents.
+              </p>
+            ) : agents === null ? (
+              <LoadingState className="mt-1.5" label="Reading the room's agents" rows={2} />
             ) : agents.length === 0 ? (
               <EmptyState
                 className="mt-1.5"
@@ -320,14 +341,20 @@ export function ConnectAgentModal({
               </ul>
             )}
             {agentsError !== null && agents !== null && agents.length > 0 ? (
-              <p className="mt-1.5 rounded-md bg-danger-soft px-2.5 py-1.5 text-[11px] text-danger">
+              <p
+                className="mt-1.5 rounded-md bg-danger-soft px-2.5 py-1.5 text-[11px] text-danger"
+                role="alert"
+                data-agents-error="true"
+              >
                 {agentsError}
               </p>
             ) : null}
-            <p className="mt-1.5 text-[10.5px] text-ink-faint">
-              Only the room owner can see and revoke agents here. A revoked agent’s next call is
-              refused.
-            </p>
+            {canListAgents ? (
+              <p className="mt-1.5 text-[10.5px] text-ink-faint">
+                Only the room owner can see and revoke agents here. A revoked agent’s next call is
+                refused.
+              </p>
+            ) : null}
           </section>
         </div>
 

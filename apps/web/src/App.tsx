@@ -70,7 +70,7 @@ import {
   type AttentionAction,
   type AttentionRow,
 } from './canvas/attention';
-import { promotionGate, canContribute, staleConflictOf } from './canvas/promotion';
+import { promotionGate, canContribute, isRoomOwner, staleConflictOf } from './canvas/promotion';
 import {
   boardCompareBlocker,
   boardComparePair,
@@ -102,6 +102,12 @@ const ROOM_MODE: 'server' | 'local' = import.meta.env.VITE_ROOM_MODE === 'local'
 /** The local hub is a single fixed room; the server mints its own ids. */
 const LOCAL_ROOM_ID = RoomId.parse('room_kiln01');
 const MCP_URL = `${ROOM_SERVER_ORIGIN === '' ? window.location.origin : ROOM_SERVER_ORIGIN}/mcp`;
+/**
+ * Initial fit insets: the 264px left rail and its 16px margin sit inside `left`, so
+ * every card lands to the right of the rail with a gap, and `bottom` keeps cards
+ * clear of the zoom controls and hint pill.
+ */
+const BOARD_FIT_PADDING = { top: 32, right: 40, bottom: 96, left: 296 } as const;
 
 interface BootState {
   phase: 'connecting' | 'join' | 'ready' | 'failed';
@@ -329,6 +335,15 @@ export default function App() {
     data.session === null
       ? null
       : attributionOf(data.session.actor, data.sponsors, data.agentLabels);
+  // The connected-agents list route is the room owner's. Ownership is room state,
+  // not a token scope, so a member is known non-owner before any request is made.
+  const canListAgents = isRoomOwner(data.session, data.room);
+  // The header names the signed-in person once (the YOU badge on the left); the
+  // presence chips on the right show the other people in the room.
+  const otherPresenceGroups =
+    ownAttribution === null
+      ? presenceGroups
+      : presenceGroups.filter((group) => group.sponsorId !== ownAttribution.sponsorId);
   // An observer is read-only: the server refuses every write, so the canvas must
   // not offer one. Derived from the session's own scopes, which the server set from
   // the membership role at join time.
@@ -574,6 +589,11 @@ export default function App() {
    */
   const loadAgents = async () => {
     if (boot.room === null) return;
+    if (!canListAgents) {
+      setAgentRows([]);
+      setAgentsError(null);
+      return;
+    }
     try {
       const list = await listConnectedAgents({
         origin: ROOM_SERVER_ORIGIN,
@@ -620,7 +640,9 @@ export default function App() {
   const openAgentDialog = () => {
     setAgentOpen(true);
     setAgentError(null);
-    void loadAgents();
+    setAgentsError(null);
+    if (canListAgents) void loadAgents();
+    else setAgentRows([]);
   };
 
   /**
@@ -1335,7 +1357,7 @@ export default function App() {
         </div>
 
         <div className="ml-auto flex items-center gap-2">
-          {presenceGroups.slice(0, 3).map((group) => (
+          {otherPresenceGroups.slice(0, 3).map((group) => (
             <span
               key={group.sponsorId}
               className="flex items-center gap-1.5 rounded-lg border border-rule bg-white px-1.5 py-1"
@@ -1407,17 +1429,23 @@ export default function App() {
           selectedId={selectedId}
           onSelect={selectCard}
           compileFor={compileFor}
+          fitViewPadding={BOARD_FIT_PADDING}
         />
 
         {/* One left rail stacks the inspector above the inbox. Each child scrolls
             inside its own box, so the inbox can never cover the RacePanel accept
             button and the rail stops above the React Flow controls. */}
         <div
-          className="pointer-events-none absolute bottom-16 left-4 top-4 z-10 flex w-[264px] flex-col gap-3"
+          className="pointer-events-none absolute bottom-28 left-4 top-4 z-10 flex w-[264px] flex-col gap-3"
           data-left-rail="true"
         >
         <aside
-          className="pointer-events-auto min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-xl border border-rule bg-[#fffdf8]/95 p-3.5 shadow-[0_10px_30px_rgb(27_35_48_/_0.08)] backdrop-blur"
+          className={cn(
+            'pointer-events-auto overflow-y-auto overscroll-contain rounded-xl border border-rule bg-[#fffdf8]/95 p-3.5 shadow-[0_10px_30px_rgb(27_35_48_/_0.08)] backdrop-blur',
+            // An empty inspector sizes to its hint; a selected card's inspector takes
+            // the rail's remaining height and scrolls inside it, above the inbox.
+            selectedCard === null ? 'flex-none' : 'min-h-0 flex-1',
+          )}
           data-selection-sidebar="true"
         >
           <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-ink-faint">Selection</p>
@@ -1606,6 +1634,7 @@ export default function App() {
           error={agentError}
           agents={agentRows}
           agentsError={agentsError}
+          canListAgents={canListAgents}
           revoking={revokingAgent}
           onConnect={(input) => void connectAgent(input)}
           onRevoke={(agentSessionId) => void revokeAgent(agentSessionId)}

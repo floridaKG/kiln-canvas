@@ -11,6 +11,7 @@ import {
   ErrorEnvelope,
   ObjectId,
   Proposal as ProposalSchema,
+  ProposalId,
   PrototypeSectionIndex,
   ComposeSectionsBody,
   ComposeSectionsResponse,
@@ -38,6 +39,12 @@ import {
   type StaleBaseConflict,
 } from '@kiln/protocol';
 import type { LoopFrontier } from '../canvas/frontier';
+import {
+  parseAcceptApprovals,
+  parseApprovalQueue,
+  type AcceptApprovalsResponse,
+  type ApprovalQueue,
+} from '../canvas/approvals';
 import kilnRuntimeUrl from 'virtual:kiln-runtime-url';
 
 /** The result of compiling one prototype revision, for a frame to mount or report. */
@@ -457,6 +464,23 @@ export class RoomApi {
   async branches(): Promise<Branch[]> {
     const body = asRecord(await this.call<unknown>('GET', `/rooms/${this.roomId}/history`), 'room history');
     return Branch.array().parse(body['branches']);
+  }
+
+  /** The owner's approval backlog, ordered by what the room can actually accept. */
+  async approvals(): Promise<ApprovalQueue> {
+    return parseApprovalQueue(await this.call<unknown>('GET', `/rooms/${this.roomId}/approvals`));
+  }
+
+  /**
+   * Accepts exactly the ready proposals in one transaction. The server refuses an
+   * agent before it reads any id, and answers the refused ids with the room's own
+   * reason so the queue can show why the rest stayed put.
+   */
+  async acceptApprovals(proposalIds: readonly string[]): Promise<AcceptApprovalsResponse> {
+    const body = { proposalIds: ProposalId.array().min(1).max(50).parse(proposalIds) };
+    return parseAcceptApprovals(
+      await this.call<unknown>('POST', `/rooms/${this.roomId}/approvals/accept`, body),
+    );
   }
 
   /**

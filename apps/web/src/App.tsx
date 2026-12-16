@@ -51,6 +51,7 @@ import {
   type MergeStudioSelection,
 } from './ui/MergeStudioModal';
 import { TimeTravelModal } from './ui/TimeTravelModal';
+import { ApprovalQueueModal } from './ui/ApprovalQueueModal';
 import {
   composeParts,
   composeRunView,
@@ -59,6 +60,7 @@ import {
   type ComposeSideInfo,
 } from './canvas/mergeStudio';
 import { clampReplaySeq } from './canvas/replay';
+import type { AcceptApprovalsResponse, ApprovalQueue } from './canvas/approvals';
 import { LoadingState } from './ui/states';
 import {
   forwardRippleRequest,
@@ -304,6 +306,15 @@ export default function App() {
     loading: boolean;
     error: string | null;
   }>({ open: false, seq: 0, snapshot: null, loading: false, error: null });
+  // The approval queue: the room orders the rows and answers every refusal itself.
+  const [approvalPanel, setApprovalPanel] = useState<{
+    open: boolean;
+    queue: ApprovalQueue | null;
+    loading: boolean;
+    error: string | null;
+    busy: boolean;
+    outcome: AcceptApprovalsResponse | null;
+  }>({ open: false, queue: null, loading: false, error: null, busy: false, outcome: null });
 
   const data = snapshot.data;
   const selectedCard = data.cards.find((card) => card.id === selectedId) ?? null;
@@ -1190,6 +1201,65 @@ export default function App() {
     void loadReplay(clampReplaySeq(seq, data.seq));
   };
 
+  const loadApprovals = async () => {
+    if (api === null) return;
+    setApprovalPanel((state) => ({ ...state, loading: true, error: null }));
+    try {
+      const queue = await api.approvals();
+      setApprovalPanel((state) => ({ ...state, queue, loading: false }));
+    } catch (error) {
+      setApprovalPanel((state) => ({
+        ...state,
+        loading: false,
+        error: error instanceof Error ? error.message : 'could not read the approval queue',
+      }));
+    }
+  };
+
+  const openApprovals = () => {
+    setApprovalPanel({
+      open: true,
+      queue: null,
+      loading: true,
+      error: null,
+      busy: false,
+      outcome: null,
+    });
+    void loadApprovals();
+  };
+
+  /**
+   * Accepts the passing subset the modal named. The room answers what landed and why
+   * the rest stayed; the queue is re-read so the accepted rows leave the backlog.
+   */
+  const runAcceptApprovals = async (proposalIds: readonly string[]) => {
+    if (api === null) return;
+    setApprovalPanel((state) => ({ ...state, busy: true, error: null }));
+    try {
+      const outcome = await api.acceptApprovals(proposalIds);
+      setApprovalPanel((state) => ({ ...state, outcome }));
+      try {
+        const queue = await api.approvals();
+        setApprovalPanel((state) => ({ ...state, busy: false, queue }));
+      } catch (reloadError) {
+        setApprovalPanel((state) => ({
+          ...state,
+          busy: false,
+          error:
+            reloadError instanceof Error
+              ? reloadError.message
+              : 'the accept landed but the queue could not be re-read',
+        }));
+      }
+    } catch (error) {
+      setApprovalPanel((state) => ({
+        ...state,
+        busy: false,
+        error: error instanceof Error ? error.message : 'the accept was refused',
+      }));
+    }
+  };
+
   // An invite link opens here and nowhere else: this browser holds no identity yet,
   // so there is no board to show and nothing to mint until it names itself.
   if (boot.phase === 'join' && boot.invite !== null) {
@@ -1265,6 +1335,16 @@ export default function App() {
               setInvitePanel({ open: true, busy: false, error: null, issued: null })
             }
           />
+          <button
+            type="button"
+            onClick={openApprovals}
+            disabled={api === null}
+            data-open-approvals="true"
+            title="Proposals waiting for your decision, ordered by check status"
+            className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint disabled:opacity-40"
+          >
+            Approvals
+          </button>
           <button
             type="button"
             onClick={openMergeStudio}
@@ -1590,6 +1670,31 @@ export default function App() {
           onScrub={scrubReplay}
           onClose={() =>
             setTimeTravel({ open: false, seq: 0, snapshot: null, loading: false, error: null })
+          }
+        />
+      ) : null}
+
+      {approvalPanel.open ? (
+        <ApprovalQueueModal
+          queue={approvalPanel.queue}
+          loading={approvalPanel.loading}
+          error={approvalPanel.error}
+          gate={promotionGate(data.session, 'approve')}
+          busy={approvalPanel.busy}
+          outcome={approvalPanel.outcome}
+          sponsors={data.sponsors}
+          agentLabels={data.agentLabels}
+          onReload={() => void loadApprovals()}
+          onAccept={(ids) => void runAcceptApprovals(ids)}
+          onClose={() =>
+            setApprovalPanel({
+              open: false,
+              queue: null,
+              loading: false,
+              error: null,
+              busy: false,
+              outcome: null,
+            })
           }
         />
       ) : null}

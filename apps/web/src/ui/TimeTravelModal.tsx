@@ -1,10 +1,12 @@
-import { useRef } from 'react';
-import type { RoomSnapshot } from '@kiln/protocol';
+import { useMemo, useRef } from 'react';
+import type { Revision, RoomSnapshot } from '@kiln/protocol';
 import { CanvasShell } from '../canvas/CanvasShell';
+import type { CompileCacheEntry } from '../canvas/compileCache';
 import type { CausalState } from '../canvas/projection';
 import {
   clampReplaySeq,
   readOnlyActions,
+  replayCompileFor,
   replayRange,
   replayStoreSnapshot,
   scrubLabel,
@@ -18,6 +20,11 @@ export interface TimeTravelModalProps {
   snapshot: RoomSnapshot | null;
   loading: boolean;
   error: string | null;
+  /**
+   * Compiles one historical revision so the replayed board renders the mockup that
+   * was head then. Compiling is a read: it never writes room state.
+   */
+  compileRevision?: (revision: Revision) => Promise<CompileCacheEntry>;
   onScrub(seq: number): void;
   onClose(): void;
 }
@@ -48,6 +55,7 @@ export function TimeTravelModal({
   snapshot,
   loading,
   error,
+  compileRevision,
   onScrub,
   onClose,
 }: TimeTravelModalProps) {
@@ -55,6 +63,13 @@ export function TimeTravelModal({
   useDialogFocus(panelRef, onClose);
   const range = replayRange(headSeq);
   const current = clampReplaySeq(seq, headSeq);
+  const compileFor = useMemo(
+    () =>
+      snapshot === null || compileRevision === undefined
+        ? null
+        : replayCompileFor(snapshot, compileRevision),
+    [snapshot, compileRevision],
+  );
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
@@ -151,7 +166,7 @@ export function TimeTravelModal({
                   causal={READ_ONLY_CAUSAL}
                   selectedId={null}
                   onSelect={ignoreSelection}
-                  compileFor={null}
+                  compileFor={compileFor}
                   readOnly
                 />
               </div>

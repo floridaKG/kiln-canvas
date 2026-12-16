@@ -1,6 +1,7 @@
-import { RoomSnapshot } from '@kiln/protocol';
+import { RoomSnapshot, type Card, type Revision } from '@kiln/protocol';
 import type { RoomData } from '../room/reducer';
 import type { RoomStoreSnapshot } from '../room/roomStore';
+import type { CompileCacheEntry } from './compileCache';
 import type { RoomActions } from './context';
 
 /**
@@ -77,4 +78,33 @@ export function readOnlyActions(): RoomActions {
 /** The replay payload is parsed by the same schema as every other room snapshot. */
 export function replayParse(raw: unknown): RoomSnapshot {
   return RoomSnapshot.parse(raw);
+}
+
+/**
+ * The revision that was head for one card at the replayed sequence. A replay board
+ * must compile this revision, never the live head: the frame would otherwise show
+ * today's mockup under an earlier revision's label.
+ */
+export function replayHeadRevision(snapshot: RoomSnapshot, objectId: string): Revision | null {
+  return snapshot.revisions
+    .filter((revision) => revision.objectId === objectId)
+    .reduce<Revision | null>(
+      (head, revision) => (head === null || revision.seq > head.seq ? revision : head),
+      null,
+    );
+}
+
+/**
+ * The compile loader a replay board hands the canvas: each card compiles the
+ * revision that was head at the replayed sequence, never the live head.
+ */
+export function replayCompileFor(
+  snapshot: RoomSnapshot,
+  compileRevision: (revision: Revision) => Promise<CompileCacheEntry>,
+): (card: Card) => (() => Promise<CompileCacheEntry>) | null {
+  return (card) => {
+    const head = replayHeadRevision(snapshot, card.id);
+    if (head === null) return null;
+    return () => compileRevision(head);
+  };
 }

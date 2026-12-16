@@ -86,6 +86,7 @@ import type {
   ComposeSectionsResponse,
   Proposal as ProposalValue,
   PrototypeSectionIndex,
+  Revision,
   RoomSnapshot,
   StaleBaseConflict,
 } from '@kiln/protocol';
@@ -1191,6 +1192,12 @@ export default function App() {
     }
   };
 
+  /** One stable compiler for replayed revisions: compiling is a read, never a write. */
+  const replayCompiler = useMemo(
+    () => (compileCache === null ? undefined : (revision: Revision) => compileCache.get(revision)),
+    [compileCache],
+  );
+
   const openTimeTravel = () => {
     const start = clampReplaySeq(data.seq, data.seq);
     setTimeTravel({ open: true, seq: start, snapshot: null, loading: true, error: null });
@@ -1667,6 +1674,7 @@ export default function App() {
           snapshot={timeTravel.snapshot}
           loading={timeTravel.loading}
           error={timeTravel.error}
+          compileRevision={replayCompiler}
           onScrub={scrubReplay}
           onClose={() =>
             setTimeTravel({ open: false, seq: 0, snapshot: null, loading: false, error: null })

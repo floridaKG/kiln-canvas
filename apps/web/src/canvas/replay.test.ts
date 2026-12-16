@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { ObjectId } from '@kiln/protocol';
 import { fixtureSnapshot } from '../room/fixtures';
 import {
   clampReplaySeq,
   readOnlyActions,
+  replayCompileFor,
+  replayHeadRevision,
   replayParse,
   replayRange,
   replayStoreSnapshot,
@@ -109,6 +112,44 @@ describe('replayParse — the replay payload is schema-checked', () => {
   it('refuses a malformed replay payload', () => {
     expect(() => replayParse({ roomId: 'room_kiln01', seq: 3 })).toThrow();
     expect(() => replayParse(null)).toThrow();
+  });
+});
+
+describe('the replay board compiles the revision that was head then', () => {
+  const snapshot = fixtureSnapshot();
+  const protoCard = snapshot.cards.find((card) => card.type === 'prototype');
+  if (protoCard === undefined) throw new Error('fixture has no prototype card');
+  const protoRevisions = snapshot.revisions.filter((revision) => revision.objectId === protoCard.id);
+  const latest = [...protoRevisions].sort((a, b) => b.seq - a.seq)[0];
+  if (latest === undefined) throw new Error('fixture prototype has no revisions');
+
+  it('names the highest revision in the replay, not the live head', () => {
+    expect(replayHeadRevision(snapshot, protoCard.id)?.revisionId).toBe(latest.revisionId);
+    const earlier = {
+      ...snapshot,
+      revisions: protoRevisions.filter((revision) => revision.seq < latest.seq),
+    };
+    const earlierHead = replayHeadRevision(earlier, protoCard.id);
+    expect(earlierHead?.revisionId).not.toBe(latest.revisionId);
+    expect(earlierHead?.seq).toBeLessThan(latest.seq);
+  });
+
+  it('answers null for a card the replay does not hold yet', () => {
+    expect(replayHeadRevision(snapshot, 'obj_not_in_replay')).toBeNull();
+  });
+
+  it('hands the canvas a loader for the replayed head revision', async () => {
+    const asked: string[] = [];
+    const compileRevision = async (revision: { revisionId: string }) => {
+      asked.push(revision.revisionId);
+      return { outcome: { ok: true as const, module: '', revisionId: revision.revisionId }, runtimeSource: '' };
+    };
+    const compileFor = replayCompileFor(snapshot, compileRevision as never);
+    const load = compileFor(protoCard);
+    expect(load).not.toBeNull();
+    await load?.();
+    expect(asked).toEqual([latest.revisionId]);
+    expect(compileFor({ ...protoCard, id: ObjectId.parse('obj_missing01') })).toBeNull();
   });
 });
 

@@ -7,6 +7,7 @@ import type {
   EdgeRelation,
   PinComment,
   PrototypeCard,
+  Revision,
   RoomState,
   StalenessRecord,
 } from '@kiln/protocol';
@@ -99,6 +100,16 @@ export type CardNode = Node<CardNodeData, 'brief' | 'prototype' | 'tasks'>;
 export const PROTOTYPE_STAGE_MIN_HEIGHT = 240;
 /** Header, state bar, stage padding, footer and check bar around the stage. */
 const PROTOTYPE_CHROME_HEIGHT = 190;
+
+/**
+ * Whether a revision carries prototype script a compiler can turn into a module.
+ * A prototype card is born with a scaffold revision whose script is empty;
+ * compiling that revision produces an empty module, which the authority refuses
+ * (400). Until a revision with real script arrives the card stays pending.
+ */
+export function revisionHasCompilableSource(revision: Revision): boolean {
+  return revision.payload.type === 'prototype' && revision.payload.source.js.trim().length > 0;
+}
 
 /** The height a prototype node needs so its stage and controls are reachable. */
 export function prototypeNodeHeight(card: Pick<PrototypeCard, 'height'>): number {

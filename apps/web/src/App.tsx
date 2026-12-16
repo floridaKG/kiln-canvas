@@ -20,7 +20,7 @@ import {
   type ConnectedAgentRow,
 } from './room/agents';
 import { CanvasShell } from './canvas/CanvasShell';
-import { presenceLabel, type CausalState } from './canvas/projection';
+import { presenceLabel, revisionHasCompilableSource, type CausalState } from './canvas/projection';
 import type { RoomActions } from './canvas/context';
 import { LocalHubTransport } from './room/localHubTransport';
 import { RoomStore } from './room/roomStore';
@@ -377,7 +377,7 @@ export default function App() {
         (best, revision) => (best === null || revision.seq > best.seq ? revision : best),
         null,
       );
-      if (head === null) return null;
+      if (head === null || !revisionHasCompilableSource(head)) return null;
       const revision = head;
       return () => compileCache.get(revision);
     };

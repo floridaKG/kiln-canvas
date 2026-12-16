@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ObjectId } from '@kiln/protocol';
+import { ObjectId, SharedRevisionPayload } from '@kiln/protocol';
 import { fixtureSnapshot } from '../room/fixtures';
 import {
   clampReplaySeq,
@@ -136,6 +136,31 @@ describe('the replay board compiles the revision that was head then', () => {
 
   it('answers null for a card the replay does not hold yet', () => {
     expect(replayHeadRevision(snapshot, 'obj_not_in_replay')).toBeNull();
+  });
+
+  it('leaves a replayed head with an empty scaffold script pending instead of compiling it', () => {
+    if (latest.payload.type !== 'prototype') throw new Error('fixture head is not a prototype');
+    const scaffold = {
+      ...latest,
+      payload: SharedRevisionPayload.parse({
+        type: 'prototype',
+        title: latest.payload.title,
+        source: { html: '<main id="app"></main>', css: '', js: '' },
+        viewport: latest.payload.viewport,
+        checkBar: latest.payload.checkBar,
+      }),
+    };
+    const withScaffold = {
+      ...snapshot,
+      revisions: [
+        ...protoRevisions.filter((revision) => revision.revisionId !== latest.revisionId),
+        scaffold,
+      ],
+    };
+    const compileFor = replayCompileFor(withScaffold, (async () => {
+      throw new Error('a scaffold revision must never be compiled');
+    }) as never);
+    expect(compileFor(protoCard)).toBeNull();
   });
 
   it('hands the canvas a loader for the replayed head revision', async () => {

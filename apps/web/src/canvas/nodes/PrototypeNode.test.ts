@@ -15,7 +15,13 @@ import {
 } from '@kiln/protocol';
 import { PrototypeNode } from './PrototypeNode';
 import { SemanticZoomContext } from '../context';
-import { staleCardIds, toNodes, type CardNode, type SemanticZoomTier } from '../projection';
+import {
+  revisionHasCompilableSource,
+  staleCardIds,
+  toNodes,
+  type CardNode,
+  type SemanticZoomTier,
+} from '../projection';
 import type { CompileCacheEntry } from '../compileCache';
 import { EMPTY_ROOM_DATA, applyServerEvent, type RoomData } from '../../room/reducer';
 import { ROOM_ID_VALUE, alexHuman, alexSponsor, fixtureSnapshot } from '../../room/fixtures';
@@ -211,12 +217,13 @@ describe('the two-event card creation sequence never mounts the legacy sandbox',
       maxErrors: 0,
     },
   ];
+  const scaffoldSource = { html: '<main id="app"></main>', css: '', js: '' };
   const created = PrototypeCard.parse({
     id: NEW_CARD,
     roomId: ROOM_ID_VALUE,
     type: 'prototype',
-    title: 'Just created',
-    source,
+    title: 'Prototype beside obj_brief01',
+    source: scaffoldSource,
     viewport: 'desktop',
     checkBar,
     x: 700,
@@ -229,11 +236,27 @@ describe('the two-event card creation sequence never mounts the legacy sandbox',
     updatedAt: '2026-12-15T00:00:00.000Z',
     lastCheckRunId: null,
   });
-  const revision = Revision.parse({
+  const scaffoldRevision = Revision.parse({
     revisionId: NEW_REV,
     objectId: NEW_CARD,
     parentRevisionId: null,
     seq: 1,
+    author: alexHuman,
+    payload: SharedRevisionPayload.parse({
+      type: 'prototype',
+      title: 'Prototype beside obj_brief01',
+      source: scaffoldSource,
+      viewport: 'desktop',
+      checkBar,
+    }),
+    createdAt: '2026-12-15T00:00:00.000Z',
+  });
+  const landedRevisionId = RevisionId.parse('rev_newjsx02');
+  const revision = Revision.parse({
+    revisionId: landedRevisionId,
+    objectId: NEW_CARD,
+    parentRevisionId: NEW_REV,
+    seq: 2,
     author: alexHuman,
     payload: SharedRevisionPayload.parse({
       type: 'prototype',
@@ -242,10 +265,10 @@ describe('the two-event card creation sequence never mounts the legacy sandbox',
       viewport: 'desktop',
       checkBar,
     }),
-    createdAt: '2026-12-15T00:00:00.000Z',
+    createdAt: '2026-12-15T00:00:01.000Z',
   });
 
-  /** The loader App builds: a card compiles only once its head revision is known. */
+  /** The loader App builds: a card compiles only once its head revision has script. */
   function compileFor(data: RoomData): (card: Card) => (() => Promise<CompileCacheEntry>) | null {
     return (card) => {
       const revisions = data.revisions.filter((entry) => entry.objectId === card.id);
@@ -253,7 +276,7 @@ describe('the two-event card creation sequence never mounts the legacy sandbox',
         (best, entry) => (best === null || entry.seq > best.seq ? entry : best),
         null,
       );
-      if (head === null) return null;
+      if (head === null || !revisionHasCompilableSource(head)) return null;
       return async () => ({
         outcome: { ok: true, module: 'export default function Mock() {}', revisionId: head.revisionId },
         runtimeSource: '',
@@ -304,10 +327,25 @@ describe('the two-event card creation sequence never mounts the legacy sandbox',
       expect(pendingMarkup).not.toContain('sandbox=');
       expect(errorSpy).not.toHaveBeenCalled();
 
-      // Event 2: the revision lands a moment later; the frame can now compile.
-      const withRevision = applyServerEvent(withCard, {
+      // Event 2: the scaffold revision lands before the real source does. Its script
+      // is empty, so compiling it would be a 400; the card must stay pending.
+      const withScaffold = applyServerEvent(withCard, {
         type: 'server.revisionLanded',
         seq: snapshot.seq + 2,
+        revision: scaffoldRevision,
+      });
+      const scaffoldNode = project(withScaffold);
+      expect(scaffoldNode.data.revisionPending).toBe(true);
+      expect(scaffoldNode.data.compile).toBeNull();
+      const scaffoldMarkup = renderNode(scaffoldNode);
+      expect(scaffoldMarkup).toContain('data-revision-pending="true"');
+      expect(scaffoldMarkup).not.toContain('<iframe');
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      // Event 3: landRevision delivers real source; the frame can now compile.
+      const withRevision = applyServerEvent(withScaffold, {
+        type: 'server.revisionLanded',
+        seq: snapshot.seq + 3,
         revision,
       });
       const readyNode = project(withRevision);

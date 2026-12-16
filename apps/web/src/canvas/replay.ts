@@ -3,6 +3,7 @@ import type { RoomData } from '../room/reducer';
 import type { RoomStoreSnapshot } from '../room/roomStore';
 import type { CompileCacheEntry } from './compileCache';
 import type { RoomActions } from './context';
+import { revisionHasCompilableSource } from './projection';
 
 /**
  * The scrubber's range. A room with revisions replays rev 1..head; an empty room
@@ -104,7 +105,7 @@ export function replayCompileFor(
 ): (card: Card) => (() => Promise<CompileCacheEntry>) | null {
   return (card) => {
     const head = replayHeadRevision(snapshot, card.id);
-    if (head === null) return null;
+    if (head === null || !revisionHasCompilableSource(head)) return null;
     return () => compileRevision(head);
   };
 }

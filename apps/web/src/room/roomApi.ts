@@ -9,6 +9,7 @@ import {
   CompareResult,
   Decision as DecisionSchema,
   ErrorEnvelope,
+  LoopId,
   ObjectId,
   Proposal as ProposalSchema,
   ProposalId,
@@ -197,9 +198,16 @@ export class RoomApi {
     return CardSchema.parse(await this.call('POST', `/rooms/${this.roomId}/cards`, input));
   }
 
-  async snapshot(): Promise<{ revisions: Revision[]; cards: Card[] }> {
-    const body = await this.call<{ revisions: unknown[]; cards: unknown[] }>('GET', `/rooms/${this.roomId}`);
-    return { revisions: Revision.array().parse(body.revisions), cards: CardSchema.array().parse(body.cards) };
+  async snapshot(): Promise<{ revisions: Revision[]; cards: Card[]; loops: AutoresearchLoop[] }> {
+    const body = await this.call<{ revisions: unknown[]; cards: unknown[]; loops?: unknown[] }>(
+      'GET',
+      `/rooms/${this.roomId}`,
+    );
+    return {
+      revisions: Revision.array().parse(body.revisions),
+      cards: CardSchema.array().parse(body.cards),
+      loops: LoopSchema.array().parse(body.loops ?? []),
+    };
   }
 
   /**
@@ -361,6 +369,25 @@ export class RoomApi {
     parts: MergePart[];
   }): Promise<CherryPickRequest> {
     return CherryPickRequest.parse(await this.call('POST', `/rooms/${this.roomId}/merges`, input));
+  }
+
+  /**
+   * Asks the authority to compose and measure the merge's candidate. The body names
+   * only an optional loop; the source content comes from the merge row and the
+   * server's own generator, never from the client.
+   */
+  async synthesizeMerge(
+    mergeId: string,
+    input: { loopId?: string } = {},
+  ): Promise<SynthesizeMergeResponse> {
+    const body = input.loopId === undefined ? {} : { loopId: LoopId.parse(input.loopId) };
+    return parseSynthesizeResponse(
+      await this.call<unknown>(
+        'POST',
+        `/rooms/${this.roomId}/merges/${mergeId}/synthesize`,
+        body,
+      ),
+    );
   }
 
   /**
@@ -556,6 +583,15 @@ export class RoomApi {
   }
 }
 
+/** The authority's answer to a synthesize call: the candidate it stored and measured. */
+export interface SynthesizeMergeResponse {
+  readonly merge: CherryPickRequest;
+  readonly branch: Branch;
+  readonly candidateRevisionId: RevisionId | null;
+  readonly revision: Revision;
+  readonly run: CheckRun;
+}
+
 /** One card's chain as the authority holds it, in `seq` order. */
 export interface CardHistory {
   objectId: string;
@@ -582,6 +618,19 @@ function asRecord(body: unknown, what: string): Record<string, unknown> {
  * re-declared: every field is validated by the same `Revision`/`Card`/`Decision`
  * parser the rest of the client uses, so a server change breaks here loudly.
  */
+function parseSynthesizeResponse(body: unknown): SynthesizeMergeResponse {
+  const record = asRecord(body, 'synthesize response');
+  const candidate = record['candidateRevisionId'];
+  return {
+    merge: CherryPickRequest.parse(record['merge']),
+    branch: Branch.parse(record['branch']),
+    candidateRevisionId:
+      candidate === null || candidate === undefined ? null : RevisionId.parse(candidate),
+    revision: Revision.parse(record['revision']),
+    run: CheckRun.parse(record['run']),
+  };
+}
+
 function parseCardHistory(body: unknown): CardHistory {
   const record = asRecord(body, 'card history');
   return {

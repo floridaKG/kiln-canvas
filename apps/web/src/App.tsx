@@ -32,7 +32,7 @@ import { BindingBar } from './canvas/BindingBar';
 import { bindSelection, bindingStatus, type SelectionBinding } from './canvas/binding';
 import { createRaceSurface } from './canvas/raceAdapter';
 import { RevisionId } from '@kiln/protocol';
-import { bestTrial, type RaceTrial } from './canvas/race';
+import type { RaceTrial } from './canvas/race';
 import { RoomApi, RoomApiError } from './room/roomApi';
 import { forkAndRace, synthesize } from './room/fork';
 import { buildVariantTree } from './canvas/variantTree';
@@ -707,18 +707,28 @@ export default function App() {
     setRace((state) => ({ ...state, busy: true, error: null }));
     try {
       if (surface === null) return;
-      const { mergeId } = await synthesize({
+      const result = await synthesize({
         api,
         surface,
         forkCard,
         winner,
         targetCard: card,
         targetRevision,
-        parts: [{ selector: 'body', granularity: 'section', label: 'whole prototype' }],
       });
-      setPendingMerge({ id: mergeId, winnerLabel: winner.variant.label });
+      if (result.candidateRevisionId === null || result.candidate === null) {
+        const failed = result.run.results.filter((entry) => entry.status === 'failed').length;
+        setPendingMerge(null);
+        setRace((state) => ({
+          ...state,
+          busy: false,
+          error: `synthesis ran its checks red (${failed} failed of ${result.run.results.length}); nothing is ready to accept`,
+        }));
+        return;
+      }
+      setPendingMerge({ id: result.mergeId, winnerLabel: winner.variant.label });
       setRace((state) => ({ ...state, busy: false }));
     } catch (error) {
+      setPendingMerge(null);
       setRace((state) => ({
         ...state,
         busy: false,
@@ -732,10 +742,8 @@ export default function App() {
    * no content: the winning revision is already stored server-side and the merge
    * names it, so the client only names the merge it is accepting.
    */
-  const runAccept = async (winner: RaceTrial) => {
+  const runAccept = async () => {
     if (api === null || pendingMerge === null) return;
-    const produced = winner.trial.outcome;
-    if (produced.outcome !== 'keep') return;
     setRace((state) => ({ ...state, busy: true, error: null }));
     try {
       await api.acceptMerge(pendingMerge.id);
@@ -1495,10 +1503,7 @@ export default function App() {
                     }
                     onFork={() => void runFork(selectedCard)}
                     onSynthesize={(winner) => void runSynthesize(selectedCard, winner)}
-                    onAccept={() => {
-                      const winner = bestTrial(race.trials);
-                      if (winner !== null) void runAccept(winner);
-                    }}
+                    onAccept={() => void runAccept()}
                     pendingMerge={pendingMerge}
                     targetRevision={headOf(selectedCard.id)}
                   />

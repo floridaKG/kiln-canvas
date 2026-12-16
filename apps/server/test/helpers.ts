@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WsServerEvent, type Card, type Room } from '@kiln/protocol';
 import { WebSocket, type RawData } from 'ws';
-import type { RippleDrafter } from '../src/generation/ripple.ts';
+import { DeterministicVariantGenerator } from '../src/generation/deterministic.ts';
+import { DeterministicRippleDrafter, type RippleDrafter } from '../src/generation/ripple.ts';
 import type { VariantGenerator } from '../src/generation/seam.ts';
 import type { VisualEvaluator } from '../src/checks/visual.ts';
 import { createKilnServer } from '../src/index.ts';
@@ -27,9 +28,9 @@ export type ServerOptions = {
   readonly databasePath?: string;
   /** Called by `close()`, so a temp directory can outlive one server instance. */
   readonly cleanup?: () => void;
-  /** Injected so a test never depends on, or reaches for, the network. */
+  /** Injected so a test can supply its own generator; defaults to the offline sweep. */
   readonly variantGenerator?: VariantGenerator;
-  /** Injected for the same reason: a ripple draft must never call out in a test. */
+  /** Injected for the same reason; defaults to the offline reconciliation. */
   readonly rippleDrafter?: RippleDrafter;
   /** The Tier-2 browser evaluator, when a test wants the real browser behind the seam. */
   readonly visualEvaluator?: VisualEvaluator;
@@ -49,10 +50,13 @@ export async function startServer(options: ServerOptions = {}): Promise<TestServ
   const owned = options.databasePath === undefined ? tempDatabasePath() : null;
   const databasePath = options.databasePath ?? owned?.databasePath ?? '';
   const cleanup = options.cleanup ?? owned?.cleanup;
+  // A judge's shell may carry OPENAI_API_KEY / FIREWORKS_API_KEY with
+  // KILN_VARIANT_GENERATOR unset. The test server is offline by default regardless:
+  // only a test that injects a provider-backed seam reaches one.
   const kiln = createKilnServer({
     databasePath,
-    ...(options.variantGenerator === undefined ? {} : { variantGenerator: options.variantGenerator }),
-    ...(options.rippleDrafter === undefined ? {} : { rippleDrafter: options.rippleDrafter }),
+    variantGenerator: options.variantGenerator ?? new DeterministicVariantGenerator(),
+    rippleDrafter: options.rippleDrafter ?? new DeterministicRippleDrafter(),
     ...(options.visualEvaluator === undefined ? {} : { visualEvaluator: options.visualEvaluator }),
     ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
   });

@@ -360,65 +360,86 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
               'relative overflow-hidden rounded-lg border border-rule bg-white shadow-sm transition-[width] duration-200',
               mode === 'mobile' ? 'mx-auto' : '',
             )}
-            style={{ width: stageWidth, height: tier === 'far' ? 240 : undefined }}
+            style={{
+              width: stageWidth,
+              height:
+                tier === 'far'
+                  ? 240
+                  : data.revisionPending
+                    ? prototypeStageHeight(card, tier)
+                    : undefined,
+            }}
           >
-            <iframe
-              ref={frameRef}
-              title={`${card.title} live prototype`}
-              srcDoc={sandboxDocument({
-                appOrigin: window.location.origin,
-                cardId: card.id,
-                roomId: card.roomId,
-                html: card.source.html,
-                css: card.source.css,
-                js: card.source.js,
-              })}
-              // `allow-forms` is needed for mockups whose JS handles submit; without
-              // it the browser refuses the submit event entirely. `allow-same-origin`
-              // stays off, so the frame keeps an opaque origin and cannot touch the app.
-              sandbox="allow-scripts allow-forms"
-              className="block w-full bg-white"
-              style={{ height: prototypeStageHeight(card, tier) }}
-              loading="lazy"
-            />
-            {/* Wheel and drag events inside an iframe never reach the canvas, so the
-                stage stays shielded until the user opts into interacting with it. */}
-            {!interactive && !pinning ? (
-              <button
-                type="button"
-                onClick={() => setInteractivity(true)}
-                className="group absolute inset-0 grid place-items-center bg-paper/0"
-                aria-label="Interact with the prototype"
+            {data.revisionPending ? (
+              <div
+                className="grid h-full place-items-center px-4 text-center"
+                data-revision-pending="true"
               >
-                <span className="rounded-full border border-rule bg-[#fffdf8]/95 px-3 py-1.5 text-[10.5px] font-semibold text-ink-soft opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
-                  Click to interact
-                </span>
-              </button>
-            ) : null}
-            {pinning ? (
-              <PinOverlay
-                card={card}
-                comments={data.comments}
-                sponsors={data.sponsors}
-                agentLabels={data.agentLabels}
-                mode={mode === 'mobile' ? 'mobile' : 'desktop'}
-                pinning={pinning}
-                onTogglePinning={() => setPinning(false)}
-              />
+                <p className="text-[11px] leading-relaxed text-ink-faint">
+                  Waiting for this card's first revision…
+                </p>
+              </div>
             ) : (
-              data.comments.map((comment, index) => (
-                <span
-                  key={comment.id}
-                  className="pin-marker"
-                  style={{ left: `${comment.anchor.x * 100}%`, top: `${comment.anchor.y * 100}%` }}
-                  title={`${attributionText(attributionOf(comment.author, data.sponsors, data.agentLabels))}: ${comment.body}`}
-                  role="img"
-                  aria-label={`Pin ${index + 1}: ${attributionText(attributionOf(comment.author, data.sponsors, data.agentLabels))} — ${comment.body}`}
-                  data-attribution={comment.author.kind}
-                >
-                  {index + 1}
-                </span>
-              ))
+              <>
+                <iframe
+                  ref={frameRef}
+                  title={`${card.title} live prototype`}
+                  srcDoc={sandboxDocument({
+                    appOrigin: window.location.origin,
+                    cardId: card.id,
+                    roomId: card.roomId,
+                    html: card.source.html,
+                    css: card.source.css,
+                    js: card.source.js,
+                  })}
+                  // `allow-forms` is needed for mockups whose JS handles submit; without
+                  // it the browser refuses the submit event entirely. `allow-same-origin`
+                  // stays off, so the frame keeps an opaque origin and cannot touch the app.
+                  sandbox="allow-scripts allow-forms"
+                  className="block w-full bg-white"
+                  style={{ height: prototypeStageHeight(card, tier) }}
+                  loading="lazy"
+                />
+                {/* Wheel and drag events inside an iframe never reach the canvas, so the
+                    stage stays shielded until the user opts into interacting with it. */}
+                {!interactive && !pinning ? (
+                  <button
+                    type="button"
+                    onClick={() => setInteractivity(true)}
+                    className="group absolute inset-0 grid place-items-center bg-paper/0"
+                    aria-label="Interact with the prototype"
+                  >
+                    <span className="rounded-full border border-rule bg-[#fffdf8]/95 px-3 py-1.5 text-[10.5px] font-semibold text-ink-soft opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                      Click to interact
+                    </span>
+                  </button>
+                ) : null}
+                {pinning ? (
+                  <PinOverlay
+                    card={card}
+                    comments={data.comments}
+                    sponsors={data.sponsors}
+                    agentLabels={data.agentLabels}
+                    mode={mode === 'mobile' ? 'mobile' : 'desktop'}
+                    pinning={pinning}
+                    onTogglePinning={() => setPinning(false)}
+                  />
+                ) : (
+                  data.comments.map((comment, index) => (
+                    <span
+                      key={comment.id}
+                      className="pin-marker"
+                      style={{ left: `${comment.anchor.x * 100}%`, top: `${comment.anchor.y * 100}%` }}
+                      title={`${attributionText(attributionOf(comment.author, data.sponsors, data.agentLabels))}: ${comment.body}`}
+                      role="img"
+                      aria-label={`Pin ${index + 1}: ${attributionText(attributionOf(comment.author, data.sponsors, data.agentLabels))} — ${comment.body}`}
+                      data-attribution={comment.author.kind}
+                    >
+                      {index + 1}
+                    </span>
+                  ))
+                )}
+              </>
             )}
           </div>
         </div>

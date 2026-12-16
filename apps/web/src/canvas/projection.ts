@@ -51,6 +51,13 @@ export type CardNodeData = {
    * frame asks what to render.
    */
   compile: (() => Promise<CompileCacheEntry>) | null;
+  /**
+   * True while this prototype has no head revision in the snapshot yet, even though
+   * the canvas has a compile route. The node waits instead of mounting the sandbox:
+   * a frame with no compiler falls back to executing the card's TSX as a classic
+   * script, which is an error and not a preview.
+   */
+  revisionPending: boolean;
 };
 
 /** What the canvas knows about one card's causal state beyond the card row. */
@@ -141,6 +148,7 @@ export function toNodes(
   return cards.map((card) => {
     const run = runs.get(card.id);
     const stale = staleIds.has(card.id);
+    const compile = card.type === 'prototype' && compileFor !== null ? compileFor(card) : null;
     return {
       id: card.id,
       type: card.type,
@@ -171,8 +179,11 @@ export function toNodes(
         agentLabels,
         roomState,
         // Only a prototype has anything to compile; every other card gets null so a
-        // node never has to ask what kind of card it is holding.
-        compile: card.type === 'prototype' && compileFor !== null ? compileFor(card) : null,
+        // node never has to ask what kind of card it is holding. A prototype the
+        // canvas can compile but whose head revision has not arrived yet is pending,
+        // never a legacy preview.
+        compile,
+        revisionPending: card.type === 'prototype' && compileFor !== null && compile === null,
       },
       style: {
         width: card.width,

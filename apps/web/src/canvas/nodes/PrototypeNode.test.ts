@@ -4,11 +4,21 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ReactFlowProvider } from '@xyflow/react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { CheckId, ObjectId, PrototypeCard } from '@kiln/protocol';
+import {
+  CheckId,
+  ObjectId,
+  PrototypeCard,
+  Revision,
+  RevisionId,
+  SharedRevisionPayload,
+  type Card,
+} from '@kiln/protocol';
 import { PrototypeNode } from './PrototypeNode';
 import { SemanticZoomContext } from '../context';
-import { toNodes, type CardNode, type SemanticZoomTier } from '../projection';
-import { ROOM_ID_VALUE, alexHuman, alexSponsor } from '../../room/fixtures';
+import { staleCardIds, toNodes, type CardNode, type SemanticZoomTier } from '../projection';
+import type { CompileCacheEntry } from '../compileCache';
+import { EMPTY_ROOM_DATA, applyServerEvent, type RoomData } from '../../room/reducer';
+import { ROOM_ID_VALUE, alexHuman, alexSponsor, fixtureSnapshot } from '../../room/fixtures';
 
 /**
  * The prototype stage has to be tall enough to click a control inside it. An agent
@@ -131,6 +141,187 @@ describe('the prototype stage keeps a clickable height', () => {
 function code(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 }
+
+describe('a prototype waits for its first revision instead of mounting the legacy frame', () => {
+  const card = prototypeCard(580, 540);
+  const loader = async (): Promise<CompileCacheEntry> => ({
+    outcome: { ok: true, module: 'export default function Mock() {}', revisionId: 'rev_0003' },
+    runtimeSource: '',
+  });
+
+  it('renders a pending state and no sandbox while the head revision is unknown', () => {
+    const [pending] = toNodes(
+      [card],
+      [],
+      new Set<string>(),
+      [],
+      [alexSponsor],
+      new Map(),
+      undefined,
+      undefined,
+      () => null,
+    );
+    if (pending === undefined) throw new Error('toNodes produced no node');
+    expect(pending.data.revisionPending).toBe(true);
+    const markup = renderNode(pending);
+    expect(markup).toContain('data-revision-pending="true"');
+    expect(markup).not.toContain('<iframe');
+    expect(markup).not.toContain('srcDoc');
+    expect(markup).not.toContain('sandbox=');
+  });
+
+  it('mounts the sandbox once the head revision gives it a compile loader', () => {
+    const [ready] = toNodes(
+      [card],
+      [],
+      new Set<string>(),
+      [],
+      [alexSponsor],
+      new Map(),
+      undefined,
+      undefined,
+      () => loader,
+    );
+    if (ready === undefined) throw new Error('toNodes produced no node');
+    expect(ready.data.revisionPending).toBe(false);
+    const markup = renderNode(ready);
+    expect(markup).toContain('<iframe');
+    expect(markup).not.toContain('data-revision-pending');
+  });
+});
+
+describe('the two-event card creation sequence never mounts the legacy sandbox', () => {
+  const NEW_CARD = ObjectId.parse('obj_newjsx01');
+  const NEW_REV = RevisionId.parse('rev_newjsx01');
+  const source = {
+    html: '<div id="root"></div>',
+    css: 'body { margin: 0; }',
+    js: [
+      'export default function Mock() {',
+      '  return (<main><section id="hero"><h2>Hero</h2></section></main>);',
+      '}',
+      '',
+    ].join('\n'),
+  };
+  const checkBar = [
+    {
+      kind: 'console-error' as const,
+      checkId: CheckId.parse('chk_err02'),
+      label: 'No console errors',
+      maxErrors: 0,
+    },
+  ];
+  const created = PrototypeCard.parse({
+    id: NEW_CARD,
+    roomId: ROOM_ID_VALUE,
+    type: 'prototype',
+    title: 'Just created',
+    source,
+    viewport: 'desktop',
+    checkBar,
+    x: 700,
+    y: 120,
+    width: 580,
+    height: 540,
+    zIndex: 4,
+    ownerSponsorId: alexHuman.sponsorId,
+    createdAt: '2026-12-15T00:00:00.000Z',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+    lastCheckRunId: null,
+  });
+  const revision = Revision.parse({
+    revisionId: NEW_REV,
+    objectId: NEW_CARD,
+    parentRevisionId: null,
+    seq: 1,
+    author: alexHuman,
+    payload: SharedRevisionPayload.parse({
+      type: 'prototype',
+      title: 'Just created',
+      source,
+      viewport: 'desktop',
+      checkBar,
+    }),
+    createdAt: '2026-12-15T00:00:00.000Z',
+  });
+
+  /** The loader App builds: a card compiles only once its head revision is known. */
+  function compileFor(data: RoomData): (card: Card) => (() => Promise<CompileCacheEntry>) | null {
+    return (card) => {
+      const revisions = data.revisions.filter((entry) => entry.objectId === card.id);
+      const head = revisions.reduce<Revision | null>(
+        (best, entry) => (best === null || entry.seq > best.seq ? entry : best),
+        null,
+      );
+      if (head === null) return null;
+      return async () => ({
+        outcome: { ok: true, module: 'export default function Mock() {}', revisionId: head.revisionId },
+        runtimeSource: '',
+      });
+    };
+  }
+
+  function project(data: RoomData): CardNode {
+    const nodes = toNodes(
+      data.cards,
+      data.comments,
+      staleCardIds(data.stale),
+      data.checkRuns,
+      data.sponsors,
+      data.agentLabels,
+      undefined,
+      data.state,
+      compileFor(data),
+    );
+    const node = nodes.find((candidate) => candidate.id === NEW_CARD);
+    if (node === undefined) throw new Error('the created card is not in the projection');
+    return node;
+  }
+
+  it('holds the frame pending on cardDelta and mounts it only after revisionLanded', () => {
+    const snapshot = fixtureSnapshot();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // Event 1: the card row arrives before its revision.
+      const afterCard = applyServerEvent(EMPTY_ROOM_DATA, {
+        type: 'server.snapshot',
+        seq: snapshot.seq,
+        snapshot,
+      });
+      const withCard = applyServerEvent(afterCard, {
+        type: 'server.cardDelta',
+        seq: snapshot.seq + 1,
+        delta: { op: 'upsert', card: created },
+      });
+      expect(withCard.cards.some((card) => card.id === NEW_CARD)).toBe(true);
+      expect(withCard.revisions.some((entry) => entry.objectId === NEW_CARD)).toBe(false);
+
+      const pendingNode = project(withCard);
+      expect(pendingNode.data.revisionPending).toBe(true);
+      const pendingMarkup = renderNode(pendingNode);
+      expect(pendingMarkup).toContain('data-revision-pending="true"');
+      expect(pendingMarkup).not.toContain('<iframe');
+      expect(pendingMarkup).not.toContain('sandbox=');
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      // Event 2: the revision lands a moment later; the frame can now compile.
+      const withRevision = applyServerEvent(withCard, {
+        type: 'server.revisionLanded',
+        seq: snapshot.seq + 2,
+        revision,
+      });
+      const readyNode = project(withRevision);
+      expect(readyNode.data.revisionPending).toBe(false);
+      expect(readyNode.data.compile).not.toBeNull();
+      const readyMarkup = renderNode(readyNode);
+      expect(readyMarkup).toContain('<iframe');
+      expect(readyMarkup).not.toContain('data-revision-pending');
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
 
 describe('a frame mounted after a write receives the slice the room already holds', () => {
   it('posts the bridge outcome through the helper that carries the ready followups', () => {

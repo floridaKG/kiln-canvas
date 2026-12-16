@@ -13,6 +13,58 @@ describe('semanticZoomTier', () => {
   });
 });
 
+describe('a prototype whose head revision has not arrived yet', () => {
+  const snapshot = fixtureSnapshot();
+  const loader = async () => ({
+    outcome: { ok: true as const, module: 'export default function Mock() {}', revisionId: 'rev_0003' },
+    runtimeSource: '',
+  });
+
+  it('is pending while the canvas can compile but the card has no revision', () => {
+    const nodes = toNodes(
+      snapshot.cards,
+      snapshot.comments,
+      staleCardIds(snapshot.stale),
+      [],
+      [],
+      new Map(),
+      undefined,
+      undefined,
+      () => null,
+    );
+    const prototype = nodes.find((node) => node.type === 'prototype');
+    expect(prototype?.data.revisionPending).toBe(true);
+    expect(prototype?.data.compile).toBeNull();
+    // A non-prototype card is never pending: it has nothing to compile.
+    const brief = nodes.find((node) => node.type === 'brief');
+    expect(brief?.data.revisionPending).toBe(false);
+  });
+
+  it('is not pending once its head revision gives the canvas a loader', () => {
+    const nodes = toNodes(
+      snapshot.cards,
+      snapshot.comments,
+      staleCardIds(snapshot.stale),
+      [],
+      [],
+      new Map(),
+      undefined,
+      undefined,
+      () => loader,
+    );
+    const prototype = nodes.find((node) => node.type === 'prototype');
+    expect(prototype?.data.revisionPending).toBe(false);
+    expect(prototype?.data.compile).not.toBeNull();
+  });
+
+  it('keeps the legacy preview available when the canvas has no compile route', () => {
+    const nodes = toNodes(snapshot.cards, snapshot.comments, staleCardIds(snapshot.stale), []);
+    const prototype = nodes.find((node) => node.type === 'prototype');
+    expect(prototype?.data.compile).toBeNull();
+    expect(prototype?.data.revisionPending).toBe(false);
+  });
+});
+
 describe('toNodes', () => {
   it('projects every protocol card to a node with its own type and geometry', () => {
     const snapshot = fixtureSnapshot();

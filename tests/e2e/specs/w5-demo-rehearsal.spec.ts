@@ -93,7 +93,9 @@ async function seedDemoRoom(): Promise<SeedOutput> {
       .map((kind) => kind.trim())
       .filter((kind) => kind !== ""),
     ownerToken: pick(/token:\s*'([^']+)'/, "owner token"),
-    inviteLink: pick(/invite\s+(http\S+)/, "invite link"),
+    // The seed prints the single-use member link on the `teammate` line and the
+    // multi-use judge link on a separate block; the rehearsal joins as the teammate.
+    inviteLink: pick(/teammate\s+(http\S+)/, "teammate invite link"),
     rows,
     stdout,
   };
@@ -132,21 +134,7 @@ function watchForErrors(page: Page, label: string, into: string[]): void {
   page.on("pageerror", (error) => record(error.message));
 }
 
-// The seed's room is alive, but the board does not show all of it: the tasks card never
-// renders the self-serve marker the seed prints (apps/web/src/canvas/nodes/TasksNode.tsx),
-// the canvas draws no causal edges at all (apps/web/src/canvas/CanvasShell.tsx renders
-// `edges={[]}`), and a read-only observer is offered the invite control
-// (apps/web/src/App.tsx). Un-skip when those product defects land.
-test.fixme(
-  "the demo room is alive the moment a judge opens it",
-  {
-    annotation: {
-      type: "product-defect",
-      description:
-        "self-serve row not rendered (apps/web/src/canvas/nodes/TasksNode.tsx); no causal edges drawn (apps/web/src/canvas/CanvasShell.tsx renders edges={[]}); observer offered the invite control (apps/web/src/App.tsx)",
-    },
-  },
-  async ({ browser, request }) => {
+test("the demo room is alive the moment a judge opens it", async ({ browser, request }) => {
   test.setTimeout(180_000);
 
   // ---- 1. the seed runs as the demo would, and its own output is what we use --------

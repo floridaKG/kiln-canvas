@@ -232,7 +232,7 @@ export async function requestReview(
   objectId: string,
   revisionId: string,
   reviewerSponsorId: string,
-): Promise<{ id: string; status: string }> {
+): Promise<{ id: string; verdict: string }> {
   return rest(request, "POST", `/rooms/${roomId}/reviews`, {
     token,
     data: { objectId, revisionId, reviewerSponsorId },
@@ -247,7 +247,7 @@ export function answerReview(
   verdict: "approved" | "changes_suggested",
   findings: Array<{ severity: "blocking" | "major" | "minor" | "nit"; message: string; selector?: string }> = [],
 ) {
-  return rest(request, "PATCH", `/rooms/${roomId}/reviews/${reviewId}`, {
+  return rest<{ id: string; verdict: string }>(request, "PATCH", `/rooms/${roomId}/reviews/${reviewId}`, {
     token,
     data: { verdict, findings },
   });
@@ -266,7 +266,10 @@ export function decide(
     proposalId?: string;
   },
 ) {
-  return rest(request, "POST", `/rooms/${roomId}/decisions`, { token, data: input });
+  return rest<{ id: string; kind: string }>(request, "POST", `/rooms/${roomId}/decisions`, {
+    token,
+    data: input,
+  });
 }
 
 export function compare(
@@ -284,12 +287,14 @@ export function compare(
           rightRevisionId: query.rightRevisionId,
         },
   );
-  return rest<{ entries: Array<{ kind: string; path: string }> }>(
-    request,
-    "GET",
-    `/rooms/${roomId}/compare?${params.toString()}`,
-    { token },
-  );
+  return rest<{
+    objectId: string;
+    left?: { revisionId: string };
+    right?: { revisionId: string };
+    baseRevision?: { revisionId: string };
+    proposal?: { id: string };
+    diff?: { type: string; entries: Array<{ kind: string; path: string }> };
+  }>(request, "GET", `/rooms/${roomId}/compare?${params.toString()}`, { token });
 }
 
 export function readHistory(request: APIRequestContext, roomId: string, token: string) {

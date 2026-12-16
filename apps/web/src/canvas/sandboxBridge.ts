@@ -1,4 +1,5 @@
 import type { JsonValue, RoomState } from '@kiln/protocol';
+import { clampPoint, MAX_PIN_SELECTOR_LENGTH, type SelectorPoints } from './pinSelector';
 
 /**
  * The sandbox bridge: the only channel between a prototype running in a sandboxed
@@ -113,6 +114,17 @@ export type PrototypeRequest =
 /** Messages the app sends into the frame. */
 export type HostMessage =
   | {
+      readonly type: 'kiln.selector.at';
+      readonly requestId: string;
+      readonly x: number;
+      readonly y: number;
+    }
+  | {
+      readonly type: 'kiln.selector.resolve';
+      readonly requestId: string;
+      readonly selectors: readonly string[];
+    }
+  | {
       readonly type: 'kiln.state.value';
       readonly requestId: string;
       readonly key: string;
@@ -139,6 +151,27 @@ export type HostMessage =
       readonly runtimeSource: string;
     }
   | { readonly type: 'kiln.diagnostic'; readonly requestId: string; readonly lines: readonly string[] };
+
+/** A reply from the frame to a host selector request. */
+export type FrameSelectorReply =
+  | {
+      readonly type: 'kiln.selector.captured';
+      readonly requestId: string;
+      readonly selector: string | null;
+      readonly x: number | null;
+      readonly y: number | null;
+    }
+  | {
+      readonly type: 'kiln.selector.rects';
+      readonly requestId: string;
+      readonly rects: SelectorPoints;
+    };
+
+/** A frame event with no reply: its DOM changed, so selector positions may have moved. */
+export type PrototypeEvent = { readonly type: 'kiln.dom.changed' };
+
+/** Everything a frame may post to the host, validated at the boundary. */
+export type PrototypeMessage = PrototypeRequest | FrameSelectorReply | PrototypeEvent;
 
 /**
  * What the bridge needs from the app. Each is injected so the bridge holds no token,
@@ -187,16 +220,63 @@ export type BridgeOutcome = {
   readonly followUps?: readonly HostMessage[];
 };
 
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function parseSelectorRects(value: unknown): SelectorPoints {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  const rects: Record<string, { readonly x: number; readonly y: number } | null> = {};
+  const entries = Object.entries(value as Record<string, unknown>).slice(0, 200);
+  for (const [selector, raw] of entries) {
+    if (selector.length === 0 || selector.length > MAX_PIN_SELECTOR_LENGTH) continue;
+    if (raw === null) {
+      rects[selector] = null;
+      continue;
+    }
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      rects[selector] = null;
+      continue;
+    }
+    const point = raw as Record<string, unknown>;
+    const x = finiteOrNull(point['x']);
+    const y = finiteOrNull(point['y']);
+    rects[selector] = x === null || y === null ? null : clampPoint(x, y);
+  }
+  return rects;
+}
+
 /**
- * Reads a message from a frame as a prototype request, or null if it is not one.
- * Everything is validated here rather than trusted: the frame is untrusted code.
+ * Reads a message from a frame, or null if it is not one. Everything is validated
+ * here rather than trusted: the frame is untrusted code.
  */
-export function parsePrototypeRequest(data: unknown): PrototypeRequest | null {
+export function parsePrototypeMessage(data: unknown): PrototypeMessage | null {
   if (typeof data !== 'object' || data === null) return null;
   const record = data as Record<string, unknown>;
   const type = record['type'];
+  if (type === 'kiln.dom.changed') return { type };
   const requestId = record['requestId'];
   if (typeof requestId !== 'string' || requestId.length === 0 || requestId.length > 128) return null;
+
+  if (type === 'kiln.selector.captured') {
+    const rawSelector = record['selector'];
+    const selector =
+      typeof rawSelector === 'string' &&
+      rawSelector.length > 0 &&
+      rawSelector.length <= MAX_PIN_SELECTOR_LENGTH
+        ? rawSelector
+        : null;
+    return {
+      type,
+      requestId,
+      selector,
+      x: finiteOrNull(record['x']),
+      y: finiteOrNull(record['y']),
+    };
+  }
+  if (type === 'kiln.selector.rects') {
+    return { type, requestId, rects: parseSelectorRects(record['rects']) };
+  }
 
   if (type === 'kiln.ready') return { type, requestId };
 
@@ -210,6 +290,23 @@ export function parsePrototypeRequest(data: unknown): PrototypeRequest | null {
     return { type, requestId, key, value: record['value'] as JsonValue };
   }
   return null;
+}
+
+/**
+ * Reads a message from a frame as a state request, or null if it is another kind
+ * of message (a selector reply or a DOM-change event).
+ */
+export function parsePrototypeRequest(data: unknown): PrototypeRequest | null {
+  const message = parsePrototypeMessage(data);
+  if (message === null) return null;
+  if (
+    message.type === 'kiln.dom.changed' ||
+    message.type === 'kiln.selector.captured' ||
+    message.type === 'kiln.selector.rects'
+  ) {
+    return null;
+  }
+  return message;
 }
 
 /**

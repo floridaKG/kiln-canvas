@@ -82,3 +82,14 @@ describe('a failed compile renders as text, not as an empty frame', () => {
     expect(doc).toContain('id="kiln-root"');
   });
 });
+
+describe('DOM-anchored pin support inside the frame', () => {
+  it('carries the selector script and bridge requests before the loader', () => {
+    const doc = sandboxDocument(input);
+    expect(doc).toContain('__kilnPinSelectors');
+    expect(doc).toContain('kiln.selector.at');
+    expect(doc).toContain('kiln.selector.resolve');
+    expect(doc).toContain('kiln.dom.changed');
+    expect(doc.indexOf('__kilnPinSelectors')).toBeLessThan(doc.indexOf('kiln.selector.at'));
+  });
+});

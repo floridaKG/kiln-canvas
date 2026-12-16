@@ -5,6 +5,7 @@ import {
   type RoomId,
   type WsServerEvent,
 } from '@kiln/protocol';
+import { normalizePinSelector } from '../canvas/pinSelector';
 import { applyServerEvent, EMPTY_ROOM_DATA, type RoomData } from './reducer';
 import type { RoomTransport, TransportStatus } from './transport';
 
@@ -98,13 +99,26 @@ export class RoomStore {
     this.transport.send({ type: 'client.cursor', roomId: this.options.roomId, x, y });
   }
 
-  pinComment(objectId: string, x: number, y: number, body: string): void {
+  pinComment(
+    objectId: string,
+    x: number,
+    y: number,
+    body: string,
+    selector?: string | null,
+  ): void {
     const card = this.data.cards.find((candidate) => candidate.id === objectId);
     if (card === undefined) return;
+    const normalized = card.type === 'prototype' ? normalizePinSelector(selector) : null;
     this.transport.send({
       type: 'client.pinComment',
       roomId: card.roomId,
-      anchor: { x, y, objectId: card.id, revisionId: null },
+      anchor: {
+        x,
+        y,
+        objectId: card.id,
+        revisionId: null,
+        ...(normalized === null ? {} : { selector: normalized }),
+      },
       body,
       parentCommentId: null,
     });

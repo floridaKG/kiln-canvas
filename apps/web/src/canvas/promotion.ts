@@ -1,4 +1,10 @@
-import { isHumanActor, type ActorIdentity, type ScopedToken, type StaleBaseConflict } from '@kiln/protocol';
+import {
+  isHumanActor,
+  type ActorIdentity,
+  type Room,
+  type ScopedToken,
+  type StaleBaseConflict,
+} from '@kiln/protocol';
 import { RoomApiError } from '../room/roomApi';
 import type { SessionInfo } from '../room/reducer';
 
@@ -61,6 +67,17 @@ export function canContribute(session: SessionInfo | null): boolean {
   if (session === null) return false;
   if (!isHumanActor(session.actor)) return false;
   return session.token.scopes.includes('object:write') && session.token.scopes.includes('revision:propose');
+}
+
+/**
+ * Whether this session is the room's owner. Ownership is room state
+ * (`ownerSponsorId`), not a token scope: a member carries the same scopes as the
+ * owner, so the scope list cannot tell them apart.
+ */
+export function isRoomOwner(session: SessionInfo | null, room: Room | null): boolean {
+  if (session === null || room === null) return false;
+  if (!isHumanActor(session.actor)) return false;
+  return String(session.actor.sponsorId) === String(room.ownerSponsorId);
 }
 
 /** Whether this session may mint an invite: growing the room is the owner's act. */

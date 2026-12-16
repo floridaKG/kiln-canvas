@@ -279,11 +279,11 @@ export function ApprovalQueueModal({
           )}
         </div>
 
-        <footer className="border-t border-rule-soft bg-[#fbf8f1] px-6 py-3">
+        <footer className="border-t border-rule-soft bg-[#fbf8f1] px-5 py-3">
           <div className="flex items-center justify-between gap-3">
             {gate.enabled ? (
               <span
-                className="max-w-[380px] text-[11px] leading-relaxed text-ink-soft"
+                className="min-w-0 flex-1 text-[11px] leading-snug text-ink-soft"
                 data-approval-note="true"
               >
                 Accept is human-only and carries only the passing, non-stale proposals. Unchecked,
@@ -291,18 +291,18 @@ export function ApprovalQueueModal({
               </span>
             ) : (
               <span
-                className="text-[11px] leading-relaxed text-ink-soft"
+                className="min-w-0 flex-1 text-[11px] leading-snug text-ink-soft"
                 data-approval-blocked="true"
               >
                 {gate.message}
               </span>
             )}
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
                 onClick={onReload}
                 disabled={busy || loading}
-                className="rounded-lg border border-rule bg-white px-3.5 py-1.5 text-[11.5px] font-semibold text-ink-soft hover:border-ink-faint disabled:opacity-40"
+                className="shrink-0 whitespace-nowrap rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft hover:border-ink-faint disabled:opacity-40"
               >
                 Reload
               </button>
@@ -317,7 +317,7 @@ export function ApprovalQueueModal({
                       ? 'Nothing in this queue is passing and non-stale, so there is nothing to accept'
                       : 'Accept every passing, non-stale proposal in one batch'
                   }
-                  className="rounded-lg bg-ink px-4 py-1.5 text-[11.5px] font-semibold text-paper hover:bg-slate-deep disabled:opacity-40"
+                  className="shrink-0 whitespace-nowrap rounded-lg bg-ink px-3.5 py-1.5 text-[11.5px] font-semibold text-paper hover:bg-slate-deep disabled:opacity-40"
                 >
                   Accept {ids.length} passing
                 </button>
@@ -325,7 +325,7 @@ export function ApprovalQueueModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-rule bg-white px-3.5 py-1.5 text-[11.5px] font-semibold text-ink-soft hover:border-ink-faint"
+                className="shrink-0 whitespace-nowrap rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft hover:border-ink-faint"
               >
                 Done
               </button>

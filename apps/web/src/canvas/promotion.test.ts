@@ -3,6 +3,7 @@ import {
   AgentSessionId,
   ObjectId,
   RevisionId,
+  Room,
   RoomId,
   ScopedToken,
   SponsorId,
@@ -13,7 +14,15 @@ import {
 import { alexAgent, alexHuman, alexSponsor, FIXTURE_NOW, fixtureToken } from '../room/fixtures';
 import { RoomApiError } from '../room/roomApi';
 import type { SessionInfo } from '../room/reducer';
-import { actWithRecompare, canContribute, canInvite, promotionGate, staleConflictOf, staleSides } from './promotion';
+import {
+  actWithRecompare,
+  canContribute,
+  canInvite,
+  isRoomOwner,
+  promotionGate,
+  staleConflictOf,
+  staleSides,
+} from './promotion';
 
 function sessionWith(actor: SessionInfo['actor'], token: ScopedTokenValue): SessionInfo {
   return { actor, sponsor: alexSponsor, token };
@@ -194,5 +203,41 @@ describe('who may contribute at all', () => {
   it('no session contributes nothing', () => {
     expect(canContribute(null)).toBe(false);
     expect(canInvite(null)).toBe(false);
+  });
+});
+
+describe('room ownership is room state, not a scope', () => {
+  const room = Room.parse({
+    id: RoomId.parse('room_kiln01'),
+    name: 'Onboarding redesign',
+    ownerSponsorId: SponsorId.parse('spn_alex01'),
+    memberSponsorIds: [SponsorId.parse('spn_alex01'), SponsorId.parse('spn_maya02')],
+    privacyMode: 'shared',
+    settings: { gridSize: 16, snapToGrid: false, maxCards: 50 },
+    createdAt: FIXTURE_NOW,
+  });
+  const memberToken = humanToken([
+    'room:read',
+    'object:read',
+    'object:write',
+    'revision:propose',
+    'review:request',
+    'revision:approve',
+    'revision:decline',
+    'revision:restore',
+    'merge:approve',
+    'state:write',
+  ]);
+
+  it('is true only for the owner sponsor, even though a member carries the same scopes', () => {
+    expect(isRoomOwner(sessionWith(alexHuman, memberToken), room)).toBe(true);
+    const maya = { kind: 'human' as const, sponsorId: SponsorId.parse('spn_maya02') };
+    expect(isRoomOwner(sessionWith(maya, memberToken), room)).toBe(false);
+  });
+
+  it('is false for an agent or a missing session or room', () => {
+    expect(isRoomOwner(sessionWith(alexAgent, memberToken), room)).toBe(false);
+    expect(isRoomOwner(null, room)).toBe(false);
+    expect(isRoomOwner(sessionWith(alexHuman, memberToken), null)).toBe(false);
   });
 });

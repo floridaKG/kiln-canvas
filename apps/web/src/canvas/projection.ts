@@ -98,6 +98,12 @@ export type CardNode = Node<CardNodeData, 'brief' | 'prototype' | 'tasks'>;
  * it, because `.card-frame` fills the node box and hides its own overflow.
  */
 export const PROTOTYPE_STAGE_MIN_HEIGHT = 240;
+/**
+ * The desktop preview keeps enough vertical room to show a mockup's first screen
+ * rather than clipping just below its heading, even when the card was placed short.
+ * Far zoom stays a fixed thumbnail so the overview remains legible.
+ */
+export const PROTOTYPE_DESKTOP_STAGE_MIN_HEIGHT = 420;
 /** Header, state bar, stage padding, footer and check bar around the stage. */
 const PROTOTYPE_CHROME_HEIGHT = 190;
 
@@ -113,7 +119,7 @@ export function revisionHasCompilableSource(revision: Revision): boolean {
 
 /** The height a prototype node needs so its stage and controls are reachable. */
 export function prototypeNodeHeight(card: Pick<PrototypeCard, 'height'>): number {
-  return Math.max(card.height, PROTOTYPE_STAGE_MIN_HEIGHT + PROTOTYPE_CHROME_HEIGHT);
+  return Math.max(card.height, PROTOTYPE_DESKTOP_STAGE_MIN_HEIGHT + PROTOTYPE_CHROME_HEIGHT);
 }
 
 /** The iframe height for a prototype at this zoom tier. */
@@ -124,7 +130,7 @@ export function prototypeStageHeight(
   // At far zoom the stage is a fixed thumbnail: the card's own height is not the
   // scale a judge reads there, so it does not grow the stage.
   if (tier === 'far') return PROTOTYPE_STAGE_MIN_HEIGHT;
-  return Math.max(card.height - PROTOTYPE_CHROME_HEIGHT, PROTOTYPE_STAGE_MIN_HEIGHT);
+  return Math.max(card.height - PROTOTYPE_CHROME_HEIGHT, PROTOTYPE_DESKTOP_STAGE_MIN_HEIGHT);
 }
 
 /** Latest run per object, keyed by card id. */

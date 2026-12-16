@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { SharedRevisionPayload } from '@kiln/protocol';
-import { revisionHasCompilableSource, semanticZoomTier, staleCardIds, toNodes } from './projection';
+import {
+  prototypeNodeHeight,
+  revisionHasCompilableSource,
+  semanticZoomTier,
+  staleCardIds,
+  toNodes,
+} from './projection';
 import { fixtureSnapshot } from '../room/fixtures';
 
 describe('semanticZoomTier', () => {
@@ -152,8 +158,12 @@ describe('toNodes', () => {
     expect(nodes).toHaveLength(3);
     expect(new Set(nodes.map((node) => node.type))).toEqual(new Set(['brief', 'prototype', 'tasks']));
     for (const node of nodes) {
-      expect(node.style).toMatchObject({ width: node.data.card.width, height: node.data.card.height });
-      expect(node.position).toEqual({ x: node.data.card.x, y: node.data.card.y });
+      const card = node.data.card;
+      // A prototype may grow beyond its placed height so its preview stage is not
+      // clipped; every other card keeps the exact geometry the room stored.
+      const height = card.type === 'prototype' ? prototypeNodeHeight(card) : card.height;
+      expect(node.style).toMatchObject({ width: card.width, height });
+      expect(node.position).toEqual({ x: card.x, y: card.y });
     }
   });
 

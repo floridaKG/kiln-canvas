@@ -103,6 +103,12 @@ describe('the time travel dialog', () => {
     expect(markup).toContain('react-flow');
   });
 
+  it('hides the overview minimap so the replayed board is not covered', () => {
+    const markup = render();
+    expect(markup).not.toContain('react-flow__minimap');
+    expect(markup).not.toContain('data-testid="rf__minimap"');
+  });
+
   it('hands the board the cards of the replayed snapshot, not the live room', () => {
     const snapshot = fixtureSnapshot();
     // React Flow lays nodes out in the browser, so the static board carries the

@@ -178,6 +178,7 @@ export function TimeTravelModal({
                   onSelect={ignoreSelection}
                   compileFor={compileFor}
                   readOnly
+                  showMiniMap={false}
                 />
               </div>
             ) : error !== null ? null : (

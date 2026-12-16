@@ -132,10 +132,16 @@ describe('the prototype stage keeps a clickable height', () => {
     expect(height).toBeGreaterThan(card.height);
   });
 
-  it('leaves a card that is already tall enough at its own height', () => {
+  it('gives a 580x540 card the desktop stage floor and grows the node to hold it', () => {
     const node = nodeFor(prototypeCard(580, 540));
-    expect(node.style?.height).toBe(540);
-    expect(iframeHeight(renderNode(node))).toBe(540 - CHROME_HEIGHT);
+    expect(node.style?.height).toBe(610);
+    expect(iframeHeight(renderNode(node))).toBe(420);
+  });
+
+  it('leaves a card that is already tall enough at its own height', () => {
+    const node = nodeFor(prototypeCard(580, 620));
+    expect(node.style?.height).toBe(620);
+    expect(iframeHeight(renderNode(node))).toBe(620 - CHROME_HEIGHT);
   });
 
   it('keeps the fixed stage at far zoom', () => {

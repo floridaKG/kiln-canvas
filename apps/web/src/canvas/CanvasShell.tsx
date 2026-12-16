@@ -9,6 +9,7 @@ import {
   ReactFlowProvider,
   useViewport,
   type EdgeTypes,
+  type FitViewOptions,
   type NodeMouseHandler,
   type OnNodesChange,
   type XYPosition,
@@ -43,6 +44,14 @@ const MINIMAP_COLOR: Record<Card['type'], string> = {
   tasks: '#1f7a4d',
 };
 
+/** A replay board fills its own frame; the live board passes room for its left rail. */
+const DEFAULT_FIT_PADDING: NonNullable<FitViewOptions['padding']> = {
+  top: 16,
+  right: 16,
+  bottom: 16,
+  left: 16,
+};
+
 function CanvasInner({
   snapshot,
   actions,
@@ -51,6 +60,8 @@ function CanvasInner({
   onSelect,
   compileFor,
   readOnly = false,
+  fitViewPadding = DEFAULT_FIT_PADDING,
+  showMiniMap = true,
 }: {
   snapshot: RoomStoreSnapshot;
   actions: RoomActions;
@@ -61,6 +72,10 @@ function CanvasInner({
   compileFor: ((card: Card) => (() => Promise<CompileCacheEntry>) | null) | null;
   /** A replay board: cards stay selectable but never move. */
   readOnly?: boolean;
+  /** Pixel insets used when the board first frames its cards. */
+  fitViewPadding?: NonNullable<FitViewOptions['padding']>;
+  /** The replay dialog hides the overview map so the replayed board stays visible. */
+  showMiniMap?: boolean;
 }) {
   const { zoom: flowZoom } = useViewport();
   const tierFromZoom = semanticZoomTier(flowZoom);
@@ -212,7 +227,7 @@ function CanvasInner({
           onNodeDragStop={onNodeDragStop}
           onPaneClick={onPaneClick}
           fitView
-          fitViewOptions={{ padding: 0.18, maxZoom: 1.1 }}
+          fitViewOptions={{ padding: fitViewPadding, maxZoom: 1.1 }}
           minZoom={0.2}
           maxZoom={2}
           nodesDraggable={!readOnly}
@@ -231,17 +246,19 @@ function CanvasInner({
           className="bg-paper"
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color="#d9d2c3" />
-          <MiniMap
-            pannable
-            zoomable
-            nodeColor={(node) => {
-              const card = (node.data as CardNode['data'] | undefined)?.card;
-              return card === undefined ? '#b9b1a1' : MINIMAP_COLOR[card.type];
-            }}
-            nodeStrokeWidth={0}
-            maskColor="rgb(239 234 224 / 0.75)"
-            className="!bottom-4 !right-4"
-          />
+          {showMiniMap ? (
+            <MiniMap
+              pannable
+              zoomable
+              nodeColor={(node) => {
+                const card = (node.data as CardNode['data'] | undefined)?.card;
+                return card === undefined ? '#b9b1a1' : MINIMAP_COLOR[card.type];
+              }}
+              nodeStrokeWidth={0}
+              maskColor="rgb(239 234 224 / 0.75)"
+              className="!bottom-4 !right-4"
+            />
+          ) : null}
           <Controls showInteractive={false} className="!bottom-4 !left-4" />
         </ReactFlow>
       </RoomActionsContext.Provider>
@@ -259,6 +276,10 @@ export function CanvasShell(props: {
   compileFor: ((card: Card) => (() => Promise<CompileCacheEntry>) | null) | null;
   /** A replay board: cards stay selectable but never move. */
   readOnly?: boolean;
+  /** Pixel insets used when the board first frames its cards. */
+  fitViewPadding?: NonNullable<FitViewOptions['padding']>;
+  /** The replay dialog hides the overview map so the replayed board stays visible. */
+  showMiniMap?: boolean;
 }) {
   return (
     <ReactFlowProvider>

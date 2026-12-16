@@ -347,3 +347,58 @@ describe('pinning a note', () => {
     ).rejects.toMatchObject({ kind: 'refused' });
   });
 });
+
+describe('pinning a DOM-anchored note', () => {
+  const pinnedBody = {
+    id: 'cmt_0002',
+    roomId: ROOM,
+    anchor: {
+      x: 0.25,
+      y: 0.5,
+      objectId: CARD,
+      revisionId: 'rev_0001',
+      selector: '#hero',
+    },
+    author: { kind: 'human', sponsorId: 'spn_guest001' },
+    body: 'The hero button is below the fold.',
+    parentCommentId: null,
+    resolved: false,
+    createdAt: '2026-12-15T00:00:00.000Z',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+  };
+
+  it('sends a captured selector with the preview pin and parses it back', async () => {
+    const { fetchImpl, calls } = stubFetch({ status: 201, body: pinnedBody });
+    const comment = await pinPreviewComment({
+      link,
+      token: TOKEN,
+      pin: { x: 0.25, y: 0.5, revisionId: 'rev_0001', selector: '  #hero  ' },
+      body: 'The hero button is below the fold.',
+      fetchImpl,
+    });
+    const sent = JSON.parse(String(calls[0]?.init?.body)) as {
+      anchor: { selector?: string };
+    };
+    expect(sent.anchor.selector).toBe('#hero');
+    expect(comment.anchor.selector).toBe('#hero');
+  });
+
+  it('omits the selector field when a preview pin is coordinate-only', async () => {
+    const coordinateBody = {
+      ...pinnedBody,
+      anchor: { x: 0.25, y: 0.5, objectId: CARD, revisionId: 'rev_0001' },
+    };
+    const { fetchImpl, calls } = stubFetch({ status: 201, body: coordinateBody });
+    await pinPreviewComment({
+      link,
+      token: TOKEN,
+      pin: { x: 0.25, y: 0.5, revisionId: 'rev_0001' },
+      body: 'Coordinate only',
+      fetchImpl,
+    });
+    const sent = JSON.parse(String(calls[0]?.init?.body)) as {
+      anchor: Record<string, unknown>;
+    };
+    expect('selector' in sent.anchor).toBe(false);
+  });
+});

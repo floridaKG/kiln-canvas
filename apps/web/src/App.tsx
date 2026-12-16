@@ -448,7 +448,7 @@ export default function App() {
 
   const actions = useMemo<RoomActions>(
     () => ({
-      pinComment: (cardId, x, y, body) => store?.pinComment(cardId, x, y, body),
+      pinComment: (cardId, x, y, body, selector) => store?.pinComment(cardId, x, y, body, selector),
       moveCard: (cardId, x, y) => store?.moveCard(cardId, x, y),
       focusCard: (cardId) => selectCard(cardId),
       rippleForward: (cardId) => void runForwardRipple(cardId),

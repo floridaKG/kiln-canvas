@@ -59,6 +59,126 @@ function jsString(value: string): string {
 }
 
 /**
+ * Selector capture and geometry inside a prototype frame. Kept as a standalone
+ * script so the host can unit-test the exact code the sandbox runs, and so the
+ * bridge can resolve pins even when a legacy document has no compiled module.
+ */
+export const PIN_SELECTOR_SCRIPT_SOURCE = `(function () {
+  'use strict';
+  var MAX_SELECTOR = 500;
+  function escapeCss(value) {
+    var text = String(value);
+    if (typeof CSS !== 'undefined' && CSS && typeof CSS.escape === 'function') return CSS.escape(text);
+    var out = '';
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      out += /[a-zA-Z0-9_-]/.test(ch) ? ch : '\\\\' + ch;
+    }
+    return out;
+  }
+  function escapeAttr(value) {
+    var text = String(value);
+    var out = '';
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (ch === '\\\\' || ch === '"') out += '\\\\' + ch;
+      else out += ch;
+    }
+    return out;
+  }
+  function tagOf(element) {
+    return String(element && element.tagName ? element.tagName : '').toLowerCase();
+  }
+  function attrOf(element, name) {
+    if (!element || typeof element.getAttribute !== 'function') return null;
+    try { return element.getAttribute(name); } catch (error) { return null; }
+  }
+  function captureSelector(element) {
+    if (!element || element.nodeType !== 1) return null;
+    if (element === document.body || element === document.documentElement) return null;
+    var root = document.getElementById ? document.getElementById('kiln-root') : null;
+    var parts = [];
+    var node = element;
+    var depth = 0;
+    while (node && node.nodeType === 1 && depth < 24) {
+      if (node === document.body || node === document.documentElement) break;
+      var id = attrOf(node, 'id');
+      if (id) {
+        parts.unshift('#' + escapeCss(id));
+        break;
+      }
+      var testid = attrOf(node, 'data-testid');
+      if (testid) {
+        parts.unshift('[data-testid="' + escapeAttr(testid) + '"]');
+        break;
+      }
+      var tag = tagOf(node);
+      if (!tag) return null;
+      var parent = node.parentElement || null;
+      var index = 1;
+      var count = 0;
+      if (parent && parent.children) {
+        var siblings = parent.children;
+        for (var i = 0; i < siblings.length; i++) {
+          var sibling = siblings[i];
+          if (tagOf(sibling) === tag) {
+            count += 1;
+            if (sibling === node) index = count;
+          }
+        }
+      }
+      parts.unshift(count > 1 ? tag + ':nth-of-type(' + index + ')' : tag);
+      if (root && node === root) break;
+      node = parent;
+      depth += 1;
+    }
+    if (parts.length === 0) return null;
+    var selector = parts.join(' > ');
+    if (selector.length > MAX_SELECTOR) {
+      var last = parts[parts.length - 1];
+      return last && last.length <= MAX_SELECTOR ? last : null;
+    }
+    return selector;
+  }
+  function pointForElement(element) {
+    if (!element || typeof element.getBoundingClientRect !== 'function') return null;
+    var rect;
+    try { rect = element.getBoundingClientRect(); } catch (error) { return null; }
+    if (!rect) return null;
+    var width = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+    var height = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+    if (!(width > 0) || !(height > 0)) return null;
+    if (rect.width === 0 && rect.height === 0) return null;
+    var x = (rect.left + rect.width / 2) / width;
+    var y = (rect.top + rect.height / 2) / height;
+    if (!isFinite(x) || !isFinite(y)) return null;
+    return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
+  }
+  function pointForSelector(selector) {
+    if (typeof selector !== 'string' || selector.length === 0 || selector.length > MAX_SELECTOR) return null;
+    if (typeof document.querySelector !== 'function') return null;
+    var element = null;
+    try { element = document.querySelector(selector); } catch (error) { return null; }
+    return element ? pointForElement(element) : null;
+  }
+  function elementAt(x, y) {
+    if (typeof document.elementFromPoint !== 'function') return null;
+    var width = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+    var height = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+    if (!(width > 0) || !(height > 0)) return null;
+    var nx = typeof x === 'number' && isFinite(x) ? Math.min(1, Math.max(0, x)) : 0.5;
+    var ny = typeof y === 'number' && isFinite(y) ? Math.min(1, Math.max(0, y)) : 0.5;
+    try { return document.elementFromPoint(nx * width, ny * height); } catch (error) { return null; }
+  }
+  window.__kilnPinSelectors = {
+    captureSelector: captureSelector,
+    pointForElement: pointForElement,
+    pointForSelector: pointForSelector,
+    elementAt: elementAt
+  };
+})();`;
+
+/**
  * The bridge: opens the channel, answers reads and writes, and defines the `kiln`
  * hook module a prototype imports. It holds no token — a write is a request the app
  * performs with its own credentials.
@@ -111,8 +231,55 @@ const BRIDGE_SOURCE = `(function () {
     } else if (data.type === 'kiln.mode') {
       currentMode = { state: data.state, viewport: data.viewport };
       modeListeners.slice().forEach(function (l) { l(data.state, data.viewport); });
+    } else if (data.type === 'kiln.selector.at') {
+      if (typeof data.requestId !== 'string' || data.requestId.length === 0) return;
+      var pinSelectors = window.__kilnPinSelectors || {};
+      var target = typeof pinSelectors.elementAt === 'function' ? pinSelectors.elementAt(data.x, data.y) : null;
+      var capturedSelector = target && typeof pinSelectors.captureSelector === 'function' ? pinSelectors.captureSelector(target) : null;
+      var capturedPoint = target && typeof pinSelectors.pointForElement === 'function' ? pinSelectors.pointForElement(target) : null;
+      post({
+        type: 'kiln.selector.captured',
+        requestId: data.requestId,
+        selector: capturedSelector,
+        x: capturedPoint ? capturedPoint.x : null,
+        y: capturedPoint ? capturedPoint.y : null
+      });
+    } else if (data.type === 'kiln.selector.resolve') {
+      if (typeof data.requestId !== 'string' || data.requestId.length === 0) return;
+      var resolver = window.__kilnPinSelectors || {};
+      var rects = {};
+      var selectors = Array.isArray(data.selectors) ? data.selectors.slice(0, 100) : [];
+      for (var si = 0; si < selectors.length; si++) {
+        var sel = selectors[si];
+        if (typeof sel !== 'string' || sel.length === 0 || sel.length > 500) continue;
+        rects[sel] = typeof resolver.pointForSelector === 'function' ? resolver.pointForSelector(sel) : null;
+      }
+      post({ type: 'kiln.selector.rects', requestId: data.requestId, rects: rects });
     }
   });
+  var domChangedPending = false;
+  function scheduleDomChanged() {
+    if (domChangedPending) return;
+    domChangedPending = true;
+    var flush = function () {
+      domChangedPending = false;
+      post({ type: 'kiln.dom.changed' });
+    };
+    if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(flush);
+    else setTimeout(flush, 16);
+  }
+  function observeDom() {
+    if (typeof MutationObserver !== 'function' || !document.body) return;
+    try {
+      var observer = new MutationObserver(scheduleDomChanged);
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+    } catch (error) {
+      // A frame without MutationObserver still gets the explicit render notifications.
+    }
+    if (typeof window.addEventListener === 'function') window.addEventListener('resize', scheduleDomChanged);
+  }
+  if (document.body) observeDom();
+  else if (typeof window.addEventListener === 'function') window.addEventListener('DOMContentLoaded', observeDom);
   // The app pushes the card's existing slice right after answering kiln.ready, but a
   // legacy document runs its script later (after a compiled attempt that exported no
   // component, the script installs its listener only after the blob imports settle),
@@ -229,7 +396,7 @@ const BRIDGE_SOURCE = `(function () {
       fail(['the prototype threw at runtime', '', message]);
     }
   });
-  window.kilnSandbox = { defineKiln: defineKiln, fail: fail, request: request, post: post, replayKnownValues: replayKnownValues };
+  window.kilnSandbox = { defineKiln: defineKiln, fail: fail, request: request, post: post, replayKnownValues: replayKnownValues, scheduleDomChanged: scheduleDomChanged };
 })();`;
 
 /**
@@ -281,6 +448,7 @@ const LEGACY_RUNNER_SOURCE = `(function () {
     }
     window.__kilnMode = 'legacy';
     window.__kilnRendered = true;
+    if (typeof sandbox.scheduleDomChanged === 'function') sandbox.scheduleDomChanged();
     return true;
   };
 })();`;
@@ -337,6 +505,7 @@ const LOADER_SOURCE = `(async function () {
     window.__kilnMode = 'compiled';
     window.__kilnRendered = true;
     createRoot(root).render(React.createElement(Component));
+    if (typeof sandbox.scheduleDomChanged === 'function') sandbox.scheduleDomChanged();
   }
 
   try {
@@ -384,6 +553,7 @@ export function sandboxDocument(input: SandboxDocumentInput): string {
     `roomId: ${jsString(input.roomId)}`,
     '}',
   ].join(' ');
+  const pinSelectors = PIN_SELECTOR_SCRIPT_SOURCE.replace(/<\/script/g, '<\\/script');
   const bridge = BRIDGE_SOURCE.replace(/<\/script/g, '<\\/script');
   const runner = LEGACY_RUNNER_SOURCE.replace(/<\/script/g, '<\\/script');
   const loader = LOADER_SOURCE.replace(/<\/script/g, '<\\/script');
@@ -401,6 +571,7 @@ export function sandboxDocument(input: SandboxDocumentInput): string {
     // The map builder is a separate plain script: the module loader runs after the
     // import map exists, and a module cannot create the map it will be resolved by.
     `<script>window.__kilnImportMap = ${importMapBuilderSource()};</script>`,
+    `<script>${pinSelectors}</script>`,
     `<script>${bridge}</script>`,
     `<script>${runner}</script>`,
     `<script type="module">${loader}</script>`,

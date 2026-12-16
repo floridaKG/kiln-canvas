@@ -12,6 +12,7 @@ import {
   type Revision,
   type Sponsor,
 } from '@kiln/protocol';
+import { normalizePinSelector } from '../canvas/pinSelector';
 import type { FetchLike } from './http.js';
 
 /**
@@ -218,6 +219,8 @@ export interface PreviewPin {
   readonly y: number;
   /** The revision the guest is actually seeing; the pin is evidence against it. */
   readonly revisionId: string;
+  /** Optional DOM selector of the clicked element, when the frame could capture one. */
+  readonly selector?: string | null;
 }
 
 /**
@@ -238,13 +241,20 @@ export async function pinPreviewComment(options: {
   const fetchImpl = options.fetchImpl ?? ((input, init) => window.fetch(input, init));
   const origin = options.origin ?? '';
   const { link, token, pin, body } = options;
+  const selector = normalizePinSelector(pin.selector);
   let response: Response;
   try {
     response = await fetchImpl(`${origin}/rooms/${link.roomId}/comments`, {
       method: 'POST',
       headers: bearerHeaders(token),
       body: JSON.stringify({
-        anchor: { x: pin.x, y: pin.y, objectId: link.cardId, revisionId: pin.revisionId },
+        anchor: {
+          x: pin.x,
+          y: pin.y,
+          objectId: link.cardId,
+          revisionId: pin.revisionId,
+          ...(selector === null ? {} : { selector }),
+        },
         body,
         parentCommentId: null,
       }),

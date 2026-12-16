@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import type { PinComment, PrototypeCard, RoomState, Sponsor, ViewportMode } from '@kiln/protocol';
 import type { NodeProps } from '@xyflow/react';
 import { prototypeStageHeight, type CardNode } from '../projection';
@@ -10,7 +17,7 @@ import {
   changedKeysFor,
   handlePrototypeRequest,
   isPrototypeFrameMessage,
-  parsePrototypeRequest,
+  parsePrototypeMessage,
   postOutcomeToPrototypeFrame,
   postToPrototypeFrame,
   SANDBOX_STATES,
@@ -18,6 +25,15 @@ import {
   type CompiledReply,
   type SandboxState,
 } from '../sandboxBridge';
+import { FrameSelectorClient } from '../frameSelectors';
+import {
+  commentSelector,
+  normalizePinSelector,
+  pinPosition,
+  selectorLabel,
+  selectorSuffix,
+  type SelectorPoints,
+} from '../pinSelector';
 import { sandboxDocument } from '../sandboxDocument';
 import { cn } from '../../lib/cn';
 import { CardHandles } from './CardHandles';
@@ -34,6 +50,14 @@ const VIEWPORTS = [
 ] as const;
 type ViewportChoice = (typeof VIEWPORTS)[number]['mode'];
 
+type PinDraft = { x: number; y: number; selector: string | null; captureId: number };
+
+type CaptureAt = (x: number, y: number) => Promise<{
+  selector: string | null;
+  x: number | null;
+  y: number | null;
+}>;
+
 function PinOverlay({
   card,
   comments,
@@ -41,6 +65,8 @@ function PinOverlay({
   agentLabels,
   mode,
   pinning,
+  selectorPoints,
+  captureAt,
   onTogglePinning,
 }: {
   card: PrototypeCard;
@@ -49,12 +75,38 @@ function PinOverlay({
   agentLabels: ReadonlyMap<string, string>;
   mode: ViewportMode;
   pinning: boolean;
+  selectorPoints: SelectorPoints;
+  captureAt: CaptureAt;
   onTogglePinning(): void;
 }) {
   const { pinComment } = useRoomActions();
-  const [draft, setDraft] = useState<{ x: number; y: number } | null>(null);
+  const [draft, setDraft] = useState<PinDraft | null>(null);
   const [body, setBody] = useState('');
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const captureSeq = useRef(0);
+  const captureRef = useRef<{ id: number; promise: ReturnType<CaptureAt> } | null>(null);
+
+  const placeDraft = (x: number, y: number) => {
+    if (!pinning || draft !== null) return;
+    const id = captureSeq.current + 1;
+    captureSeq.current = id;
+    setDraft({ x, y, selector: null, captureId: id });
+    const promise = captureAt(x, y)
+      .then((captured) => {
+        const selector = normalizePinSelector(captured.selector);
+        const next = {
+          selector,
+          x: selector !== null && captured.x !== null ? captured.x : x,
+          y: selector !== null && captured.y !== null ? captured.y : y,
+        };
+        setDraft((current) =>
+          current !== null && current.captureId === id ? { ...current, ...next } : current,
+        );
+        return { selector, x: next.x, y: next.y };
+      })
+      .catch(() => ({ selector: null, x, y }));
+    captureRef.current = { id, promise };
+  };
 
   const handleStageClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!pinning || draft !== null) return;
@@ -64,14 +116,23 @@ function PinOverlay({
     const x = (event.clientX - rect.left) / rect.width;
     const y = (event.clientY - rect.top) / rect.height;
     if (x < 0 || x > 1 || y < 0 || y > 1) return;
-    setDraft({ x, y });
+    placeDraft(x, y);
   };
 
-  const commit = () => {
+  const commit = async () => {
     if (draft === null) return;
     const trimmed = body.trim();
     if (trimmed.length === 0) return;
-    pinComment(card.id, draft.x, draft.y, trimmed);
+    const pending =
+      captureRef.current !== null && captureRef.current.id === draft.captureId
+        ? captureRef.current.promise
+        : null;
+    const captured = pending === null ? null : await pending;
+    const selector = normalizePinSelector(captured?.selector ?? draft.selector);
+    const x = captured?.x ?? draft.x;
+    const y = captured?.y ?? draft.y;
+    pinComment(card.id, x, y, trimmed, selector);
+    captureRef.current = null;
     setDraft(null);
     setBody('');
     onTogglePinning();
@@ -79,22 +140,28 @@ function PinOverlay({
 
   return (
     <>
-      {comments.map((comment, index) => (
-        <span
-          key={comment.id}
-          className="pin-marker"
-          style={{ left: `${comment.anchor.x * 100}%`, top: `${comment.anchor.y * 100}%` }}
-          title={`${attributionText(attributionOf(comment.author, sponsors, agentLabels))}: ${comment.body}`}
-          // A pin is a mark on the mockup, not a control: it announces itself as an
-          // image with its note and author, rather than taking a tab stop that
-          // would do nothing when pressed.
-          role="img"
-          aria-label={`Pin ${index + 1}: ${attributionText(attributionOf(comment.author, sponsors, agentLabels))} — ${comment.body}`}
-          data-attribution={comment.author.kind}
-        >
-          {index + 1}
-        </span>
-      ))}
+      {comments.map((comment, index) => {
+        const selector = commentSelector(comment);
+        const position = pinPosition(comment, selectorPoints);
+        const author = attributionText(attributionOf(comment.author, sponsors, agentLabels));
+        return (
+          <span
+            key={comment.id}
+            className="pin-marker"
+            style={{ left: `${position.x * 100}%`, top: `${position.y * 100}%` }}
+            title={`${author}: ${comment.body}${selectorSuffix(selector)}`}
+            // A pin is a mark on the mockup, not a control: it announces itself as an
+            // image with its note and author, rather than taking a tab stop that
+            // would do nothing when pressed.
+            role="img"
+            aria-label={`Pin ${index + 1}: ${author} — ${comment.body}${selectorSuffix(selector)}`}
+            data-attribution={comment.author.kind}
+            data-pin-selector={selector ?? undefined}
+          >
+            {index + 1}
+          </span>
+        );
+      })}
       {draft !== null ? (
         <span className="pin-marker is-draft" style={{ left: `${draft.x * 100}%`, top: `${draft.y * 100}%` }}>
           +
@@ -108,6 +175,11 @@ function PinOverlay({
         >
           <p className="mb-1 font-mono text-[9px] uppercase tracking-[0.14em] text-ink-faint">
             Pin note · {mode}
+            {draft.selector === null ? null : (
+              <span className="ml-1 normal-case tracking-normal" data-pin-draft-selector={draft.selector}>
+                {selectorLabel(draft.selector)}
+              </span>
+            )}
           </p>
           <textarea
             autoFocus
@@ -116,7 +188,7 @@ function PinOverlay({
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
-                commit();
+                void commit();
               }
               if (event.key === 'Escape') setDraft(null);
             }}
@@ -134,7 +206,7 @@ function PinOverlay({
             </button>
             <button
               type="button"
-              onClick={commit}
+              onClick={() => void commit()}
               disabled={body.trim().length === 0}
               className="rounded-md bg-ink px-2.5 py-1 text-[11px] font-semibold text-paper transition-colors hover:bg-slate-deep active:bg-ink disabled:opacity-40"
             >
@@ -153,7 +225,7 @@ function PinOverlay({
             if (event.key !== 'Enter' && event.key !== ' ') return;
             event.preventDefault();
             if (draft !== null) return;
-            setDraft({ x: 0.5, y: 0.5 });
+            placeDraft(0.5, 0.5);
           }}
           role="button"
           tabIndex={0}
@@ -182,6 +254,62 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
 
   const { writeState, canWriteState } = useRoomActions();
   const scope = useMemo(() => ({ cardId: card.id, roomId: card.roomId }), [card.id, card.roomId]);
+  const [selectorPoints, setSelectorPoints] = useState<SelectorPoints>({});
+  const selectorClient = useMemo(
+    () =>
+      new FrameSelectorClient((message) =>
+        postToPrototypeFrame(frameRef.current?.contentWindow ?? null, message),
+      ),
+    [],
+  );
+  const mountedRef = useRef(true);
+  const selectorRequestSeq = useRef(0);
+  const commentSelectors = useMemo(
+    () =>
+      [
+        ...new Set(
+          data.comments
+            .map((comment) => commentSelector(comment))
+            .filter((selector): selector is string => selector !== null),
+        ),
+      ],
+    [data.comments],
+  );
+  const refreshSelectorPoints = useCallback(() => {
+    if (commentSelectors.length === 0) {
+      setSelectorPoints({});
+      return;
+    }
+    selectorRequestSeq.current += 1;
+    const seq = selectorRequestSeq.current;
+    void selectorClient.resolve(commentSelectors).then((points) => {
+      if (!mountedRef.current || selectorRequestSeq.current !== seq) return;
+      setSelectorPoints(points);
+    });
+  }, [commentSelectors, selectorClient]);
+  const capturePinAt = useCallback<CaptureAt>(
+    async (x, y) => {
+      const captured = await selectorClient.captureAt(x, y);
+      return {
+        selector: normalizePinSelector(captured.selector),
+        x: captured.x,
+        y: captured.y,
+      };
+    },
+    [selectorClient],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      selectorClient.dispose();
+    };
+  }, [selectorClient]);
+
+  useEffect(() => {
+    refreshSelectorPoints();
+  }, [refreshSelectorPoints, mode, mockupState]);
 
   // The frame asks once per mount; the cache is keyed by revision so a repaint (a
   // drag, a sibling's state change) never recompiles the same source.
@@ -220,8 +348,17 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
       const frame = frameRef.current;
       if (frame === null) return;
       if (!isPrototypeFrameMessage(event, frame.contentWindow, window.location.origin)) return;
-      const request = parsePrototypeRequest(event.data);
-      if (request === null) return;
+      const message = parsePrototypeMessage(event.data);
+      if (message === null) return;
+      if (message.type === 'kiln.dom.changed') {
+        refreshSelectorPoints();
+        return;
+      }
+      if (selectorClient.handleReply(message)) return;
+      if (message.type === 'kiln.selector.captured' || message.type === 'kiln.selector.rects') {
+        return;
+      }
+      const request = message;
       void handlePrototypeRequest(
         {
           scope,
@@ -243,7 +380,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [scope, writeState, canWriteState, compiled]);
+  }, [scope, writeState, canWriteState, compiled, selectorClient, refreshSelectorPoints]);
 
   // The viewport and mockup state travel into the frame whenever either changes, so
   // a prototype reads them from the bridge instead of from its own URL.
@@ -399,6 +536,7 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
                   className="block w-full bg-white"
                   style={{ height: prototypeStageHeight(card, tier) }}
                   loading="lazy"
+                  onLoad={() => refreshSelectorPoints()}
                 />
                 {/* Wheel and drag events inside an iframe never reach the canvas, so the
                     stage stays shielded until the user opts into interacting with it. */}
@@ -422,22 +560,32 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
                     agentLabels={data.agentLabels}
                     mode={mode === 'mobile' ? 'mobile' : 'desktop'}
                     pinning={pinning}
+                    selectorPoints={selectorPoints}
+                    captureAt={capturePinAt}
                     onTogglePinning={() => setPinning(false)}
                   />
                 ) : (
-                  data.comments.map((comment, index) => (
-                    <span
-                      key={comment.id}
-                      className="pin-marker"
-                      style={{ left: `${comment.anchor.x * 100}%`, top: `${comment.anchor.y * 100}%` }}
-                      title={`${attributionText(attributionOf(comment.author, data.sponsors, data.agentLabels))}: ${comment.body}`}
-                      role="img"
-                      aria-label={`Pin ${index + 1}: ${attributionText(attributionOf(comment.author, data.sponsors, data.agentLabels))} — ${comment.body}`}
-                      data-attribution={comment.author.kind}
-                    >
-                      {index + 1}
-                    </span>
-                  ))
+                  data.comments.map((comment, index) => {
+                    const selector = commentSelector(comment);
+                    const position = pinPosition(comment, selectorPoints);
+                    const author = attributionText(
+                      attributionOf(comment.author, data.sponsors, data.agentLabels),
+                    );
+                    return (
+                      <span
+                        key={comment.id}
+                        className="pin-marker"
+                        style={{ left: `${position.x * 100}%`, top: `${position.y * 100}%` }}
+                        title={`${author}: ${comment.body}${selectorSuffix(selector)}`}
+                        role="img"
+                        aria-label={`Pin ${index + 1}: ${author} — ${comment.body}${selectorSuffix(selector)}`}
+                        data-attribution={comment.author.kind}
+                        data-pin-selector={selector ?? undefined}
+                      >
+                        {index + 1}
+                      </span>
+                    );
+                  })
                 )}
               </>
             )}
@@ -483,55 +631,73 @@ export function PrototypeNode({ data, selected }: NodeProps<CardNode>) {
         </div>
       ) : null}
 
-      {promotable.length > 0 ? (
+      {data.comments.length > 0 ? (
         <section
           className="border-t border-rule-soft bg-[#fffdf8] px-3 py-2"
-          data-reverse-ripple="true"
+          data-pin-thread="true"
+          data-reverse-ripple={promotable.length > 0 ? 'true' : undefined}
         >
           <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-faint">
-            Pins that can teach the {targetLabel ?? 'brief'}
+            Pins ({data.comments.length})
+            {targetLabel !== null && promotable.length > 0 ? ` · can teach the ${targetLabel}` : ''}
           </p>
           <ul className="mt-1 space-y-1">
-            {promotable.map((comment) => {
+            {data.comments.map((comment) => {
+              const selector = commentSelector(comment);
               const open = quoting === comment.id;
               const busy = data.reverseBusyCommentId === comment.id;
+              const promotableComment = canProposeFromPin(comment);
+              const revisionId = comment.anchor.revisionId;
               return (
                 <li key={comment.id} className="rounded border border-rule-soft bg-paper px-1.5 py-1">
                   <p className="text-[10.5px] leading-snug text-ink-soft">{comment.body}</p>
-                  <div className="mt-1 flex items-center gap-1.5">
-                    <span className="font-mono text-[8.5px] text-ink-faint">
-                      pinned to {data.revisionLabels.get(comment.anchor.revisionId ?? '') ?? comment.anchor.revisionId}
-                    </span>
-                    {open ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => submitReverse(comment.id)}
-                          disabled={busy}
-                          className="rounded bg-ink px-1.5 py-0.5 text-[9.5px] font-semibold text-paper transition-colors hover:bg-slate-deep active:bg-ink disabled:opacity-50"
-                          data-reverse-ripple-submit="true"
-                        >
-                          {busy ? 'proposing…' : `Propose to ${targetLabel ?? 'brief'}`}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setQuoting(null)}
-                          className="rounded px-1 py-0.5 text-[9.5px] text-ink-faint hover:text-ink"
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setQuoting(comment.id)}
-                        title={`Propose this comment back to the ${targetLabel ?? 'brief'} with the comment quoted as the reason`}
-                        className="rounded border border-rule bg-white px-1.5 py-0.5 text-[9.5px] font-semibold text-ink-soft hover:border-ink-faint"
-                        data-reverse-ripple-open="true"
-                      >
-                        Ripple back
-                      </button>
+                  {selector === null ? null : (
+                    <code
+                      className="mt-1 inline-block max-w-full truncate rounded bg-paper-deep px-1 py-0.5 font-mono text-[8.5px] text-ink-soft"
+                      title={`Anchored to DOM element ${selector}`}
+                      data-pin-selector={selector}
+                    >
+                      {selectorLabel(selector)}
+                    </code>
+                  )}
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    {revisionId === null ? null : (
+                      <span className="font-mono text-[8.5px] text-ink-faint">
+                        pinned to {data.revisionLabels.get(revisionId) ?? revisionId}
+                      </span>
                     )}
+                    {promotableComment ? (
+                      open ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => submitReverse(comment.id)}
+                            disabled={busy}
+                            className="rounded bg-ink px-1.5 py-0.5 text-[9.5px] font-semibold text-paper transition-colors hover:bg-slate-deep active:bg-ink disabled:opacity-50"
+                            data-reverse-ripple-submit="true"
+                          >
+                            {busy ? 'proposing…' : `Propose to ${targetLabel ?? 'brief'}`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setQuoting(null)}
+                            className="rounded px-1 py-0.5 text-[9.5px] text-ink-faint hover:text-ink"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setQuoting(comment.id)}
+                          title={`Propose this comment back to the ${targetLabel ?? 'brief'} with the comment quoted as the reason`}
+                          className="rounded border border-rule bg-white px-1.5 py-0.5 text-[9.5px] font-semibold text-ink-soft hover:border-ink-faint"
+                          data-reverse-ripple-open="true"
+                        >
+                          Ripple back
+                        </button>
+                      )
+                    ) : null}
                   </div>
                 </li>
               );

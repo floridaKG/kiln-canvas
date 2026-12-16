@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   CheckId,
   ObjectId,
+  PinComment,
   PrototypeCard,
   Revision,
   RevisionId,
@@ -369,5 +370,58 @@ describe('a frame mounted after a write receives the slice the room already hold
     const node = code(readFileSync(fileURLToPath(new URL('./PrototypeNode.tsx', import.meta.url)), 'utf8'));
     expect(node).toMatch(/postOutcomeToPrototypeFrame\(/);
     expect(node).not.toMatch(/postToPrototypeFrame\([^)]*outcome\.message/);
+  });
+});
+
+describe('DOM-anchored pins show their selector and fall back to coordinates', () => {
+  const card = prototypeCard(580, 540);
+  const coordinate = PinComment.parse({
+    id: 'cmt_coord01',
+    roomId: ROOM_ID_VALUE,
+    anchor: { x: 0.2, y: 0.3, objectId: card.id, revisionId: null },
+    author: alexHuman,
+    body: 'Coordinate-only note',
+    parentCommentId: null,
+    resolved: false,
+    createdAt: '2026-12-15T00:00:00.000Z',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+  });
+  const anchored = PinComment.parse({
+    id: 'cmt_anchor01',
+    roomId: ROOM_ID_VALUE,
+    anchor: { x: 0.7, y: 0.8, objectId: card.id, revisionId: null, selector: '#hero' },
+    author: alexHuman,
+    body: 'Anchored note',
+    parentCommentId: null,
+    resolved: false,
+    createdAt: '2026-12-15T00:00:00.000Z',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+  });
+
+  function renderWithComments(): string {
+    const [node] = toNodes([card], [coordinate, anchored], new Set<string>(), [], [alexSponsor]);
+    if (node === undefined) throw new Error('toNodes produced no node');
+    return renderNode(node);
+  }
+
+  it('shows the selector badge in the pin thread and marker metadata', () => {
+    const markup = renderWithComments();
+    expect(markup).toContain('data-pin-thread="true"');
+    expect(markup).toContain('data-pin-selector="#hero"');
+    expect(markup).toContain('>#hero</code>');
+    expect(markup).toContain('element #hero');
+    expect(markup).toContain('Anchored note');
+    expect(markup).toContain('Coordinate-only note');
+  });
+
+  it('keeps coordinate-only pins free of selector markup and uses x/y fallback percentages', () => {
+    const markup = renderWithComments();
+    // One marker attribute and one thread badge for the single anchored pin.
+    expect(markup.match(/data-pin-selector=/g)).toHaveLength(2);
+    expect(markup).toContain('left:20%');
+    expect(markup).toContain('top:30%');
+    // No resolved points in a static render, so the anchored pin falls back to its anchor.
+    expect(markup).toContain('left:70%');
+    expect(markup).toContain('top:80%');
   });
 });

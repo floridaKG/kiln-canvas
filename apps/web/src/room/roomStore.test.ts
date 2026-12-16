@@ -91,3 +91,65 @@ describe('RoomStore — sequence guard', () => {
     store.close();
   });
 });
+
+describe('RoomStore — DOM-anchored pin comments', () => {
+  it('sends a normalized selector through the room intent and keeps it across a reload', async () => {
+    const transport = new FixtureRoomTransport({ snapshotLatencyMs: 1, deltaLatencyMs: 1 });
+    const store = newStore(transport);
+    store.connect();
+    await wait(10);
+
+    store.pinComment(CARD_ID, 0.25, 0.5, 'Hero button is below the fold', '  #hero  ');
+    await wait(10);
+
+    const pinned = store
+      .getSnapshot()
+      .data.comments.find((entry) => entry.body === 'Hero button is below the fold');
+    expect(pinned?.anchor.selector).toBe('#hero');
+    expect(pinned?.anchor.x).toBe(0.25);
+    expect(pinned?.anchor.y).toBe(0.5);
+
+    transport.simulateDrop();
+    await wait(10);
+    const reloaded = store
+      .getSnapshot()
+      .data.comments.find((entry) => entry.body === 'Hero button is below the fold');
+    expect(reloaded?.anchor.selector, 'a snapshot reload keeps the selector').toBe('#hero');
+    store.close();
+  });
+
+  it('omits the selector for coordinate-only pins and overlong values', async () => {
+    const transport = new FixtureRoomTransport({ snapshotLatencyMs: 1, deltaLatencyMs: 1 });
+    const store = newStore(transport);
+    store.connect();
+    await wait(10);
+
+    store.pinComment(CARD_ID, 0.4, 0.6, 'Coordinate only');
+    store.pinComment(CARD_ID, 0.5, 0.5, 'Too long selector', 'a'.repeat(501));
+    await wait(10);
+
+    const coordinate = store
+      .getSnapshot()
+      .data.comments.find((entry) => entry.body === 'Coordinate only');
+    expect(coordinate?.anchor).toEqual({
+      x: 0.4,
+      y: 0.6,
+      objectId: ObjectId.parse(CARD_ID),
+      revisionId: null,
+    });
+    expect('selector' in (coordinate?.anchor ?? {})).toBe(false);
+
+    const overlong = store
+      .getSnapshot()
+      .data.comments.find((entry) => entry.body === 'Too long selector');
+    expect('selector' in (overlong?.anchor ?? {})).toBe(false);
+
+    store.pinComment('obj_brief01', 0.5, 0.5, 'Non-prototype pin', '#hero');
+    await wait(10);
+    const nonPrototype = store
+      .getSnapshot()
+      .data.comments.find((entry) => entry.body === 'Non-prototype pin');
+    expect('selector' in (nonPrototype?.anchor ?? {})).toBe(false);
+    store.close();
+  });
+});

@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import type { PinComment, PrototypeCard, Sponsor } from '@kiln/protocol';
 import {
   fetchCardPreview,
@@ -13,9 +20,18 @@ import { sandboxDocument } from '../canvas/sandboxDocument';
 import {
   handlePrototypeRequest,
   isPrototypeFrameMessage,
-  parsePrototypeRequest,
+  parsePrototypeMessage,
   postToPrototypeFrame,
 } from '../canvas/sandboxBridge';
+import { FrameSelectorClient } from '../canvas/frameSelectors';
+import {
+  commentSelector,
+  normalizePinSelector,
+  pinPosition,
+  selectorLabel,
+  selectorSuffix,
+  type SelectorPoints,
+} from '../canvas/pinSelector';
 import { EMPTY_ROOM_STATE } from '@kiln/protocol';
 import { CardTypeBadge } from '../canvas/badges';
 import { cn } from '../lib/cn';
@@ -81,18 +97,73 @@ function PreviewStage({
   comments: readonly PinComment[];
   authors: readonly Sponsor[];
   viewport: ViewportChoice;
-  onPin(x: number, y: number, body: string): void;
+  onPin(x: number, y: number, body: string, selector?: string | null): void;
   pinBusy: boolean;
 }) {
-  const [draft, setDraft] = useState<{ x: number; y: number } | null>(null);
+  const [draft, setDraft] = useState<{
+    x: number;
+    y: number;
+    selector: string | null;
+    captureId: number;
+  } | null>(null);
   const [body, setBody] = useState('');
   // Off by default so the mockup stays interactive; on, a transparent layer over
   // the frame captures the click that places a note (an iframe swallows its own
   // clicks, so the pin cannot be placed on top of a live document otherwise).
   const [pinning, setPinning] = useState(false);
+  const [selectorPoints, setSelectorPoints] = useState<SelectorPoints>({});
   const stageRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const captureSeq = useRef(0);
+  const captureRef = useRef<{
+    id: number;
+    promise: Promise<{ selector: string | null; x: number | null; y: number | null }>;
+  } | null>(null);
   const scope = useMemo(() => ({ cardId: card.id, roomId: card.roomId }), [card.id, card.roomId]);
+  const selectorClient = useMemo(
+    () =>
+      new FrameSelectorClient((message) =>
+        postToPrototypeFrame(frameRef.current?.contentWindow ?? null, message),
+      ),
+    [],
+  );
+  const mountedRef = useRef(true);
+  const selectorRequestSeq = useRef(0);
+  const commentSelectors = useMemo(
+    () =>
+      [
+        ...new Set(
+          comments
+            .map((comment) => commentSelector(comment))
+            .filter((selector): selector is string => selector !== null),
+        ),
+      ],
+    [comments],
+  );
+  const refreshSelectorPoints = useCallback(() => {
+    if (commentSelectors.length === 0) {
+      setSelectorPoints({});
+      return;
+    }
+    selectorRequestSeq.current += 1;
+    const seq = selectorRequestSeq.current;
+    void selectorClient.resolve(commentSelectors).then((points) => {
+      if (!mountedRef.current || selectorRequestSeq.current !== seq) return;
+      setSelectorPoints(points);
+    });
+  }, [commentSelectors, selectorClient]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      selectorClient.dispose();
+    };
+  }, [selectorClient]);
+
+  useEffect(() => {
+    refreshSelectorPoints();
+  }, [refreshSelectorPoints, viewport]);
 
   // The frame asks the app what it can give it the moment it mounts. A share token
   // may not call the compile route (that is a room read), so the honest answer is a
@@ -104,8 +175,17 @@ function PreviewStage({
       const frame = frameRef.current;
       if (frame === null) return;
       if (!isPrototypeFrameMessage(event, frame.contentWindow, window.location.origin)) return;
-      const request = parsePrototypeRequest(event.data);
-      if (request === null) return;
+      const message = parsePrototypeMessage(event.data);
+      if (message === null) return;
+      if (message.type === 'kiln.dom.changed') {
+        refreshSelectorPoints();
+        return;
+      }
+      if (selectorClient.handleReply(message)) return;
+      if (message.type === 'kiln.selector.captured' || message.type === 'kiln.selector.rects') {
+        return;
+      }
+      const request = message;
       void handlePrototypeRequest(
         {
           scope,
@@ -122,7 +202,30 @@ function PreviewStage({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [scope]);
+  }, [scope, selectorClient, refreshSelectorPoints]);
+
+  const placeDraft = (x: number, y: number) => {
+    if (draft !== null) return;
+    const id = captureSeq.current + 1;
+    captureSeq.current = id;
+    setDraft({ x, y, selector: null, captureId: id });
+    const promise = selectorClient
+      .captureAt(x, y)
+      .then((captured) => {
+        const selector = normalizePinSelector(captured.selector);
+        const next = {
+          selector,
+          x: selector !== null && captured.x !== null ? captured.x : x,
+          y: selector !== null && captured.y !== null ? captured.y : y,
+        };
+        setDraft((current) =>
+          current !== null && current.captureId === id ? { ...current, ...next } : current,
+        );
+        return { selector, x: next.x, y: next.y };
+      })
+      .catch(() => ({ selector: null, x, y }));
+    captureRef.current = { id, promise };
+  };
 
   const handleStageClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (draft !== null) return;
@@ -132,14 +235,23 @@ function PreviewStage({
     const x = (event.clientX - rect.left) / rect.width;
     const y = (event.clientY - rect.top) / rect.height;
     if (x < 0 || x > 1 || y < 0 || y > 1) return;
-    setDraft({ x, y });
+    placeDraft(x, y);
   };
 
-  const commit = () => {
+  const commit = async () => {
     if (draft === null) return;
     const trimmed = body.trim();
     if (trimmed.length === 0) return;
-    onPin(draft.x, draft.y, trimmed);
+    const pending =
+      captureRef.current !== null && captureRef.current.id === draft.captureId
+        ? captureRef.current.promise
+        : null;
+    const captured = pending === null ? null : await pending;
+    const selector = normalizePinSelector(captured?.selector ?? draft.selector);
+    const x = captured?.x ?? draft.x;
+    const y = captured?.y ?? draft.y;
+    onPin(x, y, trimmed, selector);
+    captureRef.current = null;
     setDraft(null);
     setBody('');
     setPinning(false);
@@ -172,6 +284,7 @@ function PreviewStage({
           })}
           sandbox="allow-scripts allow-forms"
           className="block h-full min-h-[420px] w-full bg-white"
+          onLoad={() => refreshSelectorPoints()}
         />
         {/* The note layer: off, the mockup is interactive; on, it captures the click
             that drops a pin, because a click inside the frame never reaches the page. */}
@@ -181,7 +294,7 @@ function PreviewStage({
             onKeyDown={(event) => {
               if (event.key !== 'Enter' && event.key !== ' ') return;
               event.preventDefault();
-              if (draft === null) setDraft({ x: 0.5, y: 0.5 });
+              placeDraft(0.5, 0.5);
             }}
             role="button"
             tabIndex={0}
@@ -191,19 +304,25 @@ function PreviewStage({
             data-pin-layer="true"
           />
         ) : null}
-        {comments.map((comment, index) => (
-          <span
-            key={comment.id}
-            className="pin-marker"
-            style={{ left: `${comment.anchor.x * 100}%`, top: `${comment.anchor.y * 100}%` }}
-            title={`${attributionText(attributionOf(comment.author, authors))}: ${comment.body}`}
-            role="img"
-            aria-label={`Note ${index + 1}: ${attributionText(attributionOf(comment.author, authors))} — ${comment.body}`}
-            data-attribution={comment.author.kind}
-          >
-            {index + 1}
-          </span>
-        ))}
+        {comments.map((comment, index) => {
+          const selector = commentSelector(comment);
+          const position = pinPosition(comment, selectorPoints);
+          const author = attributionText(attributionOf(comment.author, authors));
+          return (
+            <span
+              key={comment.id}
+              className="pin-marker"
+              style={{ left: `${position.x * 100}%`, top: `${position.y * 100}%` }}
+              title={`${author}: ${comment.body}${selectorSuffix(selector)}`}
+              role="img"
+              aria-label={`Note ${index + 1}: ${author} — ${comment.body}${selectorSuffix(selector)}`}
+              data-attribution={comment.author.kind}
+              data-pin-selector={selector ?? undefined}
+            >
+              {index + 1}
+            </span>
+          );
+        })}
         {draft !== null ? (
           <>
             <span className="pin-marker is-draft" style={{ left: `${draft.x * 100}%`, top: `${draft.y * 100}%` }}>
@@ -212,6 +331,11 @@ function PreviewStage({
             <div className="pin-popover" style={{ left: `${draft.x * 100}%`, top: `${draft.y * 100}%` }}>
               <p className="mb-1 font-mono text-[9px] uppercase tracking-[0.14em] text-ink-faint">
                 Note · on the {viewport} view
+                {draft.selector === null ? null : (
+                  <span className="ml-1 normal-case tracking-normal" data-pin-draft-selector={draft.selector}>
+                    {selectorLabel(draft.selector)}
+                  </span>
+                )}
               </p>
               <textarea
                 autoFocus
@@ -220,7 +344,7 @@ function PreviewStage({
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey) {
                     event.preventDefault();
-                    commit();
+                    void commit();
                   }
                   if (event.key === 'Escape') setDraft(null);
                 }}
@@ -240,7 +364,7 @@ function PreviewStage({
                 </button>
                 <button
                   type="button"
-                  onClick={commit}
+                  onClick={() => void commit()}
                   disabled={body.trim().length === 0 || pinBusy}
                   className="rounded-md bg-ink px-2.5 py-1 text-[11px] font-semibold text-paper transition-colors hover:bg-slate-deep active:bg-ink disabled:opacity-40"
                 >
@@ -283,7 +407,7 @@ function PreviewArticle({
 }: {
   preview: CardPreview;
   authors: readonly Sponsor[];
-  onPin(x: number, y: number, body: string): void;
+  onPin(x: number, y: number, body: string, selector?: string | null): void;
   pinBusy: boolean;
   pinError: string | null;
 }) {
@@ -358,7 +482,7 @@ function PinNoteForm({
   pinError,
   hint,
 }: {
-  onPin(x: number, y: number, body: string): void;
+  onPin(x: number, y: number, body: string, selector?: string | null): void;
   pinBusy: boolean;
   pinError: string | null;
   hint: string;
@@ -491,12 +615,12 @@ export function SharePreviewApp({
     };
   }, [link, token, fetchers]);
 
-  const onPin = (x: number, y: number, body: string) => {
+  const onPin = (x: number, y: number, body: string, selector?: string | null) => {
     if (phase.kind !== 'ready') return;
     const revisionId = phase.preview.revision.revisionId;
     setPinBusy(true);
     setPinError(null);
-    void pinPreviewComment({ link, token, pin: { x, y, revisionId }, body, ...fetchers })
+    void pinPreviewComment({ link, token, pin: { x, y, revisionId, selector }, body, ...fetchers })
       .then((comment) => {
         setNotes((current) => [...(current ?? []), comment]);
       })
@@ -636,6 +760,15 @@ export function SharePreviewApp({
                     {attributionText(attributionOf(comment.author, authors))}
                   </span>{' '}
                   — {comment.body}
+                  {commentSelector(comment) === null ? null : (
+                    <code
+                      className="ml-1.5 inline-block max-w-full truncate rounded bg-paper-deep px-1 py-0.5 font-mono text-[8.5px] text-ink-soft align-middle"
+                      title={`Anchored to DOM element ${commentSelector(comment)}`}
+                      data-pin-selector={commentSelector(comment) ?? undefined}
+                    >
+                      {selectorLabel(commentSelector(comment) ?? '')}
+                    </code>
+                  )}
                 </span>
               </li>
             ))}

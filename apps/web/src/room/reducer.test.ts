@@ -487,3 +487,39 @@ describe('applyServerEvent — autoresearch loop surface', () => {
     expect(next.trials).toHaveLength(2);
   });
 });
+
+describe('applyServerEvent — DOM-anchored pin comments survive snapshots', () => {
+  it('hydrates and keeps anchor.selector from a server snapshot', () => {
+    const snapshot = fixtureSnapshot();
+    const proto = snapshot.cards.find((card) => card.type === 'prototype');
+    if (proto === undefined) throw new Error('fixture has no prototype');
+    const comment = PinComment.parse({
+      id: 'cmt_anchor01',
+      roomId: ROOM_ID_VALUE,
+      anchor: {
+        x: 0.3,
+        y: 0.4,
+        objectId: proto.id,
+        revisionId: null,
+        selector: '#hero',
+      },
+      author: alexHuman,
+      body: 'Anchored note',
+      parentCommentId: null,
+      resolved: false,
+      createdAt: '2026-12-15T09:00:00.000Z',
+      updatedAt: '2026-12-15T09:00:00.000Z',
+    });
+    const data = applyServerEvent(EMPTY_ROOM_DATA, {
+      type: 'server.snapshot',
+      seq: 3,
+      snapshot: { ...snapshot, seq: 3, comments: [...snapshot.comments, comment] },
+    });
+    const found = data.comments.find((entry) => entry.id === comment.id);
+    expect(found?.anchor.selector).toBe('#hero');
+    // Coordinate-only fixture pins remain valid with no selector field.
+    const legacy = data.comments.find((entry) => entry.id === 'cmt_0001');
+    expect(legacy).toBeDefined();
+    expect('selector' in (legacy?.anchor ?? {})).toBe(false);
+  });
+});

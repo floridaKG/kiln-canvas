@@ -16,7 +16,13 @@ export function useSemanticZoom() {
  * Room intents a node may raise; wired to the store in the canvas shell.
  */
 export interface RoomActions {
-  pinComment(cardId: string, x: number, y: number, body: string): void;
+  pinComment(
+    cardId: string,
+    x: number,
+    y: number,
+    body: string,
+    selector?: string | null,
+  ): void;
   moveCard(cardId: string, x: number, y: number): void;
   focusCard(cardId: string): void;
   /**

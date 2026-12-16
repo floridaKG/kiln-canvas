@@ -105,6 +105,11 @@ export default defineConfig({
             // screenshot; only the visual evaluator records one. It is the only spec
             // that runs a race, so the extra browser cost stays contained.
             KILN_CHECK_EVALUATOR: "visual",
+            // A developer shell with OPENAI_API_KEY exported must not turn the gate
+            // into a live provider call: without this the authority selects the
+            // provider generator and the hero race 502s on an unreachable endpoint.
+            // `deterministic` is the offline sweep; it is the only non-provider kind.
+            KILN_VARIANT_GENERATOR: process.env["KILN_VARIANT_GENERATOR"] ?? "deterministic",
           },
         },
         {

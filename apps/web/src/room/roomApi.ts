@@ -11,8 +11,12 @@ import {
   ErrorEnvelope,
   ObjectId,
   Proposal as ProposalSchema,
+  PrototypeSectionIndex,
+  ComposeSectionsBody,
+  ComposeSectionsResponse,
   Revision,
   RevisionId,
+  RoomSnapshot,
   RoomState as RoomStateSchema,
   type JsonValue,
   RippleResponse,
@@ -410,6 +414,49 @@ export class RoomApi {
       input,
     );
     return parseRestoreOutcome(body);
+  }
+
+  /**
+   * The sections a prototype revision is made of, read out of its TSX by the
+   * authority's own parser. A compose can only name the keys this returns.
+   */
+  async sections(objectId: string, revisionId: RevisionId): Promise<PrototypeSectionIndex> {
+    return PrototypeSectionIndex.parse(
+      await this.call<unknown>(
+        'GET',
+        `/rooms/${this.roomId}/cards/${objectId}/revisions/${revisionId}/sections`,
+      ),
+    );
+  }
+
+  /**
+   * Composes a candidate from chosen sections of two branches and measures it. The
+   * room stores the candidate and never accepts it, so a human still decides.
+   */
+  async composeSections(mergeId: string, body: ComposeSectionsBody): Promise<ComposeSectionsResponse> {
+    return ComposeSectionsResponse.parse(
+      await this.call<unknown>(
+        'POST',
+        `/rooms/${this.roomId}/merges/${mergeId}/compose`,
+        ComposeSectionsBody.parse(body),
+      ),
+    );
+  }
+
+  /**
+   * The room as of a sequence, for the Time-Travel scrubber. A read: the scrubber
+   * never writes room state, and the room's own snapshot is the only history shown.
+   */
+  async replay(seq: number): Promise<RoomSnapshot> {
+    return RoomSnapshot.parse(
+      await this.call<unknown>('GET', `/rooms/${this.roomId}/replay?seq=${Math.trunc(seq)}`),
+    );
+  }
+
+  /** Every branch in the room, so a compose can name two competing kept revisions. */
+  async branches(): Promise<Branch[]> {
+    const body = asRecord(await this.call<unknown>('GET', `/rooms/${this.roomId}/history`), 'room history');
+    return Branch.array().parse(body['branches']);
   }
 
   /**

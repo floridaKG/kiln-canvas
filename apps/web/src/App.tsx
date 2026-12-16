@@ -45,6 +45,20 @@ import { HistoryModal } from './ui/HistoryModal';
 import { CompareModal } from './ui/CompareModal';
 import { AttentionInbox } from './ui/AttentionInbox';
 import { RippleDraftModal, type RippleDraft } from './ui/RippleDraftModal';
+import {
+  MergeStudioModal,
+  type MergeBranchOption,
+  type MergeStudioSelection,
+} from './ui/MergeStudioModal';
+import { TimeTravelModal } from './ui/TimeTravelModal';
+import {
+  composeParts,
+  composeRunView,
+  mergeRequestFor,
+  type ComposeRunView,
+  type ComposeSideInfo,
+} from './canvas/mergeStudio';
+import { clampReplaySeq } from './canvas/replay';
 import { LoadingState } from './ui/states';
 import {
   forwardRippleRequest,
@@ -64,7 +78,15 @@ import {
   type ComparePair,
 } from './canvas/compare';
 import type { CardHistory, CompareQuery } from './room/roomApi';
-import type { CompareResult, Proposal as ProposalValue, StaleBaseConflict } from '@kiln/protocol';
+import type {
+  Branch,
+  CompareResult,
+  ComposeSectionsResponse,
+  Proposal as ProposalValue,
+  PrototypeSectionIndex,
+  RoomSnapshot,
+  StaleBaseConflict,
+} from '@kiln/protocol';
 import type { StaleSides } from './canvas/promotion';
 import { useMountEffect } from './lib/useMountEffect';
 import { CompileCache } from './canvas/compileCache';
@@ -262,6 +284,26 @@ export default function App() {
     busy: boolean;
     error: string | null;
   } | null>(null);
+  // The Merge Studio: branches are read from the authority when it opens, and each
+  // picked branch's kept revision is asked for its sections once.
+  const [mergeStudio, setMergeStudio] = useState<{
+    open: boolean;
+    branches: Branch[] | null;
+    sections: Readonly<Record<string, { index: PrototypeSectionIndex | null; loading: boolean; error: string | null }>>;
+    loading: boolean;
+    error: string | null;
+    busy: boolean;
+    candidate: ComposeSectionsResponse | null;
+    run: ComposeRunView | null;
+  }>({ open: false, branches: null, sections: {}, loading: false, error: null, busy: false, candidate: null, run: null });
+  // The Time-Travel scrubber reads a replay snapshot per sequence; it never writes.
+  const [timeTravel, setTimeTravel] = useState<{
+    open: boolean;
+    seq: number;
+    snapshot: RoomSnapshot | null;
+    loading: boolean;
+    error: string | null;
+  }>({ open: false, seq: 0, snapshot: null, loading: false, error: null });
 
   const data = snapshot.data;
   const selectedCard = data.cards.find((card) => card.id === selectedId) ?? null;
@@ -1009,6 +1051,145 @@ export default function App() {
     }
   };
 
+  const loadMergeBranches = async () => {
+    if (api === null) return;
+    setMergeStudio((state) => ({ ...state, loading: true, error: null }));
+    try {
+      const branches = await api.branches();
+      setMergeStudio((state) => ({ ...state, branches, loading: false }));
+    } catch (error) {
+      setMergeStudio((state) => ({
+        ...state,
+        loading: false,
+        error: error instanceof Error ? error.message : 'could not read the room branches',
+      }));
+    }
+  };
+
+  const openMergeStudio = () => {
+    setMergeStudio({
+      open: true,
+      branches: null,
+      sections: {},
+      loading: true,
+      error: null,
+      busy: false,
+      candidate: null,
+      run: null,
+    });
+    void loadMergeBranches();
+  };
+
+  /** Reads one picked branch's kept revision sections, once per branch id. */
+  const loadMergeSections = async (branchId: string) => {
+    if (api === null) return;
+    const branch = mergeStudio.branches?.find((candidate) => candidate.id === branchId);
+    if (branch === undefined) return;
+    setMergeStudio((state) => ({
+      ...state,
+      sections: { ...state.sections, [branchId]: { index: null, loading: true, error: null } },
+    }));
+    try {
+      const index = await api.sections(branch.objectId, branch.headRevisionId);
+      setMergeStudio((state) => ({
+        ...state,
+        sections: { ...state.sections, [branchId]: { index, loading: false, error: null } },
+      }));
+    } catch (error) {
+      setMergeStudio((state) => ({
+        ...state,
+        sections: {
+          ...state.sections,
+          [branchId]: {
+            index: null,
+            loading: false,
+            error: error instanceof Error ? error.message : 'could not read this revision\'s sections',
+          },
+        },
+      }));
+    }
+  };
+
+  /** Creates the merge row the room requires, then composes and measures the candidate. */
+  const runCompose = async (input: {
+    source: ComposeSideInfo;
+    target: ComposeSideInfo;
+    selection: MergeStudioSelection;
+  }) => {
+    if (api === null) return;
+    setMergeStudio((state) => ({ ...state, busy: true, error: null }));
+    try {
+      const merge = await api.createMerge(mergeRequestFor({ source: input.source, target: input.target }));
+      const response = await api.composeSections(merge.id, {
+        parts: composeParts({ source: input.source, target: input.target, selection: input.selection }),
+      });
+      setMergeStudio((state) => ({
+        ...state,
+        busy: false,
+        candidate: response,
+        run: composeRunView(response.run),
+      }));
+    } catch (error) {
+      setMergeStudio((state) => ({
+        ...state,
+        busy: false,
+        error: error instanceof Error ? error.message : 'the compose was refused',
+      }));
+    }
+  };
+
+  const mergeBranchOptions: MergeBranchOption[] = (mergeStudio.branches ?? [])
+    .map((branch) => {
+      const card = data.cards.find((candidate) => candidate.id === branch.objectId);
+      const revision =
+        data.revisions.find((candidate) => candidate.revisionId === branch.headRevisionId) ?? null;
+      const sectionState = mergeStudio.sections[branch.id];
+      return {
+        branch,
+        cardTitle: card?.title ?? branch.objectId,
+        revision,
+        sections: sectionState?.index ?? null,
+        sectionsLoading: sectionState?.loading ?? false,
+        sectionsError: sectionState?.error ?? null,
+        prototype: card === undefined || card.type === 'prototype',
+      };
+    })
+    .filter((option) => option.prototype)
+    .map(({ prototype: _prototype, ...option }) => option);
+
+  /** Reads the room as of one sequence; only ever a GET, so scrubbing writes nothing. */
+  const loadReplay = async (seq: number) => {
+    if (api === null) return;
+    setTimeTravel((state) => ({ ...state, seq, loading: true, error: null }));
+    try {
+      const snapshot = await api.replay(seq);
+      setTimeTravel((state) =>
+        state.seq === seq ? { ...state, snapshot, loading: false } : state,
+      );
+    } catch (error) {
+      setTimeTravel((state) =>
+        state.seq === seq
+          ? {
+              ...state,
+              snapshot: null,
+              loading: false,
+              error: error instanceof Error ? error.message : 'could not read the room at that revision',
+            }
+          : state,
+      );
+    }
+  };
+
+  const openTimeTravel = () => {
+    const start = clampReplaySeq(data.seq, data.seq);
+    setTimeTravel({ open: true, seq: start, snapshot: null, loading: true, error: null });
+    void loadReplay(start);
+  };
+
+  const scrubReplay = (seq: number) => {
+    void loadReplay(clampReplaySeq(seq, data.seq));
+  };
+
   // An invite link opens here and nowhere else: this browser holds no identity yet,
   // so there is no board to show and nothing to mint until it names itself.
   if (boot.phase === 'join' && boot.invite !== null) {
@@ -1084,6 +1265,26 @@ export default function App() {
               setInvitePanel({ open: true, busy: false, error: null, issued: null })
             }
           />
+          <button
+            type="button"
+            onClick={openMergeStudio}
+            disabled={api === null}
+            data-open-merge-studio="true"
+            title="Compose a candidate from chosen sections of two branches"
+            className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint disabled:opacity-40"
+          >
+            Merge studio
+          </button>
+          <button
+            type="button"
+            onClick={openTimeTravel}
+            disabled={api === null}
+            data-open-time-travel="true"
+            title="Replay the room at an earlier revision, read-only"
+            className="rounded-lg border border-rule bg-white px-3 py-1.5 text-[11.5px] font-semibold text-ink-soft transition-colors hover:border-ink-faint disabled:opacity-40"
+          >
+            Time travel
+          </button>
           <button
             type="button"
             onClick={openAgentDialog}
@@ -1361,6 +1562,35 @@ export default function App() {
           onReload={() => {
             if (comparePanel.query !== null) void loadCompare(comparePanel.query);
           }}
+        />
+      ) : null}
+
+      {mergeStudio.open ? (
+        <MergeStudioModal
+          branches={mergeBranchOptions}
+          loading={mergeStudio.loading}
+          error={mergeStudio.error}
+          busy={mergeStudio.busy}
+          candidate={mergeStudio.candidate}
+          run={mergeStudio.run}
+          onLoadSections={(branchId) => void loadMergeSections(branchId)}
+          onCompose={(input) => void runCompose(input)}
+          onClose={() => setMergeStudio((state) => ({ ...state, open: false }))}
+          onReload={() => void loadMergeBranches()}
+        />
+      ) : null}
+
+      {timeTravel.open ? (
+        <TimeTravelModal
+          headSeq={data.seq}
+          seq={timeTravel.seq}
+          snapshot={timeTravel.snapshot}
+          loading={timeTravel.loading}
+          error={timeTravel.error}
+          onScrub={scrubReplay}
+          onClose={() =>
+            setTimeTravel({ open: false, seq: 0, snapshot: null, loading: false, error: null })
+          }
         />
       ) : null}
 

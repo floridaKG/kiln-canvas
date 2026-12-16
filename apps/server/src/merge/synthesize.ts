@@ -105,8 +105,8 @@ export class MergeSynthesizer {
     }
     const loop =
       input.loopId === undefined
-        ? this.latestLoop(roomId, merge.targetObjectId)
-        : this.requireLoop(roomId, input.loopId, merge.targetObjectId);
+        ? this.mergeLoop(roomId, merge)
+        : this.requireMergeLoop(roomId, input.loopId, merge);
     const suite = this.requireSuite(loop.suiteId);
     // Fusion resolves the generator for this room too, so a room that brought its own
     // provider composes on it and a room without one keeps the injected default.
@@ -290,7 +290,7 @@ export class MergeSynthesizer {
         : sectionDuplicate(composed.refusal.reason);
     }
 
-    const loop = this.latestLoop(roomId, merge.targetObjectId);
+    const loop = this.mergeLoop(roomId, merge);
     const suite = this.requireSuite(loop.suiteId);
     const startedAt = now();
     const startedAtMs = performance.now();
@@ -396,25 +396,36 @@ export class MergeSynthesizer {
     return revision;
   }
 
-  private requireLoop(roomId: RoomId, loopId: LoopId, objectId: ObjectId) {
+  private requireMergeLoop(roomId: RoomId, loopId: LoopId, merge: CherryPickRequest) {
     const loop = this.repository.loop(loopId);
     if (loop === null || loop.roomId !== roomId) {
       throw notFound(`loop ${loopId} is not in room ${roomId}`);
     }
-    if (loop.objectId !== objectId) {
-      throw invalid(`loop ${loopId} measures ${loop.objectId}, not the merge target ${objectId}`);
+    if (loop.objectId !== merge.targetObjectId && loop.objectId !== merge.sourceObjectId) {
+      throw invalid(
+        `loop ${loopId} measures ${loop.objectId}, not the merge target ${merge.targetObjectId} or its fork card ${merge.sourceObjectId}`,
+      );
     }
     return loop;
   }
 
-  /** The loop whose suite gates the merge: the most recent one on the target card. */
-  private latestLoop(roomId: RoomId, objectId: ObjectId) {
+  /**
+   * The loop whose suite gates the merge: the most recent one on the target card when
+   * it has one, otherwise the race loop on the fork card (the merge's source).
+   */
+  private mergeLoop(roomId: RoomId, merge: CherryPickRequest) {
+    const targetLoop = this.latestLoopOn(roomId, merge.targetObjectId);
+    if (targetLoop !== null) return targetLoop;
+    const forkLoop = this.latestLoopOn(roomId, merge.sourceObjectId);
+    if (forkLoop !== null) return forkLoop;
+    throw invalid(
+      `neither the merge target ${merge.targetObjectId} nor its fork card ${merge.sourceObjectId} has a loop, so a candidate has no suite to measure`,
+    );
+  }
+
+  private latestLoopOn(roomId: RoomId, objectId: ObjectId) {
     const loops = this.repository.loops(roomId).filter((loop) => loop.objectId === objectId);
-    const loop = loops[loops.length - 1];
-    if (loop === undefined) {
-      throw invalid(`card ${objectId} has no loop, so a candidate has no suite to measure`);
-    }
-    return loop;
+    return loops[loops.length - 1] ?? null;
   }
 
   private requireSuite(suiteId: CheckSuite['id']): CheckSuite {

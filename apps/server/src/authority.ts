@@ -88,7 +88,7 @@ import {
   manifestUnknownRevision,
 } from './errors.ts';
 import { inviteSponsorIdentity, newInviteCode } from './invites.ts';
-import { compileTsx } from './runtime/compile.ts';
+import { compileTsx, type CompileDiagnostic } from './runtime/compile.ts';
 import { sectionIndexOf } from './merge/sections.ts';
 import { buildKitDelta, buildKitManifest, buildProjectKit } from './export/kit.ts';
 import {
@@ -925,7 +925,18 @@ export class Authority {
     }
     // The TSX lives in the source's script field: that is the prototype's module, and
     // the markup and stylesheet stay what they were.
-    const outcome = await compileTsx(revision.payload.source.js, process.cwd());
+    const emptySource: readonly CompileDiagnostic[] = [
+      {
+        text: 'the prototype has no TSX source to compile',
+        line: null,
+        column: null,
+        lineText: null,
+      },
+    ];
+    const outcome =
+      revision.payload.source.js.trim().length === 0
+        ? { ok: false as const, diagnostics: emptySource }
+        : await compileTsx(revision.payload.source.js, process.cwd());
     if (!outcome.ok) {
       return CompileFailure.parse({
         status: 'failed',
@@ -933,6 +944,22 @@ export class Authority {
         revisionId: revision.revisionId,
         message: `this prototype does not compile: ${outcome.diagnostics[0]?.text ?? 'unknown error'}`.slice(0, 500),
         diagnostics: outcome.diagnostics,
+      });
+    }
+    if (outcome.module.trim().length === 0) {
+      return CompileFailure.parse({
+        status: 'failed',
+        objectId,
+        revisionId: revision.revisionId,
+        message: 'this prototype does not compile: the prototype source compiled to an empty module',
+        diagnostics: [
+          {
+            text: 'the prototype source compiled to an empty module',
+            line: null,
+            column: null,
+            lineText: null,
+          },
+        ],
       });
     }
     return CompiledPrototype.parse({

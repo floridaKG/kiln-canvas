@@ -148,6 +148,37 @@ describe('a TSX prototype that actually compiles', () => {
     expect(body).not.toContain('prototype.tsx:');
   });
 
+  it('returns a structured CompileFailure with diagnostics for an empty prototype revision', async () => {
+    const empty = await card(tsxPrototype(''));
+
+    const response = await compile(empty.id);
+    expect(response.status).toBe(400);
+    const failure = response.body as CompileFailure;
+    expect(failure.status).toBe('failed');
+    expect(failure.objectId).toBe(empty.id);
+    expect(failure.revisionId).toMatch(/^rev_/);
+    expect(failure.message).toContain('does not compile');
+    expect(failure.message).toContain('no TSX source');
+    expect(failure.diagnostics.length).toBeGreaterThan(0);
+    expect(failure.diagnostics[0]?.text).toContain('no TSX source');
+    expect(failure.diagnostics[0]?.line).toBeNull();
+    // A named compile failure, not a raw schema error from the success shape.
+    expect(JSON.stringify(response.body)).not.toContain('Too small');
+  });
+
+  it('returns a structured CompileFailure when the source compiles to an empty module', async () => {
+    const commentOnly = await card(tsxPrototype('// nothing to run yet'));
+
+    const response = await compile(commentOnly.id);
+    expect(response.status).toBe(400);
+    const failure = response.body as CompileFailure;
+    expect(failure.status).toBe('failed');
+    expect(failure.message).toContain('does not compile');
+    expect(failure.message).toContain('empty module');
+    expect(failure.diagnostics[0]?.text).toContain('empty module');
+    expect(JSON.stringify(response.body)).not.toContain('Too small');
+  });
+
   it('refuses an import that is not in the vendored runtime', async () => {
     const networked = await card(
       // The import is used, so the compiler has to resolve it: an unused import is

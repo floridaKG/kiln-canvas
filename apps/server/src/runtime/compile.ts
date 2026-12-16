@@ -63,6 +63,19 @@ function diagnosticFrom(error: {
  * vendored runtime modules are external and every other bare import is refused.
  */
 export async function compileTsx(tsx: string, resolveDir: string): Promise<CompileOutcome> {
+  if (tsx.trim().length === 0) {
+    return {
+      ok: false,
+      diagnostics: [
+        {
+          text: 'the prototype has no TSX source to compile',
+          line: null,
+          column: null,
+          lineText: null,
+        },
+      ],
+    };
+  }
   try {
     const result = await build({
       stdin: { contents: tsx, loader: 'tsx', resolveDir, sourcefile: 'prototype.tsx' },
@@ -108,6 +121,19 @@ export async function compileTsx(tsx: string, resolveDir: string): Promise<Compi
       return {
         ok: false,
         diagnostics: [{ text: 'the compiler produced no output', line: null, column: null, lineText: null }],
+      };
+    }
+    if (file.text.trim().length === 0) {
+      return {
+        ok: false,
+        diagnostics: [
+          {
+            text: 'the prototype source compiled to an empty module',
+            line: null,
+            column: null,
+            lineText: null,
+          },
+        ],
       };
     }
     // The metafile names exactly the specifiers that stayed external, which is the set

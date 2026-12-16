@@ -1409,7 +1409,17 @@ export default function App() {
           compileFor={compileFor}
         />
 
-        <aside className="pointer-events-none absolute left-4 top-4 w-[264px] rounded-xl border border-rule bg-[#fffdf8]/95 p-3.5 shadow-[0_10px_30px_rgb(27_35_48_/_0.08)] backdrop-blur">
+        {/* One left rail stacks the inspector above the inbox. Each child scrolls
+            inside its own box, so the inbox can never cover the RacePanel accept
+            button and the rail stops above the React Flow controls. */}
+        <div
+          className="pointer-events-none absolute bottom-16 left-4 top-4 z-10 flex w-[264px] flex-col gap-3"
+          data-left-rail="true"
+        >
+        <aside
+          className="pointer-events-auto min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-xl border border-rule bg-[#fffdf8]/95 p-3.5 shadow-[0_10px_30px_rgb(27_35_48_/_0.08)] backdrop-blur"
+          data-selection-sidebar="true"
+        >
           <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-ink-faint">Selection</p>
           {selectedCard === null ? (
             <div className="mt-1.5 space-y-2">
@@ -1559,21 +1569,25 @@ export default function App() {
           ) : null}
         </aside>
 
-        <div className="pointer-events-none absolute bottom-16 left-4 w-[264px]">
           {api !== null && data.session !== null ? (
-            <AttentionInbox
-              // Keyed on the revision count: a revision landing is what can turn a
-              // live pin into a superseded one, so the inbox re-reads then.
-              key={data.revisions.length}
-              load={() => api.attention()}
-              sponsorId={String(data.session.actor.sponsorId)}
-              cards={data.cards}
-              revisions={data.revisions}
-              edges={data.edges}
-              sponsors={data.sponsors}
-              agentLabels={data.agentLabels}
-              onAct={actOnAttention}
-            />
+            <div
+              className="pointer-events-auto max-h-[34vh] flex-none overflow-y-auto overscroll-contain rounded-xl"
+              data-attention-slot="true"
+            >
+              <AttentionInbox
+                // Keyed on the revision count: a revision landing is what can turn a
+                // live pin into a superseded one, so the inbox re-reads then.
+                key={data.revisions.length}
+                load={() => api.attention()}
+                sponsorId={String(data.session.actor.sponsorId)}
+                cards={data.cards}
+                revisions={data.revisions}
+                edges={data.edges}
+                sponsors={data.sponsors}
+                agentLabels={data.agentLabels}
+                onAct={actOnAttention}
+              />
+            </div>
           ) : null}
         </div>
 

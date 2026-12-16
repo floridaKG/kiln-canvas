@@ -363,9 +363,14 @@ export class RoomApi {
     return CherryPickRequest.parse(await this.call('POST', `/rooms/${this.roomId}/merges`, input));
   }
 
-  async acceptMerge(mergeId: string, candidate: SharedRevisionPayload): Promise<CherryPickRequest> {
+  /**
+   * Promotes the merge's server-composed candidate. The body is empty on purpose:
+   * the authority refuses any content, so a client can never claim the candidate
+   * it promotes, and a human is the only caller the server accepts.
+   */
+  async acceptMerge(mergeId: string): Promise<CherryPickRequest> {
     return CherryPickRequest.parse(
-      await this.call('POST', `/rooms/${this.roomId}/merges/${mergeId}/accept`, { candidate }),
+      await this.call('POST', `/rooms/${this.roomId}/merges/${mergeId}/accept`, {}),
     );
   }
 

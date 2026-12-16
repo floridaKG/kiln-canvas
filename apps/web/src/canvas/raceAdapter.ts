@@ -67,7 +67,8 @@ export interface RaceSurface {
     parts: MergePart[];
   }): Promise<CherryPickRequest>;
   synthesize(request: SynthesizeRequest): Promise<SynthesizeResult>;
-  accept(mergeId: string, candidate: SharedRevisionPayload): Promise<CherryPickRequest>;
+  /** Promotes the merge's server-composed candidate; the client sends no content. */
+  accept(mergeId: string): Promise<CherryPickRequest>;
 }
 
 /**
@@ -131,8 +132,8 @@ export class TrialRaceSurface implements RaceSurface {
     return { merge: request.merge, candidate: request.candidate };
   }
 
-  accept(mergeId: string, candidate: SharedRevisionPayload): Promise<CherryPickRequest> {
-    return this.api.acceptMerge(mergeId, candidate);
+  accept(mergeId: string): Promise<CherryPickRequest> {
+    return this.api.acceptMerge(mergeId);
   }
 }
 

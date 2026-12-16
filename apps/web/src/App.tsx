@@ -727,18 +727,18 @@ export default function App() {
     }
   };
 
+  /**
+   * Promotes the candidate the server composed for this merge. The request carries
+   * no content: the winning revision is already stored server-side and the merge
+   * names it, so the client only names the merge it is accepting.
+   */
   const runAccept = async (winner: RaceTrial) => {
     if (api === null || pendingMerge === null) return;
     const produced = winner.trial.outcome;
     if (produced.outcome !== 'keep') return;
-    const revision = data.revisions.find((entry) => entry.revisionId === produced.producedRevisionId);
-    if (revision === undefined) {
-      setRace((state) => ({ ...state, error: 'the winning revision is not in the snapshot yet' }));
-      return;
-    }
     setRace((state) => ({ ...state, busy: true, error: null }));
     try {
-      await api.acceptMerge(pendingMerge.id, revision.payload);
+      await api.acceptMerge(pendingMerge.id);
       setPendingMerge(null);
       setRace((state) => ({ ...state, busy: false }));
     } catch (error) {
